@@ -251,6 +251,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       livePreviewExtension({ revealSelection: mode !== "reading" }),
       tableWidgetsExtension({
         editable: mode === "editing",
+        renderMath: perf !== "light",
         onRequestEdit: tableEditRequestHandlerRef.current,
         ...(perf === "light"
           ? { maxRenderedCells: LIGHT_MODE_TABLE_CELL_LIMIT }

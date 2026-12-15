@@ -18,6 +18,8 @@ import {
   type MarkdownTable,
   type MarkdownTableCell,
 } from "./markdownTable";
+import { renderMathElement } from "./mathRender";
+import { type InlineMathMatch, matchInlineMath } from "./mathSyntax";
 import {
   attachTableHorizontalScroll,
   type TableHorizontalScrollController,
@@ -27,6 +29,8 @@ export interface TableWidgetsOptions {
   readonly editable: boolean;
   /** Undefined is unlimited; invalid/nonpositive limits render no tables. */
   readonly maxRenderedCells?: number;
+  /** Whether to render LaTeX math formulas inside table cells. Default true. */
+  readonly renderMath?: boolean;
   readonly onRequestEdit?: (request: TableCellEditRequest) => void;
 }
 
@@ -43,6 +47,7 @@ interface TableWidgetContext {
   readonly view: EditorView;
   table: MarkdownTable;
   editable: boolean;
+  renderMath: boolean;
   onRequestEdit?: (request: TableCellEditRequest) => void;
   ownedCells: readonly HTMLElement[];
   readonly composing: Map<HTMLElement, CompositionSnapshot>;
@@ -240,7 +245,7 @@ const normalizeCellContent = (cell: HTMLElement) => {
   return normalizedText;
 };
 
-const cellElementForEvent = (
+const cellContainingEvent = (
   root: HTMLElement,
   event: Event,
 ): HTMLElement | null => {
@@ -253,11 +258,15 @@ const cellElementForEvent = (
   const cell = element?.closest<HTMLElement>(
     "th[data-cell-index], td[data-cell-index]",
   ) ?? null;
-  return (
-    cell &&
-    event.target === cell &&
-    cell.closest(".md-table-scroll") === root
-  ) ? cell : null;
+  return cell && cell.closest(".md-table-scroll") === root ? cell : null;
+};
+
+const cellElementForEvent = (
+  root: HTMLElement,
+  event: Event,
+): HTMLElement | null => {
+  const cell = cellContainingEvent(root, event);
+  return cell && event.target === cell ? cell : null;
 };
 
 const resolveCurrentCell = (
@@ -361,7 +370,7 @@ const selectCellContents = (cell: HTMLElement) => {
 const handleClick = (root: HTMLElement, event: MouseEvent) => {
   if (event.button !== 0) return;
   const context = widgetContexts.get(root);
-  const element = cellElementForEvent(root, event);
+  const element = cellContainingEvent(root, event);
   if (!context || !element || context.editable || !context.onRequestEdit) return;
   const resolved = resolveCurrentOwnedCell(root, context, element);
   if (!resolved) return;
@@ -550,32 +559,54 @@ const INLINE_STRONG_CLASS = "cm-live-preview-strong";
 const INLINE_HIGHLIGHT_CLASS = "cm-live-preview-highlight";
 const INLINE_CODE_CLASS = "cm-live-preview-inline-code";
 
-type InlineMarkerKind = "code" | "strong" | "highlight";
+type InlineMarkerKind = "code" | "strong" | "highlight" | "math";
 
 interface InlineMarker {
   readonly start: number;
   readonly kind: InlineMarkerKind;
   readonly runLength: number;
+  readonly mathMatch?: InlineMathMatch;
 }
 
 const isMarkerChar = (char: string | undefined) =>
-  char === "`" || char === "*" || char === "=";
+  char === "`" || char === "*" || char === "=" || char === "$";
 
 /**
  * Scans for the next inline marker, treating a backslash-escaped marker char
  * as literal (so `\*\*` never opens a strong span, matching the editor's
- * Lezer-based live preview).
+ * Lezer-based live preview), while recognizing `\\$` / `\\(` as an escaped
+ * backslash followed by a valid math opener and `\(...\)` as math.
  */
 const findInlineMarker = (
   text: string,
   from: number,
   to: number,
+  renderMath: boolean,
+  lastClosedMathEnd: number,
 ): InlineMarker | null => {
   for (let index = from; index < to; index += 1) {
     const char = text[index];
-    if (char === "\\" && isMarkerChar(text[index + 1])) {
-      index += 1;
-      continue;
+    if (char === "\\") {
+      const next = text[index + 1];
+      if (next === "\\") {
+        index += 1;
+        continue;
+      }
+      if (renderMath && next === "(") {
+        const mathMatch = matchInlineMath(text, index, to, false);
+        if (mathMatch) {
+          return {
+            start: index,
+            kind: "math",
+            runLength: 2,
+            mathMatch,
+          };
+        }
+      }
+      if (isMarkerChar(next)) {
+        index += 1;
+        continue;
+      }
     }
     if (char === "`") {
       let runEnd = index + 1;
@@ -588,6 +619,22 @@ const findInlineMarker = (
         kind: char === "*" ? "strong" : "highlight",
         runLength: 2,
       };
+    }
+    if (renderMath && char === "$") {
+      const mathMatch = matchInlineMath(
+        text,
+        index,
+        to,
+        lastClosedMathEnd === index,
+      );
+      if (mathMatch) {
+        return {
+          start: index,
+          kind: "math",
+          runLength: mathMatch.delimiter.length,
+          mathMatch,
+        };
+      }
     }
   }
   return null;
@@ -615,21 +662,38 @@ const findCodeClose = (
 
 /**
  * Finds a non-empty closing run for a strong/highlight opener, skipping
- * escaped markers and whole code spans (whose contents are literal).
+ * escaped markers, code spans, and math spans (whose contents are literal).
  */
 const findInlineClose = (
   text: string,
   from: number,
   to: number,
   kind: "strong" | "highlight",
+  renderMath: boolean,
 ): number | null => {
   const marker = kind === "strong" ? "*" : "=";
   let index = from;
+  let lastClosedMathEnd = -1;
   while (index < to) {
     const char = text[index];
-    if (char === "\\" && isMarkerChar(text[index + 1])) {
-      index += 2;
-      continue;
+    if (char === "\\") {
+      const next = text[index + 1];
+      if (next === "\\") {
+        index += 2;
+        continue;
+      }
+      if (renderMath && next === "(") {
+        const mathMatch = matchInlineMath(text, index, to, false);
+        if (mathMatch) {
+          lastClosedMathEnd = mathMatch.to;
+          index = mathMatch.to;
+          continue;
+        }
+      }
+      if (isMarkerChar(next)) {
+        index += 2;
+        continue;
+      }
     }
     if (char === "`") {
       let runEnd = index + 1;
@@ -637,6 +701,19 @@ const findInlineClose = (
       const codeClose = findCodeClose(text, runEnd, to, runEnd - index);
       index = codeClose === null ? runEnd : codeClose + (runEnd - index);
       continue;
+    }
+    if (renderMath && char === "$") {
+      const mathMatch = matchInlineMath(
+        text,
+        index,
+        to,
+        lastClosedMathEnd === index,
+      );
+      if (mathMatch) {
+        lastClosedMathEnd = mathMatch.to;
+        index = mathMatch.to;
+        continue;
+      }
     }
     if (char === marker && text[index + 1] === marker) {
       return index;
@@ -647,23 +724,43 @@ const findInlineClose = (
 };
 
 /**
- * Turns a Markdown cell's display text into DOM built from text nodes and
- * styled spans only (never innerHTML, so cell content cannot inject
- * elements). Code spans win over `**`/`==`; their contents stay literal.
- * Unclosed markers render literally; escaped markers stay literal too.
- * Nested formatting is best-effort via recursion.
+ * Turns a Markdown cell's display text into DOM built from text nodes,
+ * styled spans, and KaTeX math widgets (with `trust: false` and `textContent`
+ * error fallback, so cell content cannot inject HTML). Code spans win over
+ * math/`**`/`==`; unclosed or escaped markers stay literal.
  */
-const buildInlineNodes = (text: string): (Text | HTMLElement)[] => {
+const buildInlineNodes = (
+  text: string,
+  renderMath = true,
+): (Text | HTMLElement)[] => {
   const nodes: (Text | HTMLElement)[] = [];
   let cursor = 0;
+  let lastClosedMathEnd = -1;
   while (cursor < text.length) {
-    const marker = findInlineMarker(text, cursor, text.length);
+    const marker = findInlineMarker(
+      text,
+      cursor,
+      text.length,
+      renderMath,
+      lastClosedMathEnd,
+    );
     if (!marker) {
       nodes.push(document.createTextNode(text.slice(cursor)));
       break;
     }
     if (marker.start > cursor) {
       nodes.push(document.createTextNode(text.slice(cursor, marker.start)));
+    }
+    if (marker.kind === "math" && marker.mathMatch) {
+      nodes.push(
+        renderMathElement(
+          marker.mathMatch.source,
+          marker.mathMatch.displayMode,
+        ),
+      );
+      lastClosedMathEnd = marker.mathMatch.to;
+      cursor = marker.mathMatch.to;
+      continue;
     }
     if (marker.kind === "code") {
       const close = findCodeClose(
@@ -689,7 +786,13 @@ const buildInlineNodes = (text: string): (Text | HTMLElement)[] => {
       continue;
     }
     const contentFrom = marker.start + marker.runLength;
-    const close = findInlineClose(text, contentFrom, text.length, marker.kind);
+    const close = findInlineClose(
+      text,
+      contentFrom,
+      text.length,
+      marker.kind === "strong" ? "strong" : "highlight",
+      renderMath,
+    );
     if (close === null || close === contentFrom) {
       nodes.push(document.createTextNode(
         text.slice(marker.start, marker.start + marker.runLength),
@@ -701,15 +804,19 @@ const buildInlineNodes = (text: string): (Text | HTMLElement)[] => {
     span.className = marker.kind === "strong"
       ? INLINE_STRONG_CLASS
       : INLINE_HIGHLIGHT_CLASS;
-    span.append(...buildInlineNodes(text.slice(contentFrom, close)));
+    span.append(...buildInlineNodes(text.slice(contentFrom, close), renderMath));
     nodes.push(span);
     cursor = close + marker.runLength;
   }
   return nodes;
 };
 
-const renderCellInlineMarkdown = (element: HTMLElement, text: string) => {
-  element.replaceChildren(...buildInlineNodes(text));
+const renderCellInlineMarkdown = (
+  element: HTMLElement,
+  text: string,
+  renderMath = true,
+) => {
+  element.replaceChildren(...buildInlineNodes(text, renderMath));
 };
 
 /**
@@ -774,7 +881,11 @@ const restoreCellInlineMarkdown = (
   }
   const resolved = resolveCurrentOwnedCell(root, context, element);
   if (!resolved || resolved.context.composing.has(element)) return;
-  renderCellInlineMarkdown(resolved.element, resolved.model.displayText);
+  renderCellInlineMarkdown(
+    resolved.element,
+    resolved.model.displayText,
+    context.renderMath,
+  );
 };
 
 const ownedCellAt = (
@@ -1161,6 +1272,7 @@ export class MarkdownTableWidget extends WidgetType {
     readonly editable: boolean,
     readonly readOnly = false,
     readonly onRequestEdit?: (request: TableCellEditRequest) => void,
+    readonly renderMath = true,
   ) {
     super();
   }
@@ -1172,7 +1284,8 @@ export class MarkdownTableWidget extends WidgetType {
       other.table.source === this.table.source &&
       other.editable === this.editable &&
       other.readOnly === this.readOnly &&
-      other.onRequestEdit === this.onRequestEdit
+      other.onRequestEdit === this.onRequestEdit &&
+      other.renderMath === this.renderMath
     );
   }
 
@@ -1209,7 +1322,7 @@ export class MarkdownTableWidget extends WidgetType {
       element.dataset.cellIndex = String(cellIndex);
       element.dataset.alignment = this.table.columns[columnIndex].alignment;
       setCellEditability(element, tagName, this.editable, readOnly);
-      renderCellInlineMarkdown(element, cell.displayText);
+      renderCellInlineMarkdown(element, cell.displayText, this.renderMath);
       element.addEventListener("focus", () => {
         switchCellToEditingSource(element);
       });
@@ -1244,6 +1357,7 @@ export class MarkdownTableWidget extends WidgetType {
         view,
         table: this.table,
         editable: this.editable,
+        renderMath: this.renderMath,
         onRequestEdit: this.onRequestEdit,
         ownedCells,
         composing: new Map(),
@@ -1327,6 +1441,7 @@ export class MarkdownTableWidget extends WidgetType {
       view,
       table: this.table,
       editable: this.editable,
+      renderMath: this.renderMath,
       onRequestEdit: this.onRequestEdit,
       ownedCells: elements,
       composing,
@@ -1360,7 +1475,7 @@ export class MarkdownTableWidget extends WidgetType {
           // Never render formatted markup into a cell that is being edited.
           element.replaceChildren(document.createTextNode(cell.displayText));
         } else {
-          renderCellInlineMarkdown(element, cell.displayText);
+          renderCellInlineMarkdown(element, cell.displayText, this.renderMath);
         }
       }
     });
@@ -1425,6 +1540,7 @@ const decorationSetsFor = (
                   options.editable,
                   state.readOnly,
                   options.onRequestEdit,
+                  options.renderMath ?? true,
                 )
               : undefined,
           }).range(segmentFrom, segmentTo),
@@ -1511,6 +1627,24 @@ export const tableWidgetsExtension = (
     },
     ".md-table-no-body thead tr:last-child > *": {
       borderBottom: "0",
+    },
+    ".md-table .md-math-inline": {
+      display: "inline-block",
+      overflowWrap: "normal",
+    },
+    ".md-table .md-math-block": {
+      display: "block",
+      maxWidth: "100%",
+      overflowX: "auto",
+      overflowY: "hidden",
+    },
+    ".md-table .md-math-block .katex-display": {
+      margin: "0.1em 0",
+    },
+    ".md-table .md-math-error": {
+      color: "var(--danger)",
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, \"Noto Sans Mono\", Consolas, monospace",
+      textDecoration: "underline wavy",
     },
   });
   return [plugin, continuationTheme];

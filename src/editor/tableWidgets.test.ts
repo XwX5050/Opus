@@ -1689,6 +1689,155 @@ describe("inline Markdown rendering in table cells", () => {
     expect(view.state.doc.toString()).toBe(replacement);
     expect(view.dom.querySelector("td")?.textContent).toBe("z");
   });
+
+  it("renders inline, display, and paren LaTeX formulas inside table headers and cells", () => {
+    const view = createView([
+      "| $f(x)$ | \\(g(x)\\) |",
+      "| --- | --- |",
+      "| $E = mc^2$ | $$\\frac{a}{b}$$ |",
+    ].join("\n"));
+
+    expect(tableCell(view, 0).querySelector(".md-math-inline .katex")).not.toBeNull();
+    expect(tableCell(view, 1).querySelector(".md-math-inline .katex")).not.toBeNull();
+    expect(tableCell(view, 2).querySelector(".md-math-inline .katex")).not.toBeNull();
+    expect(tableCell(view, 3).querySelector(".md-math-block .katex-display")).not.toBeNull();
+    expect(view.dom.querySelectorAll(".md-math-error")).toHaveLength(0);
+  });
+
+  it("supports escaped pipes, bare CJK, adjacent CJK prose, and mhchem inside table math", () => {
+    const view = createView([
+      "| Case | Value |",
+      "| --- | --- |",
+      String.raw`| $P(A \| B)$ | 当$x>0$时 $面积 = \pi r^2$ 与 $\ce{H2O}$ |`,
+    ].join("\n"));
+
+    const left = tableCell(view, 2);
+    const right = tableCell(view, 3);
+    expect(left.querySelector(".md-math .katex")).not.toBeNull();
+    expect(right.querySelectorAll(".md-math .katex")).toHaveLength(3);
+    expect(right.textContent).toContain("当");
+    expect(right.textContent).toContain("时");
+    expect(view.dom.querySelectorAll(".md-math-error")).toHaveLength(0);
+  });
+
+  it("respects inline precedence and currency/escape boundaries in table cells", () => {
+    const view = createView([
+      "| Case | Result |",
+      "| --- | --- |",
+      String.raw`| \`$x$\` | **$x^2$** ==$a == b$== |`,
+      String.raw`| $5 和 $10 | \$x\$ 与 \\$y^2$ |`,
+    ].join("\n").replace(/\\`/g, "`"));
+
+    const codeCell = tableCell(view, 2);
+    const wrappedCell = tableCell(view, 3);
+    const currencyCell = tableCell(view, 4);
+    const escapedCell = tableCell(view, 5);
+
+    expect(codeCell.querySelector(".cm-live-preview-inline-code")?.textContent).toBe("$x$");
+    expect(codeCell.querySelector(".md-math")).toBeNull();
+
+    expect(wrappedCell.querySelector(".cm-live-preview-strong .md-math .katex")).not.toBeNull();
+    expect(wrappedCell.querySelector(".cm-live-preview-highlight .md-math .katex")).not.toBeNull();
+
+    expect(currencyCell.querySelector(".md-math")).toBeNull();
+    expect(currencyCell.textContent).toBe("$5 和 $10");
+
+    expect(escapedCell.querySelectorAll(".md-math .katex")).toHaveLength(1);
+    expect(escapedCell.textContent).toContain(String.raw`\$x\$`);
+  });
+
+  it("renders invalid table math with .md-math-error and blocks XSS payloads", () => {
+    const view = createView(
+      formatDoc(
+        String.raw`$\notarealcommand$`,
+        String.raw`$<img src=x onerror=alert(1)>$ $\href{javascript:alert(1)}{x}$`,
+      ),
+    );
+    const errCell = tableCell(view, 2);
+    const xssCell = tableCell(view, 3);
+
+    expect(errCell.querySelector(".md-math-error")?.textContent).toBe(
+      String.raw`\notarealcommand`,
+    );
+    expect(xssCell.querySelector("img")).toBeNull();
+    expect(xssCell.querySelector("a")).toBeNull();
+    expect(xssCell.querySelectorAll(".md-math .katex")).toHaveLength(2);
+  });
+
+  it("reveals raw LaTeX when focusing a table cell, commits edits, and re-renders on blur", () => {
+    const doc = formatDoc("$E = mc^2$");
+    const view = createView(doc);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const cell = tableCell(view, 2);
+
+    expect(cell.querySelector(".md-math .katex")).not.toBeNull();
+
+    cell.focus();
+    expect(cell.querySelector(".md-math")).toBeNull();
+    expect(cell.textContent).toBe("$E = mc^2$");
+
+    cell.textContent = "$E = mc^2 + p^2c^2$";
+    dispatchInput(cell);
+    expect(view.state.doc.toString()).toBe(formatDoc("$E = mc^2 + p^2c^2$"));
+
+    outside.focus();
+    const updatedCell = tableCell(view, 2);
+    expect(updatedCell.querySelector(".md-math .katex")).not.toBeNull();
+  });
+
+  it("requests editing when clicking directly on a rendered KaTeX child inside a read-only cell", () => {
+    const doc = formatDoc("$E = mc^2$");
+    const onRequestEdit = vi.fn();
+    const view = createView(doc, false, [], undefined, { onRequestEdit });
+    const katexSpan = tableCell(view, 2).querySelector(".katex");
+    expect(katexSpan).not.toBeNull();
+
+    katexSpan!.dispatchEvent(new MouseEvent("click", {
+      bubbles: true,
+      button: 0,
+      clientX: 120,
+      clientY: 200,
+    }));
+
+    expect(onRequestEdit).toHaveBeenCalledOnce();
+    expect(onRequestEdit).toHaveBeenCalledWith({
+      tableFrom: 0,
+      expectedSource: doc,
+      cellIndex: 2,
+      clientX: 120,
+      clientY: 200,
+    });
+  });
+
+  it("pauses table math when renderMath is false and restores it when switched back to true", () => {
+    const doc = formatDoc("$E = mc^2$");
+    const tables = new Compartment();
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        extensions: [
+          markdown({ extensions: [GFM] }),
+          tables.of(tableWidgetsExtension({ editable: true, renderMath: false })),
+        ],
+      }),
+    });
+    views.push(view);
+
+    expect(tableCell(view, 2).querySelector(".md-math")).toBeNull();
+    expect(tableCell(view, 2).textContent).toBe("$E = mc^2$");
+
+    view.dispatch({
+      effects: tables.reconfigure(
+        tableWidgetsExtension({ editable: true, renderMath: true }),
+      ),
+    });
+
+    expect(tableCell(view, 2).querySelector(".md-math .katex")).not.toBeNull();
+  });
 });
 
 describe("MarkdownTableWidget", () => {

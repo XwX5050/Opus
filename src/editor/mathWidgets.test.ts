@@ -102,7 +102,33 @@ describe("MathWidget", () => {
 
     expect(dom).toHaveClass("md-math-error");
     expect(dom.textContent).toContain(source);
+    expect(dom.getAttribute("title")).toContain("LaTeX 公式无效");
     expect(dom.querySelector("img")).toBeNull();
+  });
+
+  it("renders bare CJK, comments, common LaTeX macros/environments, and mhchem without errors", () => {
+    const validCases: readonly [string, boolean][] = [
+      ["面积 = \\pi r^2", false],
+      ["x_{最大} - x_{最小}", false],
+      ["x = 1，y = 2", false],
+      ["E = mc^2 % Einstein", true],
+      ["\\mbox{中文 text}", false],
+      ["E = mc^2 \\label{eq:loss_1}", true],
+      ["\\mathbbm{1}_{x > 0}", false],
+      ["x\\sp{2}\\sb{i}", false],
+      ["\\ce{H2O + CO2 -> H2CO3}", false],
+      ["\\pu{9.8 m/s^2}", false],
+      ["\\begin{eqnarray}\nx &=& 1 \\\\\ny &=& 2\n\\end{eqnarray}", true],
+      ["\\begin{multline}\na + b \\\\\n+ c\n\\end{multline}", true],
+      ["\\begin{flalign}\na &= 1 \\\\\nb &= 2\n\\end{flalign}", true],
+    ];
+
+    for (const [source, displayMode] of validCases) {
+      const dom = new MathWidget(source, displayMode).toDOM();
+      expect(dom).toHaveClass("md-math");
+      expect(dom).not.toHaveClass("md-math-error");
+      expect(dom.querySelector(".katex")).not.toBeNull();
+    }
   });
 
   it("does not create trusted links or HTML from security payloads", () => {
@@ -111,9 +137,11 @@ describe("MathWidget", () => {
       false,
     ).toDOM();
     const html = new MathWidget("<button onclick=alert(1)>x</button>", false).toDOM();
+    const htmlClass = new MathWidget(String.raw`\htmlClass{evil}{x}`, false).toDOM();
 
     expect(href.querySelector("a")).toBeNull();
     expect(html.querySelector("button")).toBeNull();
+    expect(htmlClass.querySelector(".evil")).toBeNull();
     expect(href.querySelector(".katex")).not.toBeNull();
     expect(html.querySelector(".katex")).not.toBeNull();
   });
@@ -255,6 +283,41 @@ describe("mathWidgetsExtension", () => {
 
     view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
     expect(atomicRanges(view)).toContainEqual({ from: 13, to: 21 });
+  });
+
+  it("renders single-line $$...$$, inline $$...$$, \\(...\\), \\[...\\], blockquoted math, and raw align", () => {
+    const doc = [
+      "$$E = mc^2$$",
+      "",
+      "inline $$a^2 + b^2$$ and \\(c^2\\)",
+      "",
+      "\\[",
+      "x = 1",
+      "\\]",
+      "",
+      "> $$",
+      "> y = 2",
+      "> $$",
+      "",
+      "\\begin{align}",
+      "u &= 1 \\\\",
+      "v &= 2",
+      "\\end{align}",
+      "",
+      "end",
+    ].join("\n");
+    const view = createView(doc);
+
+    expect(view.dom.querySelectorAll(".md-math .katex")).toHaveLength(6);
+    expect(view.dom.querySelectorAll(".md-math-block .katex-display")).toHaveLength(5);
+    expect(view.dom.querySelectorAll(".md-math-error")).toHaveLength(0);
+    expect(view.contentDOM.textContent).not.toContain("$$");
+    expect(view.contentDOM.textContent).not.toContain(String.raw`\(`);
+    expect(view.contentDOM.textContent).not.toContain(String.raw`\[`);
+
+    // Moving cursor into the blockquoted formula reveals its source.
+    view.dispatch({ selection: { anchor: doc.indexOf("y = 2") } });
+    expect(view.contentDOM.textContent).toContain("> $$");
   });
 });
 

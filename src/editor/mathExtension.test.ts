@@ -5,6 +5,7 @@ import { GFM } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
 import {
   BlockMath,
+  InlineDisplayMath,
   InlineMath,
   mathMarkdownExtension,
 } from "./mathExtension";
@@ -43,6 +44,34 @@ describe("mathMarkdownExtension", () => {
     ]);
   });
 
+  it("parses inline math immediately followed by CJK ideographs without mis-pairing", () => {
+    const doc = "其中$x$是变量，$y$表示输出；当$x > 0$时成立；每件商品$x$元；时间复杂度为$O(n)$的算法";
+    const state = parse(doc);
+
+    expect(nodesNamed(state, InlineMath).map(({ source }) => source)).toEqual([
+      "$x$",
+      "$y$",
+      "$x > 0$",
+      "$x$",
+      "$O(n)$",
+    ]);
+  });
+
+  it("handles escaped dollars, escaped backslashes, and currency before real math", () => {
+    const doc = String.raw`\$5 and \\$x^2$ and $a + \$$ and $\text{\$5}$ and cost $5 then $y$ and $5 then $$z$$`;
+    const state = parse(doc);
+
+    expect(nodesNamed(state, InlineMath).map(({ source }) => source)).toEqual([
+      "$x^2$",
+      String.raw`$a + \$$`,
+      String.raw`$\text{\$5}$`,
+      "$y$",
+    ]);
+    expect(nodesNamed(state, InlineDisplayMath).map(({ source }) => source)).toEqual([
+      "$$z$$",
+    ]);
+  });
+
   it.each([
     ["escaped delimiter", String.raw`price \$x$`],
     ["empty delimiters", "empty $$ here"],
@@ -57,10 +86,33 @@ describe("mathMarkdownExtension", () => {
     ["CJK price list", "价格 $5/件，$6/件"],
     ["CJK price range", "机器$5到$10元"],
     ["CJK price with unit", "价格$5元，优惠到$6元"],
-    ["math before CJK unit", "每件商品$x$元"],
     ["math before digit", "$x$5"],
-  ])("does not parse %s as inline math", (_label, doc) => {
+  ])("does not parse %s as InlineMath", (_label, doc) => {
     expect(nodesNamed(parse(doc), InlineMath)).toEqual([]);
+  });
+
+  it("parses inline double-dollar formulas as InlineDisplayMath", () => {
+    expect(nodesNamed(parse("before $$x$$ after"), InlineDisplayMath).map((n) => n.source))
+      .toEqual(["$$x$$"]);
+    expect(nodesNamed(parse("a$$x$$b"), InlineDisplayMath).map((n) => n.source))
+      .toEqual(["$$x$$"]);
+    expect(nodesNamed(parse("$$a$$ + $$b$$"), InlineDisplayMath).map((n) => n.source))
+      .toEqual(["$$a$$", "$$b$$"]);
+    expect(nodesNamed(parse("$$$$ and $$   $$"), InlineDisplayMath)).toEqual([]);
+  });
+
+  it("parses LaTeX paren inline math while keeping escapes, code spans, and URLs safe", () => {
+    const doc = [
+      String.raw`Formula \(x^2 + y^2\) and \(\) and \\\(z\) and \`\(a\)\``,
+      "`\\(code\\)` and [link](https://example.com/\\(a\\))",
+    ].join("\n");
+    const state = parse(doc);
+
+    expect(nodesNamed(state, InlineMath).map(({ source }) => source)).toEqual([
+      String.raw`\(x^2 + y^2\)`,
+      String.raw`\(z\)`,
+      String.raw`\(a\)`,
+    ]);
   });
 
   it("parses adjacent formulas with touching delimiters", () => {
@@ -100,6 +152,70 @@ describe("mathMarkdownExtension", () => {
     ]);
   });
 
+  it("parses standalone single-line $$...$$ and opener/closer content blocks as BlockMath", () => {
+    expect(nodesNamed(parse("$$E = mc^2$$"), BlockMath)).toEqual([
+      { from: 0, to: 12, source: "$$E = mc^2$$" },
+    ]);
+    expect(nodesNamed(parse("  $$ E = mc^2 $$  "), BlockMath)).toEqual([
+      { from: 2, to: 16, source: "$$ E = mc^2 $$" },
+    ]);
+
+    const multi = "$$\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}$$";
+    expect(nodesNamed(parse(multi), BlockMath)).toEqual([
+      { from: 0, to: multi.length, source: multi },
+    ]);
+
+    expect(nodesNamed(parse("$$$$"), BlockMath)).toEqual([]);
+    expect(nodesNamed(parse("$$   $$"), BlockMath)).toEqual([]);
+  });
+
+  it("allows BlockMath to interrupt paragraphs and lists without a blank line", () => {
+    const doc1 = "推导如下：\n$$\nE = mc^2\n$$";
+    const doc2 = "推导如下：\n$$E = mc^2$$";
+    const doc3 = "- item:\n  $$\n  x^2\n  $$";
+
+    expect(nodesNamed(parse(doc1), BlockMath).map((n) => n.source)).toEqual([
+      "$$\nE = mc^2\n$$",
+    ]);
+    expect(nodesNamed(parse(doc2), BlockMath).map((n) => n.source)).toEqual([
+      "$$E = mc^2$$",
+    ]);
+    expect(nodesNamed(parse(doc3), BlockMath).map((n) => n.source)).toEqual([
+      "$$\n  x^2\n  $$",
+    ]);
+  });
+
+  it("parses BlockMath inside blockquotes while keeping QuoteMark children", () => {
+    const quoted = "> $$\n> x^2 + y^2\n> $$";
+    const state = parse(quoted);
+    expect(nodesNamed(state, BlockMath)).toEqual([
+      { from: 2, to: quoted.length, source: "$$\n> x^2 + y^2\n> $$" },
+    ]);
+    expect(nodesNamed(state, "QuoteMark").length).toBeGreaterThanOrEqual(3);
+
+    const nested = "> > $$\n> > x^2\n> > $$";
+    expect(nodesNamed(parse(nested), BlockMath)).toEqual([
+      { from: 4, to: nested.length, source: "$$\n> > x^2\n> > $$" },
+    ]);
+  });
+
+  it("parses LaTeX \\[...\\] and raw display math environments as BlockMath", () => {
+    const bracketMulti = "\\[\nE = mc^2\n\\]";
+    const bracketSingle = "\\[E = mc^2\\]";
+    const rawAlign = "\\begin{align}\nx &= 1 \\\\\ny &= 2\n\\end{align}";
+
+    expect(nodesNamed(parse(bracketMulti), BlockMath)).toEqual([
+      { from: 0, to: bracketMulti.length, source: bracketMulti },
+    ]);
+    expect(nodesNamed(parse(bracketSingle), BlockMath)).toEqual([
+      { from: 0, to: bracketSingle.length, source: bracketSingle },
+    ]);
+    expect(nodesNamed(parse(rawAlign), BlockMath)).toEqual([
+      { from: 0, to: rawAlign.length, source: rawAlign },
+    ]);
+    expect(nodesNamed(parse("\\[link\\](url) and \\[1\\] text"), BlockMath)).toEqual([]);
+  });
+
   it.each([
     ["blank lines", "$$\na\n\nb\n$$"],
     ["list-like lines", "$$\na\n- item\nb\n$$"],
@@ -109,11 +225,20 @@ describe("mathMarkdownExtension", () => {
     expect(nodes).toEqual([{ from: 0, to: doc.length, source: doc }]);
   });
 
+  it("does not let prose opening $$ swallow a later math block or fence delimiter", () => {
+    const proseThenMath = "$$ 500 元/人\n\n正文\n\n$$\nE = mc^2\n$$";
+    expect(nodesNamed(parse(proseThenMath), BlockMath).map((n) => n.source)).toEqual([
+      "$$\nE = mc^2\n$$",
+    ]);
+
+    const unclosedBeforeFence = "$$\nnot math\n\n```\n$$\n```";
+    expect(nodesNamed(parse(unclosedBeforeFence), BlockMath)).toEqual([]);
+  });
+
   it.each([
     ["unclosed block", "before\n\n$$\nx^2"],
     ["non-independent opener", "before $$\nx^2\n$$"],
     ["non-independent closer", "$$\nx^2\n$$ after"],
-    ["inline double dollars", "$$x$$"],
     ["fenced block", "```\n$$\nx\n$$\n```"],
   ])("does not create BlockMath for %s", (_label, doc) => {
     expect(nodesNamed(parse(doc), BlockMath)).toEqual([]);

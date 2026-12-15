@@ -8,9 +8,13 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import katex from "katex";
-import "katex/dist/katex.min.css";
-import { BlockMath, InlineMath } from "./mathExtension";
+import { BlockMath, InlineDisplayMath, InlineMath } from "./mathExtension";
+import { renderMathElement } from "./mathRender";
+import {
+  countBlockquoteDepth,
+  extractBlockMathSource,
+  extractInlineMathSource,
+} from "./mathSyntax";
 
 export interface MathRange {
   from: number;
@@ -75,10 +79,8 @@ const normalizeRanges = (
   return merged;
 };
 
-const blockSource = (source: string) =>
-  source
-    .replace(/^\$\$[\t ]*\r?\n/, "")
-    .replace(/\r?\n[\t ]*\$\$$/, "");
+const isMathNodeName = (name: string) =>
+  name === InlineMath || name === InlineDisplayMath || name === BlockMath;
 
 export const planMathWidgets = (
   state: EditorState,
@@ -96,7 +98,7 @@ export const planMathWidgets = (
       to: range.to,
       enter(node) {
         if (diagnostics) diagnostics.visitedNodes += 1;
-        if (node.name !== InlineMath && node.name !== BlockMath) return;
+        if (!isMathNodeName(node.name)) return;
         const nodeRange = { from: node.from, to: node.to };
         if (
           (revealSelection && selectionIntersects(state, nodeRange)) ||
@@ -104,12 +106,24 @@ export const planMathWidgets = (
         ) {
           return;
         }
-        const displayMode = node.name === BlockMath;
         const raw = state.sliceDoc(node.from, node.to);
+        if (node.name === BlockMath) {
+          const firstLine = state.doc.lineAt(node.from);
+          const quoteDepth = countBlockquoteDepth(
+            state.sliceDoc(firstLine.from, node.from),
+          );
+          widgets.set(`${node.from}:${node.to}`, {
+            ...nodeRange,
+            source: extractBlockMathSource(raw, quoteDepth),
+            displayMode: true,
+          });
+          return;
+        }
+        const extracted = extractInlineMathSource(raw);
         widgets.set(`${node.from}:${node.to}`, {
           ...nodeRange,
-          source: displayMode ? blockSource(raw) : raw.slice(1, -1),
-          displayMode,
+          source: extracted.source,
+          displayMode: extracted.displayMode,
         });
       },
     });
@@ -136,24 +150,7 @@ export class MathWidget extends WidgetType {
   }
 
   toDOM() {
-    const dom = document.createElement("span");
-    dom.classList.add(this.displayMode ? "md-math-block" : "md-math-inline");
-    dom.setAttribute("aria-label", `LaTeX 公式：${this.source}`);
-    try {
-      dom.classList.add("md-math");
-      dom.innerHTML = katex.renderToString(this.source, {
-        displayMode: this.displayMode,
-        strict: "error",
-        throwOnError: true,
-        trust: false,
-      });
-    } catch {
-      dom.classList.remove("md-math");
-      dom.classList.add("md-math-error");
-      dom.textContent = this.source;
-      dom.setAttribute("title", "LaTeX 公式无效");
-    }
-    return dom;
+    return renderMathElement(this.source, this.displayMode);
   }
 
   destroy(_dom: HTMLElement) {
@@ -185,9 +182,11 @@ const decorationSetsFor = (
     additionallyRevealed,
     options,
   )) {
-    if (!displayMode) {
+    const isSingleLine =
+      state.doc.lineAt(from).number === state.doc.lineAt(to).number;
+    if (isSingleLine) {
       const replacement = Decoration.replace({
-        widget: new MathWidget(source, false),
+        widget: new MathWidget(source, displayMode),
       }).range(from, to);
       replacements.push(replacement);
       atomicRanges.push(replacement);
@@ -229,10 +228,7 @@ const selectedMathRanges = (state: EditorState): MathRange[] => {
   const ranges: MathRange[] = [];
   syntaxTree(state).iterate({
     enter(node) {
-      if (
-        (node.name === InlineMath || node.name === BlockMath) &&
-        selectionIntersects(state, node)
-      ) {
+      if (isMathNodeName(node.name) && selectionIntersects(state, node)) {
         ranges.push({ from: node.from, to: node.to });
       }
     },
@@ -363,8 +359,17 @@ const mathWidgetsPlugin = (options?: MathWidgetsOptions) =>
   );
 
 const mathWidgetsTheme = EditorView.baseTheme({
-  ".md-math-inline": { display: "inline-block" },
-  ".md-math-block": { display: "block", padding: "0.05em 0" },
+  ".md-math-inline": {
+    display: "inline-block",
+    overflowWrap: "normal",
+  },
+  ".md-math-block": {
+    display: "block",
+    padding: "0.05em 0",
+    maxWidth: "100%",
+    overflowX: "auto",
+    overflowY: "hidden",
+  },
   ".md-math-block .katex-display": { margin: "0.25em 0" },
   ".cm-block-math-continuation": {
     height: "0",
@@ -372,6 +377,17 @@ const mathWidgetsTheme = EditorView.baseTheme({
     lineHeight: "0",
     overflow: "hidden",
     padding: "0 !important",
+  },
+  ".cm-block-math-continuation.cm-live-preview-quote-line-last": {
+    height: "auto",
+    minHeight: "0",
+    lineHeight: "0",
+    overflow: "hidden",
+    paddingTop: "0 !important",
+    paddingRight: "var(--space-quote-inline) !important",
+    paddingBottom: "var(--space-quote-block) !important",
+    paddingLeft: "var(--space-quote-inline) !important",
+    borderRadius: "0 0 var(--radius-medium) var(--radius-medium)",
   },
   ".md-math-error": {
     color: "var(--danger)",

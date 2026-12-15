@@ -832,7 +832,20 @@ test("renders valid LaTeX and flags invalid LaTeX without blocking edits", async
     files: [
       {
         path: "/docs/math.md",
-        text: "公式\n\n$E = mc^2$\n\n$\\notarealcommand$\n",
+        text: [
+          "其中$x$是变量，$y$表示输出，还有$面积 = \\pi r^2$与\\(z^2\\)。",
+          "",
+          "推导如下：",
+          "$$E = mc^2$$",
+          "",
+          "| 公式 | 含义 |",
+          "| --- | --- |",
+          "| $a^2 + b^2 = c^2$ | 勾股定理 |",
+          "| $\\ce{H2O}$ | 水分子 |",
+          "",
+          "$\\notarealcommand$",
+          "",
+        ].join("\n"),
       },
     ],
     session: sessionWith("/docs/math.md"),
@@ -840,10 +853,20 @@ test("renders valid LaTeX and flags invalid LaTeX without blocking edits", async
 
   await editorContent(page).waitFor();
   await expect(page.locator(".katex").first()).toBeVisible();
+  await expect(page.locator(".md-math-block .katex-display")).toHaveCount(1);
+  await expect(markdownTable(page).locator(".md-math .katex")).toHaveCount(2);
+  await expect(page.locator(".md-math-error")).toHaveCount(1);
   await expect(page.locator(".md-math-error").first()).toBeVisible();
 
+  // Clicking a rendered math cell reveals its raw source for editing, and
+  // blurring restores the KaTeX display.
+  const mathCell = markdownTableCell(page, 2);
+  await clickEditableTableCell(mathCell);
+  await expect(mathCell).toContainText("$a^2 + b^2 = c^2$");
+
   // A broken formula must not block editing or saving the rest of the document.
-  await editorContent(page).click();
+  await editorContent(page).focus();
+  await expect(mathCell.locator(".katex")).toBeVisible();
   await page.keyboard.type("x");
   await expect(page.locator(".tab-dirty")).toHaveCount(1);
 });

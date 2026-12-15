@@ -3,6 +3,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { GFM } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
+import { mathMarkdownExtension } from "./mathExtension";
 import {
   Highlight,
   highlightMarkdownExtension,
@@ -86,5 +87,23 @@ describe("highlightMarkdownExtension", () => {
       "Highlight(HighlightMark,StrongEmphasis",
     );
     expect(tree).toContain("Link(");
+  });
+
+  it("skips == inside inline math and inline code when closing a highlight", () => {
+    const state = EditorState.create({
+      doc: "==$a == b$== and ==`c == d`==",
+      extensions: [
+        markdown({
+          extensions: [GFM, highlightMarkdownExtension, mathMarkdownExtension],
+        }),
+      ],
+    });
+    ensureSyntaxTree(state, state.doc.length, 5000);
+    const settled = state.update({}).state;
+
+    expect(nodesNamed(settled, Highlight).map((n) => n.source)).toEqual([
+      "==$a == b$==",
+      "==`c == d`==",
+    ]);
   });
 });

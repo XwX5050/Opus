@@ -82,20 +82,15 @@ const isMathWhitespace = (char: string | undefined): boolean =>
   char === " " || char === "\t" || char === "\n" || char === "\r";
 
 /**
- * Mirrors `mathExtension.ts`'s `isPriceLike`: a closing `$` directly followed
- * by a digit or CJK ideograph most likely belongs to currency ("$5到$10元",
- * "$10 to $20") rather than to inline math.
+ * Mirrors `mathSyntax.ts`'s `isDigitCode`: a closing `$` directly followed by
+ * a digit most likely belongs to currency ("$5 and $6", "$5到$10元",
+ * "$10 to $20") rather than to inline math. Chinese ideographs immediately
+ * after a formula ("其中$x$是变量，$y$表示输出") must remain allowed to close it.
  */
 const isPriceLike = (char: string | undefined): boolean => {
   if (char === undefined) return false;
   const code = char.charCodeAt(0);
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 0xff10 && code <= 0xff19) ||
-    (code >= 0x3400 && code <= 0x4dbf) ||
-    (code >= 0x4e00 && code <= 0x9fff) ||
-    (code >= 0xf900 && code <= 0xfaff)
-  );
+  return (code >= 48 && code <= 57) || (code >= 0xff10 && code <= 0xff19);
 };
 
 const isEscapedAt = (text: string, index: number): boolean => {

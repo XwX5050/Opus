@@ -136,6 +136,16 @@ describe("protectInlineSpans", () => {
     expect(protectedText.spans).toEqual([]);
   });
 
+  it("protects inline math immediately followed by CJK prose", () => {
+    const text = "其中$x$是变量，$y$表示输出。\n";
+    const protectedText = protectInlineSpans(text);
+    expect(protectedText.text).toBe("其中⟪1⟫是变量，⟪2⟫表示输出。\n");
+    expect(protectedText.spans.map((span) => span.original)).toEqual([
+      "$x$",
+      "$y$",
+    ]);
+  });
+
   it("leaves currency amounts and escaped dollars as literal text", () => {
     for (const sample of [
       "The price is from $10 to $20 today.\n",
