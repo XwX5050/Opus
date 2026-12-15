@@ -2,6 +2,34 @@
 
 All notable changes to Opus are documented in this file.
 
+## [0.2.9] - 2026-12-15
+
+### Fixed
+
+- Rendered inline (`$...$`, `\(...\)`) and display (`$$...$$`) LaTeX formulas
+  inside Markdown table headers and cells, respecting inline
+  code/bold/highlight precedence, light performance mode, raw-source editing on
+  focus, and clicking rendered formulas in reading mode.
+- Fixed Chinese inline-math parsing by narrowing the currency-suffix guard to
+  digits only (both in the editor and translation placeholders), preventing CJK
+  text immediately following a formula from skipping rendering or pairing
+  across adjacent formulas.
+- Added support for standalone and inline `$$...$$`, `\(...\)`, `\[...\]`,
+  multi-line blocks with content on opener/closer lines, paragraph-interrupting
+  display math without blank lines (`endLeaf`), blockquote-nested display math
+  (preserving `QuoteMark` nodes and bottom quote padding), and raw top-level
+  display math environments (`align`, `equation`, `gather`, etc.) with bounded,
+  fence-safe lookahead.
+- Switched KaTeX rendering from `strict: "error"` to `strict: "ignore"`
+  (keeping `throwOnError: true` and `trust: false`) so bare CJK text/subscripts
+  and trailing `%` comments render cleanly; added bundled
+  `katex/contrib/mhchem` (`\ce`, `\pu`), common LaTeX macros (`\mbox`,
+  `\label`, `\mathbbm`, `\sp`, `\sb`), AMS/legacy display environment
+  normalization (`multline`, `flalign`, `eqnarray`), horizontal overflow
+  scrolling on wide block equations, and detailed KaTeX error tooltips.
+- Updated highlight (`==...==`) and table cell scanning to skip inline code and
+  inline math spans so `==$a == b$==` parses cleanly.
+
 ## [0.2.8] - 2026-11-27
 
 ### Fixed
