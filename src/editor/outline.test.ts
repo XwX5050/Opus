@@ -1,4 +1,5 @@
 import { markdown } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import {
@@ -7,8 +8,14 @@ import {
   extractOutline,
 } from "./outline";
 
-const stateFor = (doc: string) =>
-  EditorState.create({ doc, extensions: [markdown()] });
+const stateFor = (doc: string) => {
+  const state = EditorState.create({ doc, extensions: [markdown()] });
+  // There is no EditorView here to resume the initial time-limited parse.
+  // Publish the finished tree just as the outline publisher does.
+  const tree = ensureSyntaxTree(state, state.doc.length, 5_000);
+  expect(tree?.length).toBe(state.doc.length);
+  return state.update({}).state;
+};
 
 describe("outline extraction", () => {
   it("builds hierarchy from ATX and Setext headings while allowing skipped levels", () => {
