@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
@@ -19,6 +19,7 @@ import MarkdownEditor, {
   type MarkdownEditorHandle,
   type TableFocusRequest,
 } from "../editor/MarkdownEditor";
+import { ASSISTANT_MIN, defaultAssistant } from "../assistant/types";
 import OutlinePanel from "../editor/OutlinePanel";
 import { useDocumentOutline } from "./useDocumentOutline";
 import { REDUCED_SYNTAX_MIN_LENGTH } from "../editor/performanceMode";
@@ -31,6 +32,7 @@ import {
 import { useTheme } from "../theme/useTheme";
 import FileSidebar from "../workspace/FileSidebar";
 import {
+  AssistantIcon,
   BookOpenIcon,
   FileTextIcon,
   PanelLeftIcon,
@@ -143,6 +145,7 @@ export interface AppShellProps {
   onDismissExternalError?: () => void;
 }
 
+const AssistantPanel = lazy(() => import("../assistant/AssistantPanel"));
 const PresentationOverlay = lazy(() => import("../present/PresentationOverlay"));
 
 const ACTIVITY_RAIL_WIDTH = SHELL_ACTIVITY_RAIL_WIDTH;
@@ -373,6 +376,10 @@ export default function AppShell({
     useState<UpdateCheckState>("idle");
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [showAssistant, setShowAssistant] = useState(false);
+  const [assistantFocus, setAssistantFocus] = useState(0);
+  const assistant = controller.assistantPreferences ?? defaultAssistant;
+  const rightMin = showAssistant ? ASSISTANT_MIN : SIDEBAR_MIN_WIDTH;
   const [outlineResizing, setOutlineResizing] = useState(false);
   const [contentWidthResizing, setContentWidthResizing] = useState(false);
   // Runtime-only space hide for the explorer. It never writes the persisted
@@ -380,12 +387,14 @@ export default function AppShell({
   // again even if the previous session ended on a narrow window.
   const [sidebarAutoHidden, setSidebarAutoHidden] = useState(false);
   const windowWidth = useWindowWidth();
+  const assistantWidth = Math.min(assistant.width, panelMaxWidth(windowWidth, 0));
+  const rightWidth = showAssistant ? assistantWidth : outline.width;
   const panelDisplay = resolvePanelDisplayWidths({
     windowWidth,
     sidebarWidth: sidebar.width,
     sidebarCollapsed: sidebar.collapsed,
     sidebarAutoHidden,
-    outlineWidth: outline.width,
+    outlineWidth: rightWidth,
     outlineOpen,
   });
   const sidebarPanelVisible = panelDisplay.sidebarVisible;
@@ -400,7 +409,7 @@ export default function AppShell({
     sidebarWidth: sidebar.width,
     sidebarCollapsed: sidebar.collapsed,
     sidebarAutoHidden,
-    outlineWidth: outline.width,
+    outlineWidth: rightWidth,
     outlineOpen,
     hideSidebar: () => setSidebarAutoHidden(true),
     showSidebar: () => setSidebarAutoHidden(false),
@@ -411,16 +420,16 @@ export default function AppShell({
   // outline makes the explorer give way when both preferred widths no longer
   // fit. Expanding the explorer lets the guard close (and remember) the
   // outline through the same space rule.
-  const openOutlinePanel = () => {
+  const openRightPanel = (chat: boolean) => {
     panelLayoutGuard.noteManualOutlineToggle();
-    if (
-      panelDisplay.sidebarVisible &&
-      sidebar.width + outline.width > panelDisplay.room
-    ) {
-      setSidebarAutoHidden(true);
-    }
+    const width = chat ? assistantWidth : outline.width;
+    if (!sidebar.collapsed) setSidebarAutoHidden(sidebar.width + width > panelDisplay.room);
+    setShowAssistant(chat);
+    if (chat) setAssistantFocus(n => n + 1);
     setOutlineOpen(true);
   };
+  const openOutlinePanel = () => openRightPanel(false);
+  const openAssistant = () => openRightPanel(true);
   const revealSidebarPanel = () => {
     setSidebarAutoHidden(false);
     setSidebar((current) =>
@@ -439,9 +448,10 @@ export default function AppShell({
     if (outlineOpen) {
       panelLayoutGuard.noteManualOutlineToggle();
       setOutlineOpen(false);
+      if (sidebarAutoHidden && panelDisplay.room >= SIDEBAR_MIN_WIDTH) setSidebarAutoHidden(false);
       return;
     }
-    openOutlinePanel();
+    openRightPanel(showAssistant);
   };
   // Drag-resize writes the live width straight to the panel and header instead
   // of re-rendering the whole shell on every pointermove; the final width is
@@ -474,6 +484,7 @@ export default function AppShell({
       startWidth: number;
       /** Widest this panel may become without breaking the editor floor. */
       maxWidth: number;
+      minWidth?: number;
       direction: 1 | -1;
       setResizing: (resizing: boolean) => void;
       onLiveWidthChange?: (width: number) => void;
@@ -544,10 +555,10 @@ export default function AppShell({
         finish(true);
         return;
       }
-      drag.lastWidth = clampPanelResizeWidth(
+      drag.lastWidth = Math.max(options.minWidth ?? SIDEBAR_MIN_WIDTH, clampPanelResizeWidth(
         drag.startWidth + options.direction * (move.clientX - drag.startX),
         options.maxWidth,
-      );
+      ));
       scheduleFlush();
     };
     const onUp = (up: PointerEvent) => {
@@ -640,36 +651,36 @@ export default function AppShell({
     if (next === panelDisplay.sidebarWidth) return;
     setSidebar((current) => ({ ...current, width: next }));
   };
+  const commitRightWidth = (width: number) => {
+    if (showAssistant) {
+      controller.setAssistantPreferences(previous => ({ ...(previous ?? defaultAssistant), width }));
+    } else {
+      setOutline(current => current.width === width ? current : { width });
+    }
+  };
   const startOutlineResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     const maxWidth = outlineResizeLimit();
-    if (maxWidth < SIDEBAR_MIN_WIDTH) return;
+    if (maxWidth < rightMin) return;
     beginPanelResize(event, {
       dragRef: outlineResizeRef,
       railRef: outlineRailRef,
       panelRef: outlineRef,
       startWidth: panelDisplay.outlineWidth,
+      minWidth: rightMin,
       maxWidth,
       direction: -1,
       setResizing: setOutlineResizing,
-      commit: (width) => {
-        setOutline((current) =>
-          current.width === width ? current : { width },
-        );
-      },
+      commit: commitRightWidth,
     });
   };
   const onOutlineResizerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const maxWidth = outlineResizeLimit();
-    if (maxWidth < SIDEBAR_MIN_WIDTH) return;
+    if (maxWidth < rightMin) return;
     const delta = event.key === "ArrowLeft" ? 16 : -16;
-    const next = clampPanelResizeWidth(
-      panelDisplay.outlineWidth + delta,
-      maxWidth,
-    );
-    if (next === panelDisplay.outlineWidth) return;
-    setOutline({ width: next });
+    const next = Math.max(rightMin, clampPanelResizeWidth(panelDisplay.outlineWidth + delta, maxWidth));
+    if (next !== panelDisplay.outlineWidth) commitRightWidth(next);
   };
   // The resizers' ARIA max follows the same layout-aware cap used while
   // dragging: the activity rail, the other visible panel and the editor floor
@@ -945,7 +956,7 @@ export default function AppShell({
   // above the editor keeps the state visible and offers an exit action.
   const editorStateAction = translationReady ? "显示原文" : "返回编辑";
   const showEditorStateBar = Boolean(
-    active && !outlineOpen && (translationShown || viewMode === "reading"),
+    active && (!outlineOpen || showAssistant) && (translationShown || viewMode === "reading"),
   );
   // The translation scheduler picks batches nearest the visible character
   // range of the active editor. The range is provided on demand — the getter
@@ -989,7 +1000,7 @@ export default function AppShell({
   // An open inline title editor pins the title expanded.
   const editorScrollState = useEditorScrollState(
     activeEditorView,
-    outlineOpen ? documentOutline.headings : null,
+    outlineOpen && !showAssistant ? documentOutline.headings : null,
   );
   // The title must never be made inert/aria-hidden while it owns focus: a
   // wheel scroll with the title button focused would otherwise drop focus to
@@ -1149,6 +1160,7 @@ export default function AppShell({
         controller.state.tabs.length > 0,
         Boolean(active),
         outlineOpen,
+        showAssistant,
         fileActionsInHeader,
       ],
       revertOnUpdate: true,
@@ -1552,6 +1564,13 @@ export default function AppShell({
       },
       { type: "separator" },
       {
+        id: "assistant",
+        label: selected && !selected.empty ? "询问选中内容" : "询问助手",
+        shortcut: `${mod}K`,
+        disabled: !!translationProgress,
+        onSelect: openAssistant,
+      },
+      {
         id: "toggle-mode",
         label: editing ? "切换到阅读模式" : "切换到编辑模式",
         shortcut: `${mod}E`,
@@ -1804,6 +1823,31 @@ export default function AppShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [customFileHeader]);
+
+  // A panel switch can unmount the focused button and leave focus on
+  // document.body. Capture at the window just as native menu shortcuts do.
+  const onAssistantShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" ||
+        stageOpen || anyDialogOpen || fileSwitcherOpen || contextMenu ||
+        translationProgress || activeEditorViewRef.current?.compositionStarted) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) openAssistant();
+  });
+  useEffect(() => {
+    const shortcut = (event: globalThis.KeyboardEvent) => onAssistantShortcut(event);
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, []);
+
+  const wasAssistant = useRef(false);
+  useLayoutEffect(() => {
+    if (wasAssistant.current && !showAssistant && outlineOpen) {
+      outlineRef.current?.querySelector<HTMLElement>(".outline-title-button")?.focus({ preventScroll: true });
+    }
+    wasAssistant.current = showAssistant;
+  }, [showAssistant, outlineOpen]);
 
   const onShellKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (anyDialogOpen || fileSwitcherOpen || presenting) return;
@@ -2106,7 +2150,7 @@ export default function AppShell({
                 <button type="button" onClick={() => void controller.saveAs(active?.id)}>另存为…</button>
               </>
             )}
-            {active && (
+            {(active || showAssistant) && (
               <button
                 type="button"
                 className="icon-button right-sidebar-toggle"
@@ -2170,6 +2214,18 @@ export default function AppShell({
                 <SearchIcon size={18} />
               </button>
             )}
+            <button
+              type="button"
+              className="icon-button activity-rail-button"
+              aria-label="AI 助手"
+              title={detectPathPlatform() === "macos" ? "侧边聊天 (⌘K)" : "侧边聊天 (Ctrl+K)"}
+              aria-keyshortcuts="Meta+K Control+K"
+              aria-controls="app-outline"
+              aria-pressed={showAssistant && outlineOpen}
+              onClick={showAssistant && outlineOpen ? toggleOutlinePanel : openAssistant}
+            >
+              <AssistantIcon />
+            </button>
           </div>
         </nav>
         {sidebarAvailable && (
@@ -2453,7 +2509,7 @@ export default function AppShell({
             saveClipboardImage={withAssetScopeForSavedImage(port, active.id)}
             resolveImageUrl={tauriImagePreviewUrl}
             imageDrop={imageDrop}
-            onOutlineChange={outlineOpen ? documentOutline.publish : undefined}
+            onOutlineChange={outlineOpen && !showAssistant ? documentOutline.publish : undefined}
             outlineNavigation={documentOutline.navigation}
             onRequestTableEdit={requestTableEdit}
             tableFocusRequest={
@@ -2515,15 +2571,15 @@ export default function AppShell({
         )}
         </div>
         </div>
-        {active && (
+        {(active || showAssistant) && (
           <>
             {outlineOpen && (
               <div
                 role="slider"
                 aria-orientation="vertical"
-                aria-label="调整大纲宽度"
+                aria-label={showAssistant ? "调整助手宽度" : "调整大纲宽度"}
                 aria-valuenow={panelDisplay.outlineWidth}
-                aria-valuemin={SIDEBAR_MIN_WIDTH}
+                aria-valuemin={rightMin}
                 aria-valuemax={outlineResizeMaxWidth}
                 tabIndex={0}
                 className="outline-resizer"
@@ -2543,15 +2599,40 @@ export default function AppShell({
               <aside
                 ref={outlineRef}
                 id="app-outline"
-                aria-label="大纲侧栏"
+                aria-label={showAssistant ? "助手侧栏" : "大纲侧栏"}
                 aria-hidden={!outlineOpen ? true : undefined}
                 inert={!outlineOpen ? true : undefined}
                 className="outline-sidebar"
                 style={{
-                  width: outlineOpen ? panelDisplay.outlineWidth : outline.width,
+                  width: outlineOpen ? panelDisplay.outlineWidth : rightWidth,
                 }}
               >
-                <OutlinePanel
+                {assistantFocus > 0 && (
+                  <Suspense fallback={showAssistant ? <div role="status" className="outline-message">正在打开助手…</div> : null}>
+                    <AssistantPanel
+                      visible={showAssistant && outlineOpen}
+                      focusRequest={assistantFocus}
+                      port={port}
+                      tabId={active?.id ?? "welcome"}
+                      tabIds={tabIdsKey}
+                      title={active?.title ?? ""}
+                      editor={active ? activeEditorView : null}
+                      standalone={!active}
+                      workspace={workspacePath}
+                      documents={() => controllerRef.current.state.tabs}
+                      translated={translationShown}
+                      editable={!!active && viewMode === "editing" && !translationShown && !translationProgress && active.status !== "conflict"}
+                      blocked={!!translationProgress || anyDialogOpen || stageOpen}
+                      preferences={assistant}
+                      onChoice={choice => controller.setAssistantPreferences(previous => ({
+                        ...(previous ?? assistant),
+                        selections: { ...previous?.selections, [assistant.provider]: choice },
+                      }))}
+                      onOutline={openOutlinePanel}
+                    />
+                  </Suspense>
+                )}
+                {!showAssistant && active && <OutlinePanel
                   actions={
                     <>
                       <button
@@ -2599,7 +2680,7 @@ export default function AppShell({
                   onCollapseAll={documentOutline.collapseAll}
                   onExpandAll={documentOutline.expandAll}
                   onNavigate={documentOutline.navigate}
-                />
+                />}
               </aside>
             </div>
           </>
@@ -2755,6 +2836,10 @@ export default function AppShell({
           theme={controller.theme}
           editorPreferences={controller.editorPreferences}
           translationSettings={controller.translationSettings}
+          assistantProvider={assistant.provider}
+          onAssistantProviderChange={provider => controller.setAssistantPreferences(previous => ({
+            ...(previous ?? defaultAssistant), provider,
+          }))}
           port={port}
           onThemeChange={controller.setTheme}
           onEditorPreferencesChange={controller.setEditorPreferences}

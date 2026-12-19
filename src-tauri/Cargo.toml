@@ -55,9 +55,8 @@ notify = "8.2.0"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Async sleep for the translation client's 429 Retry-After wait and sync
-# primitives for cancellation/key cache; tokio is already locked in the tree
-# via tauri, this only adds `sync` and `time`.
-tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+# primitives for cancellation/key cache. Local assistants use process and io-util.
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util", "process"] }
 
 # Translation API keys live in the OS credential store (see api_keys.rs), not
 # in session.json. keyring selects its backend by feature, so each target
@@ -67,6 +66,10 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 # one to select its backend at compile time — keyring 4 hands store
 # registration to the application at runtime.
 
+# Own and stop the complete CLI process group, including npm launchers.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # macOS-only bindings for the WKWebView under-page background (see
 # window_background.rs) and installed-font enumeration (see fonts.rs).
 # Pinned to the exact versions wry already locks so the types line up with
@@ -74,7 +77,6 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The personal updater stages Tauri's .app.tar.gz on the app's volume.
 flate2 = "1"
-libc = "0.2"
 plist = "1"
 semver = "1"
 tar = "0.4"
@@ -98,7 +100,7 @@ objc2-web-kit = { version = "0.3.2", features = ["std", "objc2-core-foundation",
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 # Credential Manager (windows-sys 0.60, already locked in the tree).
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 

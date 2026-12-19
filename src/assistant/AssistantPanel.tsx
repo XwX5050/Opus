@@ -1,0 +1,219 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { EditorView } from "@codemirror/view";
+import { EditorState } from "@codemirror/state";
+import { ListTreeIcon } from "../app/icons";
+import { observeSelection } from "../editor/selectionUpdates";
+import Answer from "./Answer";
+import Glyph, { type GlyphName } from "./AssistantGlyph";
+import Composer from "./Composer";
+import { applyChange, captureContext, type Intent } from "./content";
+import type { Sources } from "./References";
+import type { AssistantPreferences, ModelChoice } from "./types";
+import { useModels } from "./useModels";
+import { blank, useConversations, type Draft } from "./useConversations";
+import "./assistant.css";
+
+interface Props extends Sources {
+  title: string;
+  tabIds: string;
+  visible: boolean;
+  editable: boolean;
+  translated: boolean;
+  blocked: boolean;
+  focusRequest: number;
+  preferences: AssistantPreferences;
+  standalone: boolean;
+  editor: EditorView | null;
+  onOutline: () => void;
+  onChoice: (choice: ModelChoice) => void;
+}
+
+interface Starter {
+  icon: GlyphName; label: string; text: string; intent?: Intent;
+}
+
+function suggestions(selected: boolean, edit: boolean, hasText: boolean): Starter[] {
+  if (!hasText) return [
+    { icon: "summary", label: "列一个写作提纲", text: "请帮我列一份 Markdown 提纲，主题是" },
+    { icon: "edit", label: "从想法写出开头", text: "把下面的想法写成一段简短、自然的开头：" },
+    { icon: "attach", label: "对比几篇笔记", text: "请对比引用的笔记，找出共识和分歧。 @" },
+  ];
+  const subject = selected ? "选区" : "全文";
+  return [
+    { icon: "summary", label: "总结" + subject, text: "请用三句话概括" + subject + "的核心观点。" },
+    ...(edit ? [{
+      icon: "edit" as const, label: "润色" + subject, intent: "edit" as const,
+      text: "保持原意和语气，删去重复的表达，让行文更自然。",
+    }] : []),
+    selected
+      ? { icon: "explain", label: "解释这段话", text: "请用通俗的话解释选中内容，并举一个例子。" }
+      : { icon: "explain", label: "检查文章逻辑", text: "请指出论证中缺少依据、前后矛盾或衔接生硬的地方，并给出建议。" },
+  ];
+}
+
+export default function AssistantPanel(props: Props) {
+  const {
+    visible, tabId, tabIds, port, preferences, standalone, editor, title, translated, blocked, editable,
+    focusRequest, onOutline, onChoice,
+  } = props;
+  const { provider } = preferences;
+  const models = useModels(port, visible && !blocked, preferences, onChoice);
+  const book = useConversations(port, tabIds);
+  const [history, setHistory] = useState(false);
+  const [message, setMessage] = useState("");
+  const [hasSelection, setHasSelection] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const currentTab = book.chats.filter(chat => chat.tab === tabId && chat.provider === provider);
+  const chat = currentTab[0];
+  const draft = book.drafts.get(tabId) ?? blank;
+  const last = chat?.turns.at(-1);
+  const busy = last?.status === "streaming";
+  const scope = standalone ? "none" : draft.scope === "auto" ? (hasSelection ? "selection" : "document") : draft.scope;
+  const chatId = chat?.id;
+
+  useLayoutEffect(() => {
+    if (!editor || !visible) return;
+    const update = () => setHasSelection(!editor.state.selection.main.empty);
+    update();
+    return observeSelection(editor, update);
+  }, [editor, visible, translated]);
+
+  useLayoutEffect(() => {
+    setMessage("");
+    setHistory(false);
+    follow.current = true;
+  }, [tabId, provider, visible, focusRequest]);
+
+  // Opening from a selection is an explicit request to narrow the scope,
+  // even if this draft was previously set to include the whole document.
+  useLayoutEffect(() => {
+    if (visible && editor && !editor.state.selection.main.empty) {
+      book.updateDraft(tabId, { scope: "selection" });
+    }
+  }, [focusRequest]);
+
+  useEffect(() => {
+    if (visible && !blocked) field.current?.focus({ preventScroll: true });
+  }, [visible, focusRequest]);
+
+  useLayoutEffect(() => {
+    if (!feed.current || history) return;
+    follow.current = true;
+    feed.current.scrollTop = feed.current.scrollHeight;
+  }, [chatId, history, visible, last?.id]);
+
+  useLayoutEffect(() => {
+    const el = feed.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [last]);
+
+  if (!visible) return null;
+
+  const change = (delta: Partial<Draft>) => {
+    const pin = draft.scope === "auto" && hasSelection && !!delta.text;
+    book.updateDraft(tabId, pin ? { scope: "selection", ...delta } : delta);
+    setMessage("");
+  };
+  const prepare = (text: string, intent: Intent = "chat") => {
+    change({ text, intent });
+    field.current?.focus();
+  };
+  const send = () => {
+    if (busy || blocked || models.loading || (!standalone && !editor) || editor?.compositionStarted) return;
+    try {
+      const ctx = captureContext(editor?.state ?? EditorState.create(), scope, title, translated);
+      const intent = editable && scope !== "none" ? draft.intent : "chat";
+      book.send(tabId, provider, chat, { ...draft, intent }, ctx, models.label, models.choice);
+      follow.current = true;
+      setMessage("");
+      field.current?.focus();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "请检查本次发送的内容。");
+    }
+  };
+  return (
+    <section className="assistant-panel" aria-label="文档助手"
+      onContextMenu={event => event.stopPropagation()}
+      onKeyDown={event => {
+        if (event.key === "Escape" && history) { event.preventDefault(); setHistory(false); }
+      }}>
+      <header className="outline-toolbar assistant-toolbar">
+        <button type="button" className="assistant-outline" aria-label="大纲" title="返回文档大纲"
+          onClick={onOutline} disabled={standalone}>
+          <ListTreeIcon />大纲
+        </button>
+        <button type="button" className="icon-button" aria-label="最近对话" title="最近对话"
+          aria-pressed={history} onClick={() => setHistory(!history)}>
+          <Glyph icon="history" size={18} />
+        </button>
+        <button type="button" className="icon-button" aria-label="新对话" title="新对话"
+          onClick={() => { setHistory(false); book.fresh(tabId, provider); setMessage(""); field.current?.focus(); }}>
+          <Glyph icon="add" size={20} />
+        </button>
+      </header>
+
+      {history ? (
+        <div className="assistant-history">
+          <h3>最近对话</h3>
+          <p>{standalone ? "仅在本次使用期间保留对话" : "Opus 仅在此标签打开期间保留对话"}</p>
+          {!currentTab.some(c => c.turns.length) && <p>还没有对话</p>}
+          {currentTab.filter(c => c.turns.length > 0).map(c => (
+            <div key={c.id}>
+              <button type="button" aria-current={c.id === chatId || undefined}
+                onClick={() => { book.select(c); setHistory(false); }}>
+                <span>{c.turns[0].question}</span>
+                <small>{c.turns.at(-1)?.modelName} · {c.turns.at(-1)?.status === "streaming" ? "生成中" : `${c.turns.length} 轮`}</small>
+              </button>
+              <button className="icon-button" aria-label="删除对话" title="删除对话" onClick={() => book.remove(c)}>
+                <Glyph icon="remove" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="assistant-feed" ref={feed}
+            onScroll={event => {
+              const el = event.currentTarget;
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+            }}>
+            {(!chat || !last) ? (
+              <div className="assistant-start">
+                <h3>{scope === "none" || !editor?.state.doc.length ? "从一个想法开始" :
+                  scope === "selection" ? "聊聊这段文字" : "一起读这篇笔记"}</h3>
+                {suggestions(scope === "selection", editable, scope !== "none" && !!editor?.state.doc.length)
+                  .map(item => <button key={item.label} type="button" onClick={() => prepare(item.text, item.intent)}>
+                    <Glyph icon={item.icon} /><span>{item.label}</span><Glyph icon="arrow" size={14} />
+                  </button>)}
+              </div>
+            ) : chat.turns.map(turn => (
+              <Answer key={turn.id} turn={turn} editor={editor}
+                editable={editable && !blocked} onError={setMessage}
+                onRetry={() => prepare(turn.question, turn.intent)}
+                onApply={edit => {
+                  if (!editable || blocked || !editor || !applyChange(editor, edit)) {
+                    setMessage("原文已变化或正在输入，请确认后重试。");
+                    return;
+                  }
+                  setMessage("");
+                  book.patch(chat.id, turn.id, { status: "applied", context: undefined });
+                }}
+              />
+            ))}
+          </div>
+          {models.failed === "switch" && (
+            <div role="alert" className="assistant-problem">未能切换模型，已保留原来的选择。</div>
+          )}
+          {message && <div role="alert" className="assistant-problem">{message}</div>}
+          <Composer key={tabId} source={props} draft={draft} change={change} field={field}
+            models={models} standalone={standalone} hasSelection={hasSelection}
+            translated={translated} editable={editable} busy={busy} blocked={blocked || (!standalone && !editor)}
+            onSend={send} onStop={() => chat && book.stop(chat)}
+            onError={setMessage} onEscape={() => editor?.focus()} />
+        </>
+      )}
+    </section>
+  );
+}

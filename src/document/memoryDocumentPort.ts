@@ -8,6 +8,7 @@ import {
   type WorkspaceRoot,
   type WorkspaceSearchMatch,
 } from "./DocumentPort";
+import { normalizeAssistantPreferences, type ModelQuery, type ModelCatalog } from "../assistant/types";
 import { normalizePathKey } from "./documentReducer";
 import type {
   DiskEvent,
@@ -145,6 +146,7 @@ const cloneSession = (session: PersistedSession): PersistedSession => ({
     : {}),
   ...(session.sidebar !== undefined ? { sidebar: { ...session.sidebar } } : {}),
   ...(session.outline !== undefined ? { outline: { ...session.outline } } : {}),
+  ...(session.assistant !== undefined ? { assistant: normalizeAssistantPreferences(session.assistant) } : {}),
   ...(session.translationSettings !== undefined
     ? { translationSettings: { ...session.translationSettings } }
     : {}),
@@ -347,6 +349,15 @@ export class MemoryDocumentPort implements DocumentPort {
       }),
     );
     return this.#options.clipboardImagePath ?? null;
+  }
+
+  async listAssistantModels(_request: ModelQuery): Promise<ModelCatalog> {
+    return { currentModel: "", models: [] };
+  }
+
+  async runAssistant(_request: import("../assistant/types").AssistantRequest): Promise<string> {
+    // Browser shells cannot launch a CLI. Tests install their own transport.
+    throw "unavailable";
   }
 
   async translateSegments(

@@ -10,6 +10,7 @@ import {
 import { EditorView } from "@codemirror/view";
 import type { ClipboardImageInput } from "../document/DocumentPort";
 import { reportEditorEditable } from "../document/tauriDocumentPort";
+import { publishSelection } from "./selectionUpdates";
 import {
   observeEditorWidgets,
   playEditorIntro,
@@ -343,6 +344,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
             "aria-label": "Markdown 编辑器",
           }),
           EditorView.updateListener.of((update) => {
+            if (update.selectionSet || update.docChanged) publishSelection(update.view);
             const isExternal = update.transactions.some(
               (transaction) => transaction.annotation(externalValueSync),
             );

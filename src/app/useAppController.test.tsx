@@ -56,6 +56,8 @@ class InspectableControllerPort implements DocumentPort {
     return this.writeResult;
   }
   async saveClipboardImage() { return null; }
+  async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
   }
@@ -112,6 +114,8 @@ class ScopeAwareControllerPort implements DocumentPort {
   async chooseSavePath() { return null; }
   async write(): Promise<SavedFile> { throw new DocumentPortError("io", "not writable"); }
   async saveClipboardImage() { return null; }
+  async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
   }
@@ -309,6 +313,8 @@ describe("useAppController", () => {
         return { path: request.targetPath, modifiedUnixMs: 2, version: "v2" };
       },
       async saveClipboardImage() { return null; },
+      async listAssistantModels() { return { currentModel: "", models: [] }; },
+      async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); },
       async translateSegments() { return []; },
       async acquireDocumentScope() {},
       async acquireWorkspaceScope() {},

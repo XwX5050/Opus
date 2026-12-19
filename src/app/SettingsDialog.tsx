@@ -15,6 +15,7 @@ import {
   type EditorPreferences,
   type ThemePreference,
 } from "../theme/preferences";
+import { assistants, providers, type Provider } from "../assistant/types";
 import { type DocumentPort } from "../document/DocumentPort";
 import {
   DEFAULT_TRANSLATION_SETTINGS,
@@ -27,6 +28,7 @@ import { MOTION } from "../motion/motionConfig";
 import { prefersReducedMotion } from "../motion/motionRuntime";
 import type { UpdateCheckState } from "./updates";
 import {
+  AssistantIcon,
   InfoIcon,
   MonitorIcon,
   MoonIcon,
@@ -43,6 +45,8 @@ export interface SettingsDialogProps {
   readonly theme: ThemePreference;
   readonly editorPreferences: EditorPreferences;
   readonly translationSettings: TranslationSettings;
+  readonly assistantProvider?: Provider;
+  readonly onAssistantProviderChange?: (provider: Provider) => void;
   readonly onThemeChange: (value: ThemePreference) => void;
   readonly onEditorPreferencesChange: (value: EditorPreferences) => void;
   readonly onTranslationSettingsChange: (value: TranslationSettings) => void;
@@ -78,6 +82,7 @@ const SETTINGS_SECTIONS = [
   { id: "appearance", label: "外观", description: "选择应用的颜色与显示方式", Icon: SunIcon },
   { id: "editor", label: "编辑器", description: "调整正文排版、字体与阅读宽度", Icon: PencilLineIcon },
   { id: "translation", label: "翻译", description: "配置翻译服务、模型与目标语言", Icon: TranslateIcon },
+  { id: "assistant", label: "侧边聊天", description: "选择用于侧边聊天的 Agent", Icon: AssistantIcon },
   { id: "about", label: "关于", description: "查看应用版本并检查更新", Icon: InfoIcon },
 ] as const;
 
@@ -502,6 +507,8 @@ export default function SettingsDialog({
   // always passes them and the defaults never fire in production.
   translationSettings = DEFAULT_TRANSLATION_SETTINGS,
   onTranslationSettingsChange = () => {},
+  assistantProvider = "codex",
+  onAssistantProviderChange,
   onClose,
   onCheckForUpdates,
   updateCheckState,
@@ -1264,6 +1271,33 @@ export default function SettingsDialog({
         </div>
         <p className="settings-section-note">翻译结果会缓存在本机，原文不变时不重复调用 API。</p>
       </section>
+      )}
+
+      {activeSection === "assistant" && (
+        <section role="tabpanel" className="settings-section" aria-labelledby="settings-tab-assistant">
+          <div className="settings-group">
+            <div className="settings-row settings-row-stacked" data-settings-row>
+              <span className="settings-field-label">
+                <span className="settings-row-title" id="settings-agent-title">后台 Agent</span>
+                <span className="settings-field-description">使用本机命令行工具的登录与配置。切换后，每个 Agent 保留各自的对话和模型偏好。</span>
+              </span>
+              <div className="agent-options" role="radiogroup" aria-labelledby="settings-agent-title">
+                {providers.map(provider => (
+                  <label key={provider} className="agent-option" data-checked={assistantProvider === provider}>
+                    <input type="radio" name="assistant-provider" value={provider}
+                      checked={assistantProvider === provider}
+                      tabIndex={assistantProvider === provider ? 0 : -1}
+                      aria-label={assistants[provider].name}
+                      onChange={() => onAssistantProviderChange?.(provider)} />
+                    <span>{assistants[provider].name}</span>
+                    <code>{assistants[provider].command}</code>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+          <p className="settings-section-note">在聊天输入框下方切换模型。支持调整思考程度的模型会显示可选档位。</p>
+        </section>
       )}
 
       {activeSection === "about" && (

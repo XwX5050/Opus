@@ -71,7 +71,7 @@ test("keeps a steady dual-pane settings workspace and borderless navigation", as
   await expect(dialog).toHaveCSS("transform", "none");
   await recordBox();
 
-  for (const name of ["编辑器", "翻译", "关于"]) {
+  for (const name of ["编辑器", "翻译", "侧边聊天", "关于"]) {
     await dialog.getByRole("tab", { name }).click();
     await expect(dialog.getByRole("tabpanel", { name })).toBeVisible();
     await recordBox();
@@ -218,9 +218,29 @@ test("keeps cohesive surface contrast and zero overflow in both themes", async (
     await expect(widthInput).toHaveCSS("outline-style", "none");
     await expect(widthInput).toHaveCSS("border-top-color", expectedBorder);
 
-    for (const tab of ["外观", "编辑器", "翻译", "关于"]) {
+    for (const tab of ["外观", "编辑器", "翻译", "侧边聊天", "关于"]) {
       await dialog.getByRole("tab", { name: tab }).click();
       expect(await bodyHorizontalOverflow(dialog)).toBe(0);
     }
   }
+});
+
+test("keeps the six agent choices round, keyboard selectable and on one narrow settings pane", async ({ page }) => {
+  await page.setViewportSize({width: 680,height: 480});
+  await seed(page, "light");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", {name:"设置"});
+  await dialog.getByRole("tab", { name: "侧边聊天" }).click();
+  const first = dialog.getByRole("radio", {name:"Codex"});
+  expect(await first.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.width === rect.height && rect.width >= 14;
+  })).toBe(true);
+  await first.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(dialog.getByRole("radio", { name:"Claude Code" })).toBeChecked();
+  expect(await bodyHorizontalOverflow(dialog)).toBe(0);
+  await expect(dialog).not.toContainText(/已安装|未登录|未安装|检查连接/);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
 });

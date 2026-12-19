@@ -54,7 +54,7 @@ test("keeps compact titlebar icons aligned and tabs flush with the header bottom
   expect(metrics.rightIconHeight).toBe(16);
   expect(metrics.leftButtonHeight).toBe(32);
   expect(metrics.rightButtonHeight).toBe(32);
-  expect(metrics.activityIconHeights).toEqual([18, 18]);
+  expect(metrics.activityIconHeights).toEqual([18, 18, 18]);
   await expect(page.locator(".sidebar-settings svg")).toHaveCSS("height", "16px");
   expect(metrics.railShadow).toBe("none");
   for (const center of [

@@ -1496,3 +1496,59 @@ describe("tauri document port translation", () => {
     expect(invoke).toHaveBeenCalledWith("cancel_translation", { runId: "run-99" });
   });
 });
+
+describe("assistant transport", () => {
+  beforeEach(() => vi.resetAllMocks());
+  it("runs only on demand, stops a pending request and ignores stale chunks", async () => {
+    const port = createTauriDocumentPort();
+    expect(invoke).not.toHaveBeenCalled();
+    const abort = new AbortController();
+    const onDelta = vi.fn();
+    let finish!: (answer: string) => void;
+    invoke.mockReturnValueOnce(new Promise<string>(res => { finish = res; })).mockResolvedValue(undefined);
+    const result = port.runAssistant({ provider: "kimi", prompt: "hi", onDelta, signal: abort.signal });
+    const [command, payload] = invoke.mock.calls[0];
+    expect(command).toBe("run_assistant");
+    expect(Object.keys(payload).sort()).toEqual(["onDelta", "prompt", "provider", "runId"]);
+    payload.onDelta.onmessage("first");
+    abort.abort();
+    payload.onDelta.onmessage("late");
+    finish("obsolete");
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoke).toHaveBeenLastCalledWith("cancel_assistant", { runId: payload.runId });
+    expect(onDelta.mock.calls).toEqual([["first"]]);
+  });
+
+  it("does not start an aborted request", async () => {
+    const stop = new AbortController();
+    stop.abort();
+    await expect(createTauriDocumentPort().runAssistant({
+      provider: "claude", prompt: "test", signal: stop.signal, onDelta() {},
+    })).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("side chat model transport", () => {
+  beforeEach(() => vi.resetAllMocks());
+  it("keeps discovery independent of note data and sends an explicit selection on the next turn", async () => {
+    const port = createTauriDocumentPort();
+    invoke.mockResolvedValueOnce({ currentModel:"pro", models:[] }).mockResolvedValueOnce("answer");
+    const signal = new AbortController().signal;
+    await port.listAssistantModels({ provider: "kimi", model:"pro", signal });
+    expect(invoke).toHaveBeenCalledWith("assistant_models", { provider:"kimi", model:"pro", runId: expect.any(String) });
+    await port.runAssistant({ provider: "kimi", model:"pro", effort:"high", prompt:"hello", signal, onDelta() {} });
+    expect(invoke.mock.calls[1][1]).toMatchObject({ provider:"kimi", selection:{model:"pro",effort:"high"}, prompt:"hello" });
+  });
+
+  it("drops the obsolete catalog and cancels the same native process on provider switch", async () => {
+    const stop = new AbortController();
+    let finish!: () => void;
+    invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; })).mockResolvedValueOnce(undefined);
+    const request = createTauriDocumentPort().listAssistantModels({ provider:"codex", signal:stop.signal });
+    stop.abort();
+    finish();
+    await expect(request).rejects.toMatchObject({ name:"AbortError" });
+    expect(invoke).toHaveBeenLastCalledWith("cancel_assistant", { runId: invoke.mock.calls[0][1].runId });
+  });
+});

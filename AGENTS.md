@@ -29,7 +29,7 @@ requests, credential storage, and updates.
 Major product areas include horizontal document tabs, session restore, a
 Markdown-only folder explorer and saved-content search, editing and read-only
 reading modes, live Markdown preview, tables, images, KaTeX math, document
-translation, presentation mode, light/dark/system themes, external-change
+translation, the optional document assistant, presentations, themes, external-change
 handling, crash recovery, and automatic updates.
 
 ## Key configuration files
@@ -138,6 +138,7 @@ Platform behavior is intentionally different:
 .
 ├── src/                         React/TypeScript frontend
 │   ├── app/                     Composition, shell, controller, settings, tabs
+│   ├── assistant/               CLI conversations, references, review and edits
 │   ├── conflict/                External-change conflict dialog
 │   ├── document/                Document contract, reducer, ports, save/reload policy
 │   ├── editor/                  CodeMirror editor and Markdown extensions
@@ -173,7 +174,7 @@ Platform behavior is intentionally different:
     React state and owns tab lifecycle, asset scopes, watches, translation runs,
     view/presentation state, and session behavior.
   - `AppShell.tsx` composes the titlebar, activity rail, explorer/search views,
-    outline, editor, dialogs, context menus, and presentation overlay.
+    shared outline/assistant sidebar, editor, dialogs, menus and presentation.
   - `useDocumentOutline.ts` holds only the active outline revision, with
     per-tab collapse preferences. `useSearchNavigation.ts` opens saved search
     hits and converts their positions through the live editor. A stale match
@@ -187,7 +188,7 @@ Platform behavior is intentionally different:
   - `FileQuickSwitcher.tsx` provides a native-dialog combobox over recursive
     Markdown paths and Shift+Enter file creation. `WorkspaceSearch.tsx` provides
     grouped, saved-content search results in the sidebar.
-  - `SettingsDialog.tsx` contains appearance, editor, translation, and about
+  - `SettingsDialog.tsx` contains appearance, editor, translation, side chat and about
     sections. API keys are write-only: the frontend can store, delete, or test
     for a key, but never reads a secret back. Only the translation panel may
     initiate the dialog's key-presence and credential-store protection checks.
@@ -197,8 +198,9 @@ Platform behavior is intentionally different:
     tree. Renaming an unsaved/untitled document routes to Save As; an existing
     file uses `renameDocument`/`rename_document`.
   - The activity rail stays **44 px** wide, with 18 px icons in 36 px
-    buttons. 文件 and 搜索 use a neutral selection only while their panel
-    is visible. Keep settings at the bottom of the expanded sidebar, the
+    buttons. 文件 and 搜索 control the explorer. The hand-drawn chat icon
+    below them toggles the right chat panel. Each visible pane has its own
+    neutral active indication. Keep settings at the bottom of the expanded sidebar, the
     explorer toggle in the titlebar, and document actions in the outline.
   - The webview root is fixed to the viewport. Use pane-local scrolling
     with overscroll disabled to keep macOS trackpad gestures from pulling
@@ -217,6 +219,26 @@ Platform behavior is intentionally different:
     E2E, plain browsers, and native-test mode. On macOS, accepting an offer
     passes its updater resource ID to `local_update.rs`. Only unmarked
     public builds continue to the stock installer after this check.
+- **`src/assistant/`**
+  - The activity rail and Cmd/Ctrl+K open a lazy side chat, including a
+    text-only conversation on the welcome screen. The outline button at
+    the top returns to the tree. Both panes share the layout guard and
+    retain their widths independently.
+  - The agent picker lives in 设置 → 侧边聊天. All six choices remain
+    visible without account checks. Only the model and its supported
+    effort levels appear in the chat. Store the provider, width and
+    per-provider model and effort IDs in session preferences.
+  - `useModels.ts` queries the selected CLI when chat is visible and
+    caches catalogs in memory. Avoid running CLIs on app launch or inside
+    settings. Keep metadata requests separate from message turns. Recheck
+    dynamic levels on model changes and ignore stale responses.
+  - `useConversations.ts` scopes bounded history and cancellation to the
+    document tab and provider. `content.ts` builds a bounded prompt from
+    editor text and explicitly selected references. No stale, partial or
+    read-only output may become a write. Apply reviewed changes in one
+    undoable transaction through the existing editor.
+  - `AnswerMarkdown.tsx` renders inert Markdown via Lezer, the safe inline
+    renderer and KaTeX. Never insert raw HTML or fetch model-supplied URLs.
 - **`src/document/`**
   - `DocumentPort.ts` defines document, workspace, search, translation,
     credential, watch, draft, session, and close-event operations.
@@ -404,6 +426,14 @@ Platform behavior is intentionally different:
   Windows; these webviews do not provide `queryLocalFonts`.
 - `window_background.rs`: macOS NSWindow/WKWebView and Windows window background
   synchronization to avoid white resize flashes.
+- `assistant/` runs allowlisted local CLIs through the main-window
+  `assistant_models`, `run_assistant` and `cancel_assistant` commands.
+  Codex uses App Server,
+  Claude Code uses print mode, and Antigravity, Kimi Code, Gemini CLI and
+  OpenCode use ACP. Keep arguments and fresh temporary working directories
+  native-owned. Only accept validated model and effort identifiers. Send
+  message text over stdin and visible deltas through a Tauri channel.
+  Project only model labels, IDs and effort choices from CLI metadata. See [the assistant contract](docs/assistant.md).
 - `presentation.rs` creates one fixed local audience webview, prefers an
   extended monitor, restricts window commands and cleans up on main exit.
 - `linux_env.rs`: pre-GTK Wayland and DMA-BUF environment policy.
@@ -554,7 +584,7 @@ npm run test:watch       # Vitest watch mode
 npm run test:node        # node --test script-harness suites
 npm run test:e2e         # Playwright browser-shell suite on port 1421
 npm run test:native -- --build                  # native smoke scenario
-npm run test:native -- --build --scenario all   # all five native scenarios
+npm run test:native -- --build --scenario all   # all six native scenarios
 npm run check            # standard combined local gate
 
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -595,16 +625,17 @@ changing tests under `src`, run `npx tsc -b` or `npm run build` as well.
   marker tests.
 - **Browser E2E:** specs currently cover notepad/document workflows, editor
   width/layout, editor decorations, settings layout, sidebar motion, table
-  clipboard, titlebar alignment, translation, and workspace search/welcome.
+  clipboard, titlebar alignment, assistant, translation and workspace search.
   Playwright starts a dedicated Vite server on 1421 with `VITE_E2E=1`;
   `reuseExistingServer` is false so the environment is guaranteed. Tests drive
   real React/CodeMirror DOM interactions but use the memory port, so this suite
   does not verify Rust, native dialogs, OS associations, or real filesystem
   events.
 - **Native E2E:** `scripts/native-e2e.mjs`, `src/app/nativeE2e.ts`, and
-  `src-tauri/src/native_e2e.rs` drive a real Tauri process and backend. The five
+  `src-tauri/src/native_e2e.rs` drive a real Tauri process and backend. The six
   scenarios verify argv open, BOM/CRLF-safe editing/saving, clean reload/dirty
-  conflict, recovery after SIGKILL and synchronized presentation windows.
+  conflict, recovery after SIGKILL, synchronized presentation windows and
+  fixture CLI model selection, effort, review and undo.
   Marker files synchronize phases.
 - **Manual acceptance:** `docs/testing.md` contains macOS and Windows
   checklists. Native file/folder panels, Finder/Explorer associations and drops,
@@ -628,7 +659,7 @@ HOME/XDG/temp data. On Windows the shell known-folder API ignores APPDATA
 overrides, so isolation is the dedicated identifier under the real user app-data
 root; Windows native runs must not run concurrently.
 
-Useful options include `--scenario smoke|edit-save|external-change|recovery|presentation|all`,
+Useful options include `--scenario smoke|edit-save|external-change|recovery|presentation|assistant|all`,
 `--release`, `--app <path>` to reuse a binary, and `--keep-data` for debugging.
 A display session is required. Diagnostics go to
 `test-results/native-e2e/run-<timestamp>/`. Consult `docs/testing.md` and actual
@@ -702,6 +733,11 @@ actual workflow result before claiming a platform passed.
   and atomic persistence. Namespaces and restore ordering protect the only copy
   of unsaved text. Window close waits for draft flushing but proceeds even if a
   flush fails, so the user is never trapped.
+- **Assistant boundary.** Keep executable paths, arguments, command lines,
+  native credentials, raw provider events and stderr away from the webview.
+  Never grant tool access on the caller’s behalf. The assistant CLI owns
+  its authentication and may save records outside the Opus session. Use
+  only the fixture CLI in native E2E and leave live probes opt-in.
 - **Translation secrets:** keys are addressed by provider slot and stored in
   macOS Keychain, Windows Credential Manager, or Linux Secret Service. The
   frontend never reads key material. If the system store is unreachable, a

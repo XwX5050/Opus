@@ -228,5 +228,6 @@ export interface PersistedSession {
   readonly editorPreferences?: EditorPreferences;
   readonly sidebar?: SidebarPreferences;
   readonly outline?: OutlinePreferences;
+  readonly assistant?: import("../assistant/types").AssistantPreferences;
   readonly translationSettings?: TranslationSettings;
 }

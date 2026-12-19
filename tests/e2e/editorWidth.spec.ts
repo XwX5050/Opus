@@ -31,7 +31,7 @@ const seed = async (page: Page, fixture: E2eFixtureSpec) => {
   await page.goto("/");
 };
 
-const sessionWith = (...paths: string[]): E2eFixtureSpec["session"] => ({
+const sessionWith = (...paths: string[]): NonNullable<E2eFixtureSpec["session"]> => ({
   recent: [],
   openPaths: paths,
   activePath: paths.at(-1) ?? null,
@@ -142,47 +142,81 @@ test("keeps a margin on both edges at a narrow viewport and keeps the scrollbar 
   expectEdgeToEdgeScroller(metrics);
 });
 
-test("moves the tab bar in the same frame as a live sidebar resize", async ({
-  page,
-}) => {
-  await seed(page, {
-    files: [{ path: "/docs/width.md", text: columnDocument }],
-    workspace: { path: "/docs", title: "docs" },
-    session: {
-      ...sessionWith("/docs/width.md"),
-      workspacePath: "/docs",
-    },
-  });
-
-  const sidebar = page.getByRole("complementary", { name: "侧栏" });
-  const resizer = page.getByRole("slider", { name: "调整侧栏宽度" });
-  const tabsBar = page.locator(".document-tabs-bar");
-  await expect(resizer).toBeVisible();
-  await expect(sidebar).toHaveCSS("width", "260px");
-  await expect(page.locator(".app-header")).toHaveCSS("transform", "none");
-
-  const initialTabs = await tabsBar.boundingBox();
-  const handle = await resizer.boundingBox();
-  if (!initialTabs || !handle) throw new Error("resize layout not ready");
-
-  await page.mouse.move(handle.x + handle.width / 2, handle.y + 180);
+// Snapshot the *first* frame scheduled after the final pointer event. WebKit
+// can finish mouse.move before the editor's queued width write. Register this
+// observer after pointerdown, behind the shell's own pointermove handler.
+async function dragFrame(page: Page, x: number, y: number, delta: number) {
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(handle.x + handle.width / 2 + 72, handle.y + 180, {
-    steps: 6,
-  });
+  const handle = await page.evaluateHandle(target => ({
+    frame: new Promise<{ sidebarRight: number; tabsLeft: number; railLeft: number; panelRight: number }>(resolve => {
+      const sample = (event: PointerEvent) => {
+        if (Math.abs(event.clientX - target) > 0.5) return;
+        window.removeEventListener("pointermove", sample);
+        requestAnimationFrame(() => {
+          const bounds = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+          resolve({
+            sidebarRight: bounds(".sidebar").right,
+            tabsLeft: bounds(".document-tabs-bar").left,
+            railLeft: bounds(".outline-rail").left,
+            panelRight: bounds(".outline-sidebar").right,
+          });
+        });
+      };
+      window.addEventListener("pointermove", sample);
+    }),
+  }), x + delta);
+  try {
+    await page.mouse.move(x + delta, y, { steps: 6 });
+    return await handle.evaluate(result => result.frame);
+  } finally {
+    await page.mouse.up();
+    await handle.dispose();
+  }
+}
 
-  const duringDrag = await page.evaluate(() => {
-    const sidebar = document.querySelector(".sidebar")!.getBoundingClientRect();
-    const tabs = document.querySelector(".document-tabs-bar")!.getBoundingClientRect();
-    const firstTab = document.querySelector(".tab-item")!.getBoundingClientRect();
-    return { sidebarRight: sidebar.right, tabsLeft: tabs.left, tabLeft: firstTab.left };
-  });
-  expect(Math.abs(duringDrag.sidebarRight - duringDrag.tabsLeft)).toBeLessThanOrEqual(1);
-  expect(Math.abs(duringDrag.tabsLeft - initialTabs.x - 72)).toBeLessThanOrEqual(1);
+for (const motion of ["no-preference", "reduce"] as const) {
+  test(`moves the tab bar in the same frame as a live sidebar resize (${motion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: motion });
+    await seed(page, {
+      files: [{ path: "/docs/width.md", text: columnDocument }],
+      workspace: { path: "/docs", title: "docs" },
+      session: { ...sessionWith("/docs/width.md"), workspacePath: "/docs" },
+    });
+    const sidebar = page.getByRole("complementary", { name: "侧栏" });
+    const resizer = page.getByRole("slider", { name: "调整侧栏宽度" });
+    const tabsBar = page.locator(".document-tabs-bar");
+    await expect(resizer).toBeVisible();
+    await expect(sidebar).toHaveCSS("width", "260px");
+    await expect(page.locator(".app-header")).toHaveCSS("transform", "none");
 
-  await page.mouse.up();
-  await expect(tabsBar).toBeVisible();
-  await expect(sidebar).toHaveCSS("width", "332px");
+    const initialTabs = await tabsBar.boundingBox();
+    const handle = await resizer.boundingBox();
+    if (!initialTabs || !handle) throw new Error("resize layout not ready");
+    const rect = await dragFrame(page, handle.x + handle.width / 2, handle.y + 180, 72);
+    expect(Math.abs(rect.sidebarRight - rect.tabsLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rect.tabsLeft - initialTabs.x - 72)).toBeLessThanOrEqual(1);
+    await expect(tabsBar).toBeVisible();
+    await expect(sidebar).toHaveCSS("width", "332px");
+  });
+}
+
+test("the chat panel stays flush with the window on the first reduced-motion drag frame", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await seed(page, {
+    files: [{path:"/docs/width.md", text:columnDocument}],
+    session: sessionWith("/docs/width.md"),
+  });
+  await page.getByRole("button",{name:"AI 助手"}).click();
+  await expect(page.getByRole("textbox",{name:"给助手发消息"})).toBeVisible();
+  const slider = page.getByRole("slider",{name:"调整助手宽度"});
+  const handle = await slider.boundingBox();
+  if (!handle) throw new Error("assistant not open");
+  const x = handle.x + handle.width / 2;
+  const rect = await dragFrame(page, x, handle.y + 180, -72);
+  expect(Math.abs(rect.railLeft - (x - 72))).toBeLessThanOrEqual(1);
+  expect(Math.abs(rect.panelRight - page.viewportSize()!.width)).toBeLessThanOrEqual(1);
+  await expect(slider).toHaveAttribute("aria-valuenow", "440");
 });
 
 /* ---------- Shell panel layout: editor floor and panel caps ---------- */

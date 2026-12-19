@@ -1,5 +1,6 @@
 pub mod api_keys;
 pub mod asset_scope;
+mod assistant;
 pub mod document_commands;
 pub mod document_io;
 // Neither WKWebView (macOS) nor WebView2 (Windows) exposes
@@ -80,6 +81,7 @@ pub fn run() {
         .manage(document_commands::SharedAssetScopes::default())
         .manage(document_commands::SharedWorkspaceAnchor::default())
         .manage(workspace::WorkspaceSearch::default())
+        .manage(assistant::Runs::default())
         .invoke_handler(presentation::guard(tauri::generate_handler![
             presentation::show_audience,
             presentation::audience_ready,
@@ -105,6 +107,9 @@ pub fn run() {
             document_commands::list_recovery_drafts,
             document_commands::read_recovery_draft,
             document_commands::discard_recovery_draft,
+            assistant::assistant_models,
+            assistant::run_assistant,
+            assistant::cancel_assistant,
             translate::translate_segments,
             translate::cancel_translation,
             translate::list_translation_models,
@@ -227,6 +232,7 @@ pub fn run() {
             if label == presentation::AUDIENCE {
                 let _ = handle.emit_to("main", "audience-closed", ());
             } else if label == "main" {
+                handle.state::<assistant::Runs>().stop_all();
                 if let Some(other) = handle.get_webview_window(presentation::AUDIENCE) {
                     let _ = other.destroy();
                 }

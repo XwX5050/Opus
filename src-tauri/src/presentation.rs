@@ -104,6 +104,9 @@ mod tests {
             "open_document",
             "save_document",
             "store_translation_key",
+            "assistant_models",
+            "run_assistant",
+            "cancel_assistant",
             "show_audience",
         ] {
             assert!(!allowed(AUDIENCE, command));

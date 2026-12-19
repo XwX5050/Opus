@@ -127,6 +127,7 @@ describe("MemoryDocumentPort session and close requests", () => {
       activePath: "/notes/a.md",
       workspacePath: null,
       outline: { width: 336 },
+      assistant: { width: 380, provider: "kimi" as const },
     };
     await port.saveSession(session);
 
@@ -135,6 +136,7 @@ describe("MemoryDocumentPort session and close requests", () => {
     expect(loaded).not.toBe(session);
     expect(loaded?.recent).not.toBe(session.recent);
     expect(loaded?.outline).not.toBe(session.outline);
+    expect(loaded?.assistant).not.toBe(session.assistant);
   });
 
   it("serves a pre-seeded session as a restart leftover", async () => {

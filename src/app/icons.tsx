@@ -36,6 +36,17 @@ export const PanelLeftIcon = () => (
   </svg>
 );
 
+// The open shoulder of the speech bubble leaves room for a four-point
+// glint. Rounded eyes keep the face legible at the rail's native size.
+export const AssistantIcon = ({ size = 18 }: { size?: number }) => (
+  <svg {...iconProps} width={size} height={size} strokeWidth={1.85}>
+    <path d="M12.3 4.8H8a5.5 5.5 0 0 0-5.5 5.5v3.1c0 2.1 1.1 3.8 2.9 4.8l-.6 3.3 4.7-2.4h5.7a5.5 5.5 0 0 0 5.5-5.5v-2.2" />
+    <path d="M8.8 10.8v2.5m5.1-2.5v2.5" strokeWidth={2.35} />
+    <path d="M18.6.8c.7 3.3 1.5 4.2 4.6 4.9-3.1.7-3.9 1.5-4.6 4.7-.7-3.2-1.6-4-4.7-4.7 3.1-.7 4-1.6 4.7-4.9Z"
+      fill="currentColor" strokeWidth={0.65} />
+  </svg>
+);
+
 export const BookOpenIcon = () => (
   <svg {...iconProps} data-view-icon="book">
     <path d="M12 7v14" />

@@ -1,3 +1,4 @@
+import { normalizeAssistantPreferences, type ModelCatalog } from "../assistant/types";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -50,6 +51,28 @@ const saved = (dto: SaveDto): SavedFile => ({ path: dto.path, modifiedUnixMs: dt
 const workspaceRoot = (dto: WorkspaceRootDto): WorkspaceRoot => ({ path: dto.path, title: dto.title });
 const directoryEntry = (dto: DirectoryEntryDto): DirectoryEntry => ({ name: dto.name, path: dto.path, isDirectory: dto.is_directory });
 let searchSequence = 0;
+let assistantSequence = 0;
+
+async function assistantCall<T>(
+  signal: AbortSignal,
+  call: (runId: string) => Promise<T>,
+): Promise<T> {
+  const aborted = () => new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw aborted();
+  const runId = `assistant-${Date.now()}-${++assistantSequence}`;
+  const cancel = () => { void invoke("cancel_assistant", { runId }).catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const result = await call(runId);
+    if (signal.aborted) throw aborted();
+    return result;
+  } catch (error) {
+    if (signal.aborted) throw aborted();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
 const workspaceSearch = (dto: WorkspaceSearchDto): WorkspaceSearchResult => ({
   matches: dto.matches.map((match) => ({
     path: match.path,
@@ -129,6 +152,9 @@ const parseSession = (value: unknown): PersistedSession | null => {
     // all-expanded defaults.
     ...(record.sidebar !== undefined
       ? { sidebar: normalizeSidebarPreferences(record.sidebar) }
+      : {}),
+    ...(record.assistant !== undefined
+      ? { assistant: normalizeAssistantPreferences(record.assistant) }
       : {}),
     ...(record.outline !== undefined
       ? { outline: normalizeOutlinePreferences(record.outline) }
@@ -494,6 +520,25 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     },
     async unwatch(consumerId: string): Promise<void> {
       try { await invoke("unwatch", { consumerId }); } catch (error) { throw failure(error); }
+    },
+    listAssistantModels({ provider, model, signal }) {
+      return assistantCall(signal, runId => invoke<ModelCatalog>("assistant_models", {
+        runId, provider, ...(model && { model }),
+      }));
+    },
+    async runAssistant({ provider, model, effort, prompt, signal, onDelta }) {
+      let active = true;
+      try {
+        return await assistantCall(signal, runId => invoke<string>("run_assistant", {
+          runId, provider, prompt,
+          ...(model && { selection: { model, ...(effort && { effort }) } }),
+          onDelta: new Channel<string>(text => {
+            if (active && !signal.aborted) onDelta(text);
+          }),
+        }));
+      } finally {
+        active = false;
+      }
     },
     async translateSegments(
       settings: TranslationSettings,

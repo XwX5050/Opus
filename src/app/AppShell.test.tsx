@@ -104,6 +104,8 @@ class InspectablePort implements DocumentPort {
     });
   }
   async saveClipboardImage() { return null; }
+  async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
   }
@@ -2602,6 +2604,7 @@ describe("AppShell context menus and document title", () => {
       "复制",
       "粘贴",
       "全选",
+      "询问助手",
       "切换到阅读模式",
       "专注阅读",
       "演示模式",

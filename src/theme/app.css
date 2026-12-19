@@ -1099,9 +1099,13 @@ body.sidebar-resizing * {
   margin-right: auto;
 }
 
-/* The five controls and their insets need 208px in a single row. Keep
- * document actions together inside the outline as the panel narrows. */
+/* Keep the document actions together on a narrow outline. */
 @container (max-width: 207px) {
+  .outline-toolbar .icon-button,
+  .outline-toolbar .outline-icon-button {
+    width: 32px;
+  }
+
   .outline-toolbar {
     row-gap: 0;
   }
@@ -2356,7 +2360,7 @@ body.outline-resizing * {
     background-color var(--transition-fast);
 }
 
-.settings-row input:not([type="number"]) {
+.settings-row input:not([type="number"]):not([type="radio"]) {
   min-height: 36px;
 }
 
@@ -2715,7 +2719,10 @@ button:active:not(:disabled),
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    /* A positive duration starts a width transition even on panes with
+       the implicit 'all' property. WebKit then paints the old width for
+       one frame while the rail and header have already moved. */
+    transition-duration: 0s !important;
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }

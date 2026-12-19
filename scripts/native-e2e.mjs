@@ -7,6 +7,7 @@
  *
  *   smoke            argv open → editor mounted → report
  *   presentation     reveal a second step in an isolated audience window
+ *   assistant        stream a fixture CLI reply, review, apply and undo
  *   edit-save        edit through CodeMirror → controller save → byte check
  *   external-change  clean reload → dirty edit → external rewrite →
  *                    conflict dialog → load-disk action
@@ -69,7 +70,7 @@ const TAURI_CLI_JS = path.join(
 );
 const BINARY_NAME = process.platform === "win32" ? "app.exe" : "app";
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
-const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery", "presentation"];
+const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery", "presentation", "assistant"];
 const DEFAULT_SCENARIO = "smoke";
 // The runner's own deadline for observing a scenario state
 // (`TIMEOUT_MS` in src/app/nativeE2e.ts). The orchestrator must outlive it by
@@ -721,6 +722,7 @@ const validateMarker = (marker, scenario) => {
 const PHASE_ORDER = {
   smoke: ["opened", "done"],
   presentation: ["opened", "done"],
+  assistant: ["opened", "done"],
   "edit-save": ["opened", "done"],
   "external-change": [
     "opened",
@@ -1212,7 +1214,7 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
       result.assertion = detail;
     };
 
-    if (name === "smoke" || name === "presentation") {
+    if (name === "smoke" || name === "presentation" || name === "assistant") {
       await launch(1, name);
       await expect("opened", STARTUP_TIMEOUT_MS);
       await finish(({ report }) =>

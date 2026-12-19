@@ -43,7 +43,8 @@ pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
 
 const MAX_PHASE_LENGTH: usize = 64;
 
-const SCENARIOS: [&str; 5] = [
+const SCENARIOS: [&str; 6] = [
+    "assistant",
     "smoke",
     "edit-save",
     "external-change",
@@ -509,6 +510,74 @@ pub fn native_e2e_audience(window: tauri::WebviewWindow, step: u8) -> Result<(),
     window
         .emit_to("main", "native-audience-check", step)
         .map_err(|err| err.to_string())
+}
+
+/// Stdio peer for the isolated assistant scenario. Accepts fixture-only
+/// selection content, never launches a tool or reads/writes a user path.
+pub fn assistant_fixture() {
+    use serde_json::json;
+    use std::io::BufRead;
+    if std::env::var(ENV_SCENARIO).as_deref() != Ok("assistant") {
+        return;
+    }
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let Ok(packet) = serde_json::from_str::<Value>(&line) else {
+            return;
+        };
+        match packet["method"].as_str() {
+            Some("initialize") => println!("{}", json!({"id":1,"result":{}})),
+            Some("initialized") => continue,
+            Some("model/list") => {
+                println!(
+                    "{}",
+                    json!({"id":10,"result":{"data":[
+                        {"model":"first","displayName":"First","isDefault":true},
+                        {"model":"second","displayName":"Second","defaultReasoningEffort":"low",
+                          "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
+                    ]}})
+                );
+            }
+            Some("config/read") => {
+                println!("{}", json!({"id":11,"result":{"config":{"model":"first"}}}));
+            }
+            Some("thread/start") => {
+                if packet["params"]["model"] != "second" {
+                    return;
+                }
+                println!("{}", json!({"id":2,"result":{"thread":{"id":"note"}}}))
+            }
+            Some("turn/start") => {
+                let text = packet["params"]["input"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if packet["params"]["model"] != "second"
+                    || packet["params"]["effort"] != "high"
+                    || !text.contains("OPUS-SELECTION")
+                    || text.contains("first line")
+                    || !text.contains("OPUS-QUESTION")
+                {
+                    return;
+                }
+                println!("{}", json!({"id":3,"result":{"turn":{"id":"test"}}}));
+                for delta in ["新", "段落"] {
+                    println!(
+                        "{}",
+                        json!({"method":"item/agentMessage/delta","params":{
+                            "threadId":"note","turnId":"test","itemId":"text","delta":delta
+                        }})
+                    );
+                }
+                println!(
+                    "{}",
+                    json!({"method":"turn/completed","params":{
+                        "threadId":"note","turn":{"id":"test","status":"completed"}
+                    }})
+                );
+                return;
+            }
+            _ => return,
+        }
+    }
 }
 
 #[cfg(test)]

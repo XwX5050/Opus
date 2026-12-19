@@ -77,6 +77,10 @@ export interface TranslateSegmentsOptions {
 }
 
 export interface DocumentPort {
+  /** Model metadata only. No active document or chat history is supplied. */
+  listAssistantModels(request: import("../assistant/types").ModelQuery): Promise<import("../assistant/types").ModelCatalog>;
+  /** Explicit user prompt. The native side owns all CLI discovery and credentials. */
+  runAssistant(request: import("../assistant/types").AssistantRequest): Promise<string>;
   chooseAndOpenFiles(): Promise<ReadonlyArray<OpenedFile>>;
   openPath(path: string): Promise<OpenedFile>;
   chooseSavePath(suggestedName: string): Promise<SaveTarget | null>;

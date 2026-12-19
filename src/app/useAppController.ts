@@ -147,6 +147,8 @@ export function useAppController(
     useState<EditorPreferences>(DEFAULT_EDITOR_PREFERENCES);
   const [sidebarPreferences, setSidebarPreferences] =
     useState<SidebarPreferences>(DEFAULT_SIDEBAR_PREFERENCES);
+  const [assistantPreferences, setAssistantPreferences] =
+    useState<import("../assistant/types").AssistantPreferences>();
   const [outlinePreferences, setOutlinePreferences] =
     useState<OutlinePreferences>(DEFAULT_OUTLINE_PREFERENCES);
   // Per-tab view-mode memory: only non-default modes are stored, so a tab
@@ -1038,6 +1040,7 @@ export function useAppController(
         );
         setSidebarPreferences(normalizeSidebarPreferences(session.sidebar));
         setOutlinePreferences(normalizeOutlinePreferences(session.outline));
+        setAssistantPreferences(session.assistant);
         setTranslationSettingsState(
           normalizeTranslationSettings(session.translationSettings).settings,
         );
@@ -1108,6 +1111,7 @@ export function useAppController(
       editorPreferences,
       sidebar: sidebarPreferences,
       outline: outlinePreferences,
+      ...(assistantPreferences && { assistant: assistantPreferences }),
       translationSettings,
     }).catch(() => {
       // Session persistence is best-effort.
@@ -1122,6 +1126,7 @@ export function useAppController(
     editorPreferences,
     sidebarPreferences,
     outlinePreferences,
+    assistantPreferences,
     translationSettings,
   ]);
 
@@ -1349,6 +1354,8 @@ export function useAppController(
     setSidebarPreferences,
     outlinePreferences,
     setOutlinePreferences,
+    assistantPreferences,
+    setAssistantPreferences,
     translationSettings,
     setTranslationSettings,
     translations,

@@ -342,3 +342,50 @@
     justify-self: start;
   }
 }
+
+/* Side chat uses the same quiet selection surface as the settings list. */
+.settings-dialog .agent-options {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-2);
+}
+
+.settings-dialog .agent-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-inline: var(--space-3);
+  height: 44px;
+  border-radius: var(--settings-control-radius);
+  font-size: var(--font-ui-size-large);
+  color: var(--text-primary);
+}
+
+.settings-dialog .agent-option:hover { background: var(--settings-nav-hover); }
+.settings-dialog .agent-option[data-checked="true"] { background: var(--settings-nav-active); }
+.settings-dialog .agent-option input[type="radio"] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+.settings-dialog .agent-option input[type="radio"]:checked { border-color: var(--text-primary); }
+.settings-dialog .agent-option input[type="radio"]:checked::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-primary);
+}
+
+.settings-dialog .agent-option code {
+  margin-left: auto;
+  font: var(--font-ui-size-small) ui-monospace, monospace;
+  color: var(--text-muted);
+}

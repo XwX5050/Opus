@@ -46,6 +46,11 @@ a smaller, workflow-shaped set of scenarios.
 
 Covered flows (real CodeMirror interactions, no reducer calls):
 
+- `assistant.spec.ts` covers the activity rail, standalone chat, six agent
+  choices in settings, model search, reasoning levels, stale catalog rejection,
+  streaming, cancellation, consent to send the current selection, explicit
+  file references, stale edit rejection, IME Enter, read-only behavior,
+  independent panel widths, review and single-step undo.
 - open two files, switch tabs, edit, save with ⌘S;
 - dirty close → cancel keeps the tab and edits;
 - reading ↔ editing view toggle (marker hiding; reading is read-only);
@@ -81,8 +86,9 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 
 ```sh
 npm run test:native -- --build --scenario smoke   # build + one scenario
-npm run test:native -- --build --scenario all     # build + all five scenarios
+npm run test:native -- --build --scenario all     # build + all six scenarios
 npm run test:native -- --build --scenario presentation  # two synchronized windows
+npm run test:native -- --build --scenario assistant     # isolated CLI fixture
 node scripts/native-e2e.mjs --release --scenario all   # optimized test build
 node scripts/native-e2e.mjs --app <path>          # reuse a built test binary
 ```
@@ -129,6 +135,7 @@ requests it.
 | --- | --- | --- |
 | `smoke` | argv open → editor mounted | report path is canonical; text and BOM/CRLF match the fixture; fixture bytes unchanged |
 | `presentation` | open the audience window, show presenter notes, advance a step and switch to reading | the other webview acknowledges each rendered step without the note. Check the same editor instance, clean status and unchanged BOM/CRLF bytes. |
+| `assistant` | select an unsaved passage, open chat from the rail, switch model and effort, preview, apply and undo | the fixture checks both IDs and rejects any prompt containing the surrounding note. The original BOM/CRLF fixture is byte-identical. |
 | `edit-save` | CodeMirror edit → controller save → Rust write | saved bytes keep `EF BB BF`, every newline stays CRLF, the edit token occurs exactly once |
 | `external-change` | external rewrite of a clean tab → watcher reload; dirty tab → conflict dialog → 载入磁盘版本 | reloaded text matches the external write; dirty buffer survives; resolved text equals final disk bytes |
 | `recovery` | edit → poll `listDrafts()` until the draft is durable → `draft-ready` → **SIGKILL** → relaunch → restore | the persisted draft (read by its real id) survives the kill unchanged; restored tab is dirty and its text/hash match the archived draft |
@@ -169,7 +176,7 @@ test data are cleaned in `finally`.
   `run-2026-11-20T22-38-07-511Z` (`smoke`, `edit-save`, `external-change`,
   `recovery` all passed). Do not infer a macOS native pass from the unit
   tests or from the Linux job.
-- Linux: the `native-e2e` CI job is configured to run all five scenarios
+- Linux: the `native-e2e` CI job is configured to run all six scenarios
   under `xvfb-run`; it is the automated native gate, but no Linux pass is
   recorded here — treat it as pending CI until the job result is confirmed.
 - Windows: the Rust feature and commands compile in the Windows CI check, but
@@ -179,6 +186,36 @@ test data are cleaned in `finally`.
   associations, macOS/Windows IME behavior, drag-in from the OS file manager,
   and signed-installer/Gatekeeper acceptance. The native suite does not
   replace the checklists below.
+
+## Assistant acceptance on desktop
+
+The six CLI choices are always visible in 设置 → 侧边聊天. Neither launching
+the app nor editing settings starts a CLI. Opening chat reads the selected
+CLI's model metadata. Verify the label, effort choices and keyboard navigation.
+Switch providers quickly while the previous request is pending. Only the
+current list should appear. For an offline test the native test
+binary starts a second copy of itself with `--opus-assistant-fixture`. The
+dedicated Cargo feature restricts this path to the assistant scenario. It
+exchanges synthetic App Server messages over stdio. No account is required.
+
+Use `cargo test --manifest-path src-tauri/Cargo.toml --lib assistant` for
+offline protocol and cancellation tests. The opt-in `installed_model_catalog`
+test reads metadata from the CLI designated by `OPUS_TEST_ASSISTANT` and sends
+no chat turn. The separate ignored `one_live_cli_echo`
+test requires an explicitly selected provider and uses that account's quota.
+For a permitted live check use a synthetic prompt and a single provider.
+
+```sh
+OPUS_TEST_ASSISTANT=codex cargo test --manifest-path src-tauri/Cargo.toml --lib assistant::tests::one_live_cli_echo -- --ignored --nocapture
+```
+
+For a desktop check, see [the assistant guide](assistant.md). Start in an
+unsaved document. Check that changing providers preserves unsent text,
+recent chats remain separate, removing a selection cannot broaden a draft,
+and a stopped reply cannot be applied. Reopen the app to inspect the saved
+width, provider and model preferences. Opus session metadata must omit
+the text and history.
+Use the operating system's IME and clipboard for manual acceptance.
 
 ## Presentation acceptance on desktop
 

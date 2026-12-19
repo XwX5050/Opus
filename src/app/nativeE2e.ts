@@ -28,6 +28,7 @@ import type { useAppController } from "./useAppController";
  */
 
 export type NativeE2eScenario =
+  | "assistant"
   | "presentation"
   | "smoke"
   | "edit-save"
@@ -35,6 +36,7 @@ export type NativeE2eScenario =
   | "recovery";
 
 export const NATIVE_E2E_SCENARIOS: ReadonlyArray<NativeE2eScenario> = [
+  "assistant",
   "presentation",
   "smoke",
   "edit-save",
@@ -263,6 +265,51 @@ const runSmoke = async (
     text: tab.text,
     hasUtf8Bom: tab.hasUtf8Bom,
     newline: tab.newline,
+  });
+};
+
+const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) => {
+  const { tab, view } = await waitForOpenedDocument(host);
+  await mark(transport, "opened");
+  const start = view.state.doc.length;
+  const token = "OPUS-SELECTION";
+  view.dispatch({
+    changes: { from: start, insert: token },
+    selection: { anchor: start, head: start + token.length },
+  });
+  const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
+  (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
+  const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".assistant-compose textarea"));
+  const pick = async (toggle: string, value: string) => {
+    (await waitFor(() => find(toggle + ":enabled"))).click();
+    const option = await waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('.assistant-picker [role="option"]')]
+      .find(b => b.textContent === value), 5000);
+    option.click();
+    await waitFor(() => find(toggle)?.textContent === value, 5000);
+  };
+  await pick(".assistant-model-button", "Second");
+  await pick(".assistant-effort-button", "High");
+  find(".assistant-edit-toggle")!.click();
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const send = await waitFor(() => find(".assistant-send:enabled"));
+  send.click();
+  const accept = await waitFor(() => {
+    if (find(".assistant-problem")) throw new Error("Assistant returned an error");
+    return find(".assistant-apply:enabled");
+  });
+  const label = document.querySelector(".assistant-byline b")?.textContent;
+  if (label !== "Second") throw new Error("Missing model name");
+  if (view.state.doc.sliceString(start) !== token) throw new Error("Preview changed the document");
+  accept.click();
+  const prefix = normalizeNewlines(tab.text);
+  await waitForTabText(host, tab.id, doc => doc.text === prefix + "新段落");
+  const { undo } = await import("@codemirror/commands");
+  if (!undo(view)) throw new Error("Undo was unavailable");
+  await waitForTabText(host, tab.id, doc => doc.text === prefix + token);
+  await passedReport(transport, {
+    path: requirePath(tab), text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline,
+    selectionOnly: true, reviewed: true, undo: true, model: label, effort: "high",
   });
 };
 
@@ -627,6 +674,8 @@ export const runNativeE2e = async (
       );
     }
     switch (context.scenario) {
+      case "assistant":
+        return await runAssistant(host, transport);
       case "smoke":
         return await runSmoke(host, transport);
       case "presentation":

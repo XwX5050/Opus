@@ -76,6 +76,11 @@ describe("settings: category navigation", () => {
     expect(protection).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowUp}");
+    expect(tab("侧边聊天")).toHaveFocus();
+    expect(dialog.getByRole("radio", { name: "Codex" })).toBeChecked();
+    expect(hasKey).not.toHaveBeenCalled();
+    expect(protection).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowUp}");
     expect(await dialog.findByPlaceholderText("已保存")).toHaveValue("");
     expect(hasKey).toHaveBeenCalledWith("custom");
     await user.click(tab("外观"));
@@ -96,6 +101,7 @@ describe("settings: category navigation", () => {
       "外观",
       "编辑器",
       "翻译",
+      "侧边聊天",
       "关于",
     ]);
     expect(within(dialog).getAllByRole("tabpanel")).toHaveLength(1);
@@ -159,7 +165,7 @@ describe("settings: category navigation", () => {
     const dialog = screen.getByRole("dialog", { name: "设置" });
     const tab = (name: string) => within(dialog).getByRole("tab", { name });
 
-    for (const name of ["外观", "编辑器", "翻译", "关于"]) {
+    for (const name of ["外观", "编辑器", "翻译", "侧边聊天", "关于"]) {
       await user.click(tab(name));
       expect(dialog).toHaveClass("settings-dialog");
       expect(dialog).not.toHaveClass("settings-dialog-compact");

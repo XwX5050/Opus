@@ -4,11 +4,12 @@ export const collectWorkspaceFiles = async (
   port: DocumentPort,
   root: string,
   limit = 1000,
+  cancelled: () => boolean = () => false,
 ): Promise<string[]> => {
   const files: string[] = [];
   const pending = [""];
   const visited = new Set<string>();
-  while (pending.length > 0 && files.length < limit) {
+  while (pending.length > 0 && files.length < limit && !cancelled()) {
     const relative = pending.shift()!;
     if (visited.has(relative)) continue;
     visited.add(relative);

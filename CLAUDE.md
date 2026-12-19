@@ -52,7 +52,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test document_io test_name
 cargo test --manifest-path src-tauri/Cargo.toml --features native-e2e --lib native_e2e
 
 npm run test:native -- --build                # Real Tauri smoke scenario
-npm run test:native -- --build --scenario all # smoke, edit-save, external-change, recovery, presentation
+npm run test:native -- --build --scenario all # smoke, edit-save, external-change, recovery, presentation, assistant
 ```
 
 Native E2E needs an interactive display and writes diagnostics to `test-results/native-e2e/`. Playwright and native E2E cover different layers: Playwright uses an in-memory backend and does not verify native file I/O, dialogs, OS integration, or real IME behavior. Do not report a native platform as verified from frontend, browser, or compile-only checks. See `docs/testing.md` for manual acceptance and platform-specific limitations.
@@ -106,6 +106,20 @@ Large-document behavior has two separate layers:
 - Within light mode, core grammar starts at 8 MiB UTF-16 code units and exits only at 7.5 MiB or below. Core removes GFM/highlight/math and nested code-language highlighting, so GFM table widgets disappear too.
 
 Grammar changes use a CodeMirror `Compartment`, never a replacement `EditorView`, preserving selection and undo history. Never dispatch editor transactions synchronously during IME composition; defer affected work until `compositionend`. The Linux WebKitGTK patch and `imeCaret.ts` are load-bearing for IME correctness.
+
+### Document assistant
+
+The left activity rail opens `src/assistant/` in the right outline pane.
+The agent is chosen in 设置 → 侧边聊天. When chat is visible,
+`DocumentPort.listAssistantModels` reads its model and effort options.
+The composer, replies and history show model names. Only the chosen agent,
+width and per-agent model and effort IDs persist. Keep conversations in
+memory, separate for each note and provider. An explicit send goes through
+`DocumentPort.runAssistant` into `src-tauri/src/assistant/`.
+Rust chooses fixed CLI adapters and owns cancellation, working directories
+and bounded stdio. No upfront provider probes, shell input, stored chat
+payloads or automatic writes. Use the current CodeMirror revision and the
+normal undo and save flow for accepted proposals. See [assistant.md](docs/assistant.md).
 
 ### Translation
 

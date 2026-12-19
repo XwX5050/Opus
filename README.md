@@ -7,6 +7,7 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 - Horizontal document tabs with unsaved-change protection and session restore
 - Persistent folder explorer with lazy file-tree loading and saved-content full-text search
 - Persistent file and search controls, a collapsible explorer and a compact recent-files view
+- An optional [right-sidebar writing assistant](docs/assistant.md) with streaming responses, Markdown references and undoable edit previews
 - Document translation with cancellable progress, optional live reading and a read-only translated view
 - Editing and read-only reading modes in one CodeMirror editor
 - Fullscreen focused reading and step-by-step presentations, with bilingual comparison, speaker notes and a separate audience window
@@ -14,6 +15,23 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 - Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery
 - Light, dark, and system appearance
 - Lossless UTF-8 BOM and LF/CRLF preservation with atomic saves
+
+## Using the assistant
+
+Choose Codex, Claude Code, Antigravity, Kimi Code, Gemini CLI or OpenCode in
+**设置 → 侧边聊天**. Install and sign in through the desired CLI. Click the
+speech bubble below search on the left or press **Cmd+K** or **Ctrl+K**.
+The chat opens on the right. **大纲** returns to the document outline.
+
+Opus reads the selected CLI's models when the chat opens. Pick a model
+and, where supported, its reasoning effort below the message field.
+Only sending a message shares the chosen note content with the CLI and
+its configured service. The welcome screen also supports independent chat.
+
+Select a passage for a focused question, use **@** to reference notes,
+or choose **改写** to review changes before applying them. Each accepted edit
+can be undone in one step. See the [assistant guide](docs/assistant.md) for
+scope, CLI requirements, keyboard controls and conversation lifetime.
 
 ## Reading and presenting
 

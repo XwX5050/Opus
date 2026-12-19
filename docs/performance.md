@@ -8,6 +8,21 @@ Budgets are unchanged by the protocol and core-grammar work: only the
 provenance of the browser numbers changed (development build → production
 bundle) and the extreme-document grammar was reduced.
 
+## Assistant panel
+
+The assistant UI loads on first use. The idle editor performs no CLI
+discovery, login checks, prompt construction or background indexing.
+Chat reads only its selected CLI's model catalog, caches it in memory
+and cancels obsolete lookups. Dynamic ACP effort options refresh after
+switching to a different model. Opening settings starts no CLI.
+Selection updates go to the open panel through a per-view subscription.
+Only opening the reference picker requests a workspace listing.
+Streaming updates coalesce on animation frames inside the panel. Rich
+Markdown rendering runs on completed replies below 48 Ki UTF-16 units.
+Larger replies keep text formatting without constructing a Markdown tree.
+Fine-grained comparisons limit the longest-common-subsequence matrix to
+160,000 cells and use a block comparison for larger changes.
+
 ## Light mode and core Markdown grammar
 
 Documents larger than **2 MiB of UTF-8 text** or **50,000 lines** open in
