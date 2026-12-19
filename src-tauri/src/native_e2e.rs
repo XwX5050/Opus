@@ -43,7 +43,13 @@ pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
 
 const MAX_PHASE_LENGTH: usize = 64;
 
-const SCENARIOS: [&str; 4] = ["smoke", "edit-save", "external-change", "recovery"];
+const SCENARIOS: [&str; 5] = [
+    "smoke",
+    "edit-save",
+    "external-change",
+    "recovery",
+    "presentation",
+];
 
 pub enum NativeE2eError {
     MissingEnv {
@@ -486,6 +492,23 @@ pub fn native_e2e_marker(app: tauri::AppHandle, phase: String) -> Result<NativeE
 pub fn native_e2e_report(app: tauri::AppHandle, report: Value) -> Result<Value, String> {
     let (config, identifier) = config_and_identifier(&app).map_err(|error| error.to_string())?;
     write_report(&config, &identifier, report).map_err(|error| error.to_string())
+}
+
+/// The audience can only acknowledge a rendered fixture step. It never
+/// receives the harness paths or writes a report.
+#[tauri::command]
+pub fn native_e2e_audience(window: tauri::WebviewWindow, step: u8) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let (config, _) = config_and_identifier(window.app_handle()).map_err(|err| err.to_string())?;
+    if window.label() != crate::presentation::AUDIENCE
+        || config.scenario != "presentation"
+        || step > 2
+    {
+        return Err("Invalid audience acknowledgement".to_owned());
+    }
+    window
+        .emit_to("main", "native-audience-check", step)
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

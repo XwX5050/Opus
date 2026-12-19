@@ -2093,6 +2093,17 @@ describe("useAppController per-tab presentation state", () => {
     expect(hook.result.current.presentationOpenOf(a)).toBe(false);
   });
 
+  it("does not reuse presentation offsets after a source replacement", async () => {
+    const hook = renderHook(() => useAppController(twoFilePort()));
+    await act(() => hook.result.current.openFiles());
+    const id = hook.result.current.state.activeId!;
+    act(() => hook.result.current.openPresentation(id, {
+      initialMode: "talk", initialPosition: 0, selection: { from: 0, to: 1 },
+    }));
+    act(() => hook.result.current.changeText(id, "New contents"));
+    expect(hook.result.current.presentationOpenOf(id)).toBe(false);
+  });
+
   it("closePresentation closes an open presentation and is idempotent", async () => {
     const hook = renderHook(() => useAppController(twoFilePort()));
     await act(() => hook.result.current.openFiles());

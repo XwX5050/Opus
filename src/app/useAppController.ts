@@ -43,6 +43,7 @@ import {
 } from "../theme/preferences";
 import type { OpenPathSubscriptions } from "../document/tauriDocumentPort";
 import type { EditorViewMode } from "../editor/viewMode";
+import type { PresentationStart } from "../present/presentationSource";
 import { useTabTranslations } from "./useTabTranslations";
 import {
   DEFAULT_TRANSLATION_SETTINGS,
@@ -158,11 +159,11 @@ export function useAppController(
   // only while its tab is open, and a closed-and-reopened document starts
   // with no presentation. Entries are pruned as soon as their tab closes.
   const [presentationTabs, setPresentationTabs] =
-    useState<ReadonlySet<string>>(new Set());
+    useState<ReadonlyMap<string, { start: PresentationStart; source: string }>>(new Map());
   const [translationSettings, setTranslationSettingsState] =
     useState<TranslationSettings>(DEFAULT_TRANSLATION_SETTINGS);
   const {
-    translations, translationsRef, translationOf, toggleTranslation, minimizeTranslation,
+    translations, translationsRef, translationOf, translationAlignmentOf, toggleTranslation, minimizeTranslation,
     setTranslationViewportProvider, dropTranslation,
   } = useTabTranslations(port, state, stateRef, translationSettings, setError);
   const [recoveryDrafts, setRecoveryDrafts] =
@@ -378,20 +379,25 @@ export function useAppController(
 
   const presentationOpenOf = useCallback(
     (id: string | null | undefined): boolean =>
-      Boolean(id && presentationTabs.has(id)),
-    [presentationTabs],
+      Boolean(id && presentationTabs.has(id) &&
+        state.tabs.find(tab => tab.id === id)?.text === presentationTabs.get(id)?.source),
+    [presentationTabs, state.tabs],
   );
 
-  const openPresentation = useCallback((id: string) => {
+  const openPresentation = useCallback((id: string, start: PresentationStart = {
+    initialMode: "talk", initialPosition: 0,
+  }) => {
+    const source = stateRef.current.tabs.find(tab => tab.id === id)?.text;
+    if (source === undefined) return;
     setPresentationTabs((current) =>
-      current.has(id) ? current : new Set(current).add(id),
+      current.has(id) ? current : new Map(current).set(id, { start, source }),
     );
   }, []);
 
   const closePresentation = useCallback((id: string) => {
     setPresentationTabs((current) => {
       if (!current.has(id)) return current;
-      const next = new Set(current);
+      const next = new Map(current);
       next.delete(id);
       return next;
     });
@@ -409,17 +415,22 @@ export function useAppController(
       }
       return next;
     });
-    setPresentationTabs((current) => {
-      if ([...current].every((id) => open.has(id))) return current;
-      const next = new Set(current);
-      for (const id of [...next]) {
-        if (!open.has(id)) next.delete(id);
-      }
-      return next;
-    });
     // Keyed on the open tab ids; the reducer's tab list is the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewModeTabIdsKey]);
+
+  // Never apply presentation selection offsets to a different revision.
+  useEffect(() => {
+    if (!presentationTabs.size) return;
+    const stale = [...presentationTabs.keys()].filter(id => !presentationOpenOf(id));
+    if (stale.length) setPresentationTabs(current => {
+      const next = new Map(current);
+      for (const id of stale) {
+        if (current.get(id) === presentationTabs.get(id)) next.delete(id);
+      }
+      return next;
+    });
+  }, [presentationTabs, presentationOpenOf]);
 
   const addOpenedFiles = useCallback((
     files: ReadonlyArray<OpenedFile>,
@@ -1342,6 +1353,7 @@ export function useAppController(
     setTranslationSettings,
     translations,
     translationOf,
+    translationAlignmentOf,
     setTranslationViewportProvider,
     toggleTranslation,
     minimizeTranslation,

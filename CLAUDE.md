@@ -52,7 +52,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test document_io test_name
 cargo test --manifest-path src-tauri/Cargo.toml --features native-e2e --lib native_e2e
 
 npm run test:native -- --build                # Real Tauri smoke scenario
-npm run test:native -- --build --scenario all # smoke, edit-save, external-change, recovery
+npm run test:native -- --build --scenario all # smoke, edit-save, external-change, recovery, presentation
 ```
 
 Native E2E needs an interactive display and writes diagnostics to `test-results/native-e2e/`. Playwright and native E2E cover different layers: Playwright uses an in-memory backend and does not verify native file I/O, dialogs, OS integration, or real IME behavior. Do not report a native platform as verified from frontend, browser, or compile-only checks. See `docs/testing.md` for manual acceptance and platform-specific limitations.
@@ -96,7 +96,9 @@ Crash recovery is split into React-free modules: `draftScheduler.ts` schedules a
 
 ### CodeMirror and rendering modes
 
-`src/editor/MarkdownEditor.tsx` assembles CodeMirror extensions for live preview, reading mode, tables, math, images, search, outline publishing, and typing assists. Per-tab modes are `editing` (live preview) and `reading` (read-only rendered view). Presentation mode uses the same preview extensions but always renders the document's original text, not its translation.
+`src/editor/MarkdownEditor.tsx` assembles CodeMirror extensions for live preview, reading mode, tables, math, images, search, outline publishing, and typing assists. Per-tab modes are `editing` (live preview) and `reading` (read-only rendered view).
+
+The fullscreen overlay in `src/present/` shares read-only preview extensions between focused reading and talks. It can show an existing translation, compare paragraphs, or present only a selection. The audience webview in `src-tauri/src/presentation.rs` uses a fixed local entry with restricted commands. Keep future steps and speaker notes on the primary screen.
 
 Large-document behavior has two separate layers:
 

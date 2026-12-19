@@ -365,6 +365,13 @@ for (const mode of ["editing", "reading", "presentation"] as const) {
     const selectionText = () => page.evaluate(() => window.getSelection()?.toString());
     const highlight = host.locator(".cm-selectionBackground");
     const counter = page.locator(".presentation-counter");
+    if (presenting) {
+      // Intro, quote and comment are separate reveal steps on slide one.
+      await expect(host.getByText("Intro", { exact: true })).toBeVisible();
+      await page.keyboard.press("Space");
+      await expect(host.locator(".cm-live-preview-quote")).toBeVisible();
+      await page.keyboard.press("Space");
+    }
     await page.evaluate(() => document.fonts.ready);
     for (const selector of [".cm-live-preview-quote", ".cm-live-preview-code-block"]) {
       const text = host.locator(selector, { hasText: "selected words" });
@@ -387,7 +394,9 @@ for (const mode of ["editing", "reading", "presentation"] as const) {
         const selectedWidth = await page.evaluate(
           () => window.getSelection()!.getRangeAt(0).getBoundingClientRect().width,
         );
-        expect((await highlight.boundingBox())!.width).toBeCloseTo(selectedWidth, 0);
+        // CodeMirror draws the latest mousemove in the next measure pass.
+        await expect.poll(async () => (await highlight.boundingBox())?.width)
+          .toBeCloseTo(selectedWidth, 0);
         // The selection rectangle can be present but completely covered by
         // an opaque line. Check painted pixels without a font-specific golden.
         const during = await page.screenshot({ clip });
@@ -399,7 +408,11 @@ for (const mode of ["editing", "reading", "presentation"] as const) {
       expect(await selectionText()).toContain("selected words");
     }
     await host.getByText("Intro", { exact: true }).click();
-    if (presenting) await expect(counter).toHaveText("2 / 2");
+    if (presenting) {
+      await expect(counter).toHaveText("1 / 2");
+      await page.getByRole("button", { name: "下一步", exact: true }).click();
+      await expect(counter).toHaveText("2 / 2");
+    }
     await expect(highlight).toHaveCount(0);
   });
 }
@@ -585,6 +598,9 @@ test("renders the same quiet code treatment in presentation mode", async ({
   await page.getByRole("button", { name: "演示模式" }).click();
 
   const host = page.locator(".presentation-scroller .presentation-slide-host");
+  await expect(host.locator(".cm-live-preview-inline-code")).toHaveText(["n = 1", "m = 2"]);
+  await expect(host).not.toContainText("const answer");
+  await page.keyboard.press("Space");
   await expect(
     host.locator(".cm-live-preview-code-line-middle .cm-live-preview-code-block"),
   ).toHaveText("const answer = 42;");

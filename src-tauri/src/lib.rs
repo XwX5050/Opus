@@ -22,6 +22,7 @@ pub mod menu;
 pub mod native_e2e;
 pub mod open_events;
 pub mod perf_mark;
+mod presentation;
 pub mod recovery;
 pub mod translate;
 pub mod watch;
@@ -79,7 +80,9 @@ pub fn run() {
         .manage(document_commands::SharedAssetScopes::default())
         .manage(document_commands::SharedWorkspaceAnchor::default())
         .manage(workspace::WorkspaceSearch::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(presentation::guard(tauri::generate_handler![
+            presentation::show_audience,
+            presentation::audience_ready,
             document_commands::open_document,
             document_commands::save_document,
             document_commands::save_clipboard_image,
@@ -120,11 +123,13 @@ pub fn run() {
             native_e2e::native_e2e_marker,
             #[cfg(feature = "native-e2e")]
             native_e2e::native_e2e_report,
+            #[cfg(feature = "native-e2e")]
+            native_e2e::native_e2e_audience,
             #[cfg(any(target_os = "macos", windows))]
             fonts::list_installed_fonts,
             #[cfg(any(target_os = "macos", windows))]
             window_background::set_window_background
-        ])
+        ]))
         .setup(move |app| {
             // A feature-enabled binary built outside `tauri build --config`
             // carries the production identifier (cargo test/clippy link the
@@ -213,6 +218,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(move |handle, event| {
+        if let tauri::RunEvent::WindowEvent {
+            ref label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } = event
+        {
+            if label == presentation::AUDIENCE {
+                let _ = handle.emit_to("main", "audience-closed", ());
+            } else if label == "main" {
+                if let Some(other) = handle.get_webview_window(presentation::AUDIENCE) {
+                    let _ = other.destroy();
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { ref urls } = event {
             let paths = open_events::normalize_open_paths(urls.iter().map(tauri::Url::as_str));
@@ -225,10 +244,14 @@ pub fn run() {
             }
         }
         if let tauri::RunEvent::WindowEvent {
+            ref label,
             event: tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }),
             ..
         } = event
         {
+            if label != "main" {
+                return;
+            }
             // Tauri 2 with the default `dragDropEnabled: true` delivers drops
             // only through this native event (the webview never sees HTML5
             // drops, and DOM File objects would carry no real paths anyway).

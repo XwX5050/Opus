@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { DocumentPort } from "../document/DocumentPort";
 import type { DocumentState } from "../document/types";
+import type { TranslationAlignment } from "../translate/alignment";
 import { translateDocument, type TranslationTextRange } from "../translate/translate";
 import {
   translationKeySlot,
@@ -18,6 +19,7 @@ interface TranslationRun {
   readonly controller: AbortController;
   readonly source: string;
   readonly signature: string;
+  alignment?: TranslationAlignment;
   readPartial?: () => string;
 }
 
@@ -53,6 +55,8 @@ export function useTabTranslations(
     (id: string | null | undefined) => id ? translations.get(id) : undefined,
     [translations],
   );
+
+  const translationAlignmentOf = useCallback((id: string) => runs.current.get(id)?.alignment, []);
 
   const publish = useCallback((id: string, value: TabTranslation | null) => {
     if (value === null && !translationsRef.current.has(id)) return;
@@ -122,6 +126,7 @@ export function useTabTranslations(
         interactive: true,
         signal: run.controller.signal,
         concurrency: settings.concurrency,
+        onAlignment: (alignment) => { run.alignment = alignment; },
         onPreview: (preview) => {
           const active = translationsRef.current.get(id)?.state;
           if (!current() || active?.phase !== "translating" ||
@@ -172,7 +177,7 @@ export function useTabTranslations(
   }, [dropTranslation, publish, startTranslation]);
 
   return {
-    translations, translationsRef, translationOf, toggleTranslation, minimizeTranslation,
+    translations, translationsRef, translationOf, translationAlignmentOf, toggleTranslation, minimizeTranslation,
     setTranslationViewportProvider, dropTranslation,
   };
 }

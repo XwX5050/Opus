@@ -57,6 +57,9 @@ Covered flows (real CodeMirror interactions, no reducer calls):
   it finishes parsing in the background. A separate test advances a fake
   clock during the first parse and checks the next frame independently
   of CodeMirror's idle worker.
+- `presentation.spec.ts` covers mode and language changes, caret and selection
+  entry, chapter search, long code, automatic illustration layout, inline
+  enlargement, keyboard focus, speaker notes, pen, laser and audience sync.
 - interactive Markdown tables: native cell typing, plain-text paste,
   Tab navigation/row append, isolated undo/redo, exact save fidelity, and
   reading-mode click-to-edit handoff;
@@ -78,7 +81,8 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 
 ```sh
 npm run test:native -- --build --scenario smoke   # build + one scenario
-npm run test:native -- --build --scenario all     # build + all four scenarios
+npm run test:native -- --build --scenario all     # build + all five scenarios
+npm run test:native -- --build --scenario presentation  # two synchronized windows
 node scripts/native-e2e.mjs --release --scenario all   # optimized test build
 node scripts/native-e2e.mjs --app <path>          # reuse a built test binary
 ```
@@ -91,9 +95,10 @@ recovery store in a native webview.
 ### Dedicated build and isolation
 
 - **Feature-gated commands**: `src-tauri/src/native_e2e.rs` is compiled only
-  with the `native-e2e` Cargo feature and registers three commands
-  (`native_e2e_context`, `native_e2e_marker`, `native_e2e_report`). Normal
-  dev, production, and release builds never include them.
+  with the `native-e2e` Cargo feature. The main runner uses `native_e2e_context`,
+  `native_e2e_marker` and `native_e2e_report`. The audience window may only
+  send a fixture-step acknowledgement through `native_e2e_audience` during
+  the presentation scenario. All four commands are absent in normal builds.
 - **Dedicated identifier**: `src-tauri/tauri.native-e2e.conf.json` sets
   product name `Opus Native E2E` and identifier
   `com.xiongweini.markdown-edit.native-e2e`. The Rust side refuses to start
@@ -123,6 +128,7 @@ requests it.
 | Scenario | What is driven | External verification |
 | --- | --- | --- |
 | `smoke` | argv open → editor mounted | report path is canonical; text and BOM/CRLF match the fixture; fixture bytes unchanged |
+| `presentation` | open the audience window, show presenter notes, advance a step and switch to reading | the other webview acknowledges each rendered step without the note. Check the same editor instance, clean status and unchanged BOM/CRLF bytes. |
 | `edit-save` | CodeMirror edit → controller save → Rust write | saved bytes keep `EF BB BF`, every newline stays CRLF, the edit token occurs exactly once |
 | `external-change` | external rewrite of a clean tab → watcher reload; dirty tab → conflict dialog → 载入磁盘版本 | reloaded text matches the external write; dirty buffer survives; resolved text equals final disk bytes |
 | `recovery` | edit → poll `listDrafts()` until the draft is durable → `draft-ready` → **SIGKILL** → relaunch → restore | the persisted draft (read by its real id) survives the kill unchanged; restored tab is dirty and its text/hash match the archived draft |
@@ -163,7 +169,7 @@ test data are cleaned in `finally`.
   `run-2026-11-20T22-38-07-511Z` (`smoke`, `edit-save`, `external-change`,
   `recovery` all passed). Do not infer a macOS native pass from the unit
   tests or from the Linux job.
-- Linux: the `native-e2e` CI job is configured to run all four scenarios
+- Linux: the `native-e2e` CI job is configured to run all five scenarios
   under `xvfb-run`; it is the automated native gate, but no Linux pass is
   recorded here — treat it as pending CI until the job result is confirmed.
 - Windows: the Rust feature and commands compile in the Windows CI check, but
@@ -173,6 +179,33 @@ test data are cleaned in `finally`.
   associations, macOS/Windows IME behavior, drag-in from the OS file manager,
   and signed-installer/Gatekeeper acceptance. The native suite does not
   replace the checklists below.
+
+## Presentation acceptance on desktop
+
+1. With a caret halfway through the document, open 专注阅读. Scroll, press
+   M, advance one step, then press M again. Verify the same paragraph stays
+   in focus even after changing the font size or window width. Repeat with
+   a selection via 演示选中内容 and check that undo still works after exit.
+2. Include a top-level heading, two second-level headings, a list, a code
+   block, a formula, a wide table and a relative image. Test sequential
+   reveal with Space and Shift+Space, then explicit separators using a
+   standalone `---`. Click each media type, use +/−, and close with Esc.
+3. Translate the document, then use V and B to compare the corresponding
+   text. Confirm these commands never contact the provider. Neither the
+   translation nor session-specific appearance changes should be saved
+   to the document.
+4. In extended-desktop mode, choose 演示选项 → 打开观众窗口. Check the
+   second monitor, including monitors with different scaling and negative
+   coordinates. Confirm that only revealed content and annotations appear
+   there. In mirror mode, share the audience window explicitly.
+5. Add `<!-- notes: private cue -->` on a separate line. Check N, edit
+   the temporary note, and toggle the panel. Confirm neither the source
+   cue nor temporary edits appear on the audience display. Test L, P,
+   undoing a stroke, advancing and exiting. Close the second window first
+   and repeat with the main window first.
+6. Test F from both a fullscreen and a windowed editor. Exiting restores
+   the original fullscreen state and does not save fullscreen dimensions
+   as the normal window geometry.
 
 ## Manual macOS acceptance checklist
 

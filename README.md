@@ -9,10 +9,42 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 - Persistent file and search controls, a collapsible explorer and a compact recent-files view
 - Document translation with cancellable progress, optional live reading and a read-only translated view
 - Editing and read-only reading modes in one CodeMirror editor
+- Fullscreen focused reading and step-by-step presentations, with bilingual comparison, speaker notes and a separate audience window
 - Live Markdown rendering, `==highlight==`, syntax-highlighted code, images, and KaTeX formulas
 - Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery
 - Light, dark, and system appearance
 - Lossless UTF-8 BOM and LF/CRLF preservation with atomic saves
+
+## Reading and presenting
+
+Right-click the document for **专注阅读**, **演示模式**, or **演示选中内容**
+when text is selected. The outline toolbar also opens the talk at the caret
+or the current reading position. Use Cmd on macOS and Ctrl on Windows/Linux.
+
+| Action | Shortcut |
+| --- | --- |
+| Open focused reading / start presenting | Cmd or Ctrl + Shift + E / Enter |
+| Switch between reading and speaking at this paragraph | M |
+| Reveal or revisit a step | Space / Shift + Space, or arrow keys |
+| Jump to a chapter | G, Page Up / Page Down |
+| Go to the beginning or end | Home / End |
+| Toggle fullscreen / change theme | F / T |
+| Change or reset type size | + / − / 0 |
+| Show the other language / compare the current paragraph | V / B after translation finishes |
+| Toggle the laser pointer / draw temporary marks | L / P |
+| Speaker notes / shortcut reference | N / ? |
+| Dismiss the active tool or leave the presentation | Esc |
+
+Use level-one or level-two headings to organize a note. A standalone
+`---` between blank lines takes precedence when you want explicit slide
+boundaries. Click an image, formula, table or code block to enlarge it.
+Use the up and down arrows to highlight individual lines of enlarged code.
+
+Add a standalone Markdown comment such as `<!-- notes: Ask for a prediction -->`
+to include a speaker cue. Edits in the notes panel last for the current
+presentation only. To present on an extended display, choose **演示选项 →
+打开观众窗口** and share only that window. Desktop mirroring also shows the
+presenter's controls and notes.
 
 ## Technology
 

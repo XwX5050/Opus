@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { EditorView } from "@codemirror/view";
 import type { DocumentPort } from "../document/DocumentPort";
 import { normalizePathKey } from "../document/documentReducer";
@@ -27,12 +28,14 @@ import type { useAppController } from "./useAppController";
  */
 
 export type NativeE2eScenario =
+  | "presentation"
   | "smoke"
   | "edit-save"
   | "external-change"
   | "recovery";
 
 export const NATIVE_E2E_SCENARIOS: ReadonlyArray<NativeE2eScenario> = [
+  "presentation",
   "smoke",
   "edit-save",
   "external-change",
@@ -261,6 +264,49 @@ const runSmoke = async (
     hasUtf8Bom: tab.hasUtf8Bom,
     newline: tab.newline,
   });
+};
+
+const runPresentation = async (host: NativeE2eHost, transport: NativeE2eTransport) => {
+  const { tab, view } = await waitForOpenedDocument(host);
+  await mark(transport, "opened");
+  const seen = new Set<number>();
+  const stop = await listen<number>("native-audience-check", event => seen.add(event.payload),
+    { target: "main" });
+  const rendered = (step: number) => waitFor(() => {
+    if (seen.has(0)) throw new Error("Audience rendered a private note or incorrect slide");
+    const failure = document.querySelector(".stage-message");
+    if (failure) throw new Error(failure.textContent ?? "Audience error");
+    return seen.has(step);
+  }, 15_000);
+  try {
+    host.controller().openPresentation(tab.id);
+    const root = await waitFor(() => document.querySelector<HTMLElement>(".presentation-overlay"));
+    const button = (label: string) => root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const key = (key: string) => root.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    (await waitFor(() => button("演示选项"))).click();
+    const open = await waitFor(() => Array.from(root.querySelectorAll<HTMLButtonElement>(".stage-options button"))
+      .find(b => b.textContent?.includes("打开观众窗口")));
+    open.click();
+    await rendered(1);
+    key("n");
+    await waitFor(() => root.querySelector("textarea")?.value.includes("PRIVATE-NOTE"));
+    key(" ");
+    await rendered(2);
+    key("m");
+    await waitFor(() => root.dataset.mode === "reading" &&
+      root.querySelector(".stage-current")?.textContent?.includes("Second point"));
+    button("退出演示")!.click();
+    await waitFor(() => !root.isConnected);
+    if (view !== host.editorView() || findTabById(host, tab.id)?.status !== "clean") {
+      throw new Error("Presentation replaced or edited the original document");
+    }
+    await passedReport(transport, {
+      path: requirePath(tab), text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline,
+      audienceSteps: [...seen],
+    });
+  } finally {
+    stop();
+  }
 };
 
 const runEditSave = async (
@@ -583,6 +629,8 @@ export const runNativeE2e = async (
     switch (context.scenario) {
       case "smoke":
         return await runSmoke(host, transport);
+      case "presentation":
+        return await runPresentation(host, transport);
       case "edit-save":
         return await runEditSave(host, transport);
       case "external-change":

@@ -15,6 +15,7 @@
  * defer joining the document until it will actually be displayed.
  */
 import type { DocumentPort, TranslateSegmentsOptions } from "../document/DocumentPort";
+import { translationAlignment, type TranslationAlignment } from "./alignment";
 import { hasTranslatableLetters, isLikelyTargetLanguage } from "./languageGuess";
 import {
   PLACEHOLDER_OPEN,
@@ -181,6 +182,8 @@ export interface TranslationPriority {
 
 export interface TranslateDocumentOptions {
   readonly signal?: AbortSignal;
+  /** Final segment boundaries for navigating a completed bilingual document. */
+  readonly onAlignment?: (map: TranslationAlignment) => void;
   /** Interactive runs coalesce paints, share duplicate work and prioritize a short first reply. */
   readonly interactive?: boolean;
   /** Plain text for a progress indicator, never a replacement for a validated result. */
@@ -796,7 +799,9 @@ export async function translateDocument(
     );
     if (failed) throw firstError;
     if (signal?.aborted) throw abortError();
-    return assemble();
+    const result = assemble();
+    options.onAlignment?.(translationAlignment(segments, segmentTexts));
+    return result;
   } finally {
     cancelFrame?.();
     signal?.removeEventListener("abort", onExternalAbort);

@@ -7,6 +7,16 @@
  * (this file can be emitted before or after the global app styles).
  */
 
+/* This fallback must also work before the presentation CSS has loaded. */
+.app-shell .stage-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--canvas);
+  color: var(--text-muted);
+  outline: none;
+}
+
 /* ---------- Reading column: keep it usable beside both panels ---------- */
 
 /* Scoped above the global `.editor-column` rule so it does not depend on

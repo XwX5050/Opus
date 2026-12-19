@@ -18,6 +18,7 @@ const storeMocks = vi.hoisted(() => ({
   load: vi.fn(),
 }));
 const windowMocks = vi.hoisted(() => ({
+  fullscreen: false,
   closeHandler: null as null | ((event: { preventDefault(): void }) => Promise<void>),
   destroyed: 0,
   resized: null as null | (() => void),
@@ -35,6 +36,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 vi.mock("@tauri-apps/api/window", () => ({
   availableMonitors: async () => windowMocks.monitors,
   getCurrentWindow: () => ({
+    async isFullscreen() { return windowMocks.fullscreen; },
     async onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>) {
       windowMocks.closeHandler = handler;
       return windowMocks.unlisten;
@@ -669,6 +671,7 @@ describe("tauri document port session, window geometry, and close requests", () 
       async save() {},
     }));
     windowMocks.closeHandler = null;
+    windowMocks.fullscreen = false;
     windowMocks.destroyed = 0;
     windowMocks.resized = null;
     windowMocks.moved = null;
@@ -1232,6 +1235,22 @@ describe("tauri document port session, window geometry, and close requests", () 
     });
     await windowMocks.closeHandler!({ preventDefault: () => {} });
     expect(windowMocks.destroyed).toBe(1);
+  });
+
+  it("does not replace the normal window geometry with a presentation's fullscreen bounds", async () => {
+    vi.useFakeTimers();
+    try {
+      const previous = { width: 900, height: 700, x: 5, y: 6 };
+      storeMocks.values.set("windowGeometry", previous);
+      const stop = await restoreWindowGeometry();
+      windowMocks.fullscreen = true;
+      windowMocks.resized!();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(storeMocks.values.get("windowGeometry")).toEqual(previous);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("restores saved window geometry and persists changes debounced", async () => {

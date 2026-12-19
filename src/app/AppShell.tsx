@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
@@ -68,7 +68,7 @@ import {
   bindViewModeHover,
   setPanelDividerState,
 } from "../motion/motionRuntime";
-import PresentationOverlay from "../present/PresentationOverlay";
+import type { StageMode } from "../present/presentationSource";
 import {
   clampContentResizeWidth,
   clampPanelResizeWidth,
@@ -143,6 +143,8 @@ export interface AppShellProps {
   onDismissExternalError?: () => void;
 }
 
+const PresentationOverlay = lazy(() => import("../present/PresentationOverlay"));
+
 const ACTIVITY_RAIL_WIDTH = SHELL_ACTIVITY_RAIL_WIDTH;
 /**
  * Message the controller writes when the configured provider has no API key
@@ -153,6 +155,22 @@ const TRANSLATION_KEY_MISSING_MESSAGE = "请先在设置中配置翻译 API";
 
 interface PendingTableFocus extends TableFocusRequest {
   readonly tabId: string;
+}
+
+/** A click on the toolbar can move focus away from the editor. Prefer the
+ * caret if still in sight. After scrolling away, start at the reading line. */
+function startPosition(view: EditorView | null) {
+  if (!view) return 0;
+  const { head } = view.state.selection.main;
+  const { scrollTop, clientHeight } = view.scrollDOM;
+  if (!clientHeight) return head;
+  const top = scrollTop - view.documentPadding.top;
+  if (head) {
+    const block = view.lineBlockAt(head);
+    if (block.top >= top && block.top < top + clientHeight) return head;
+  }
+  if (scrollTop < 2) return 0;
+  return view.lineBlockAtHeight(Math.max(0, top + clientHeight * .35)).from;
 }
 
 /**
@@ -271,7 +289,7 @@ export default function AppShell({
   // state captured when the runner effect started.
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  useTheme(controller.theme, controller.editorPreferences);
+  const resolvedTheme = useTheme(controller.theme, controller.editorPreferences);
   const sidebar = controller.sidebarPreferences;
   const setSidebar = controller.setSidebarPreferences;
   const outline = controller.outlinePreferences;
@@ -887,30 +905,7 @@ export default function AppShell({
   };
   const viewMode = controller.viewModeOf(active?.id);
   const presenting = controller.presentationOpenOf(active?.id);
-  // OS fullscreen while presenting, restored when the overlay closes or the
-  // shell unmounts. Leaving fullscreen manually never closes the overlay —
-  // only the presenting flag drives this. Errors are swallowed: fullscreen
-  // is an enhancement, never a requirement. getCurrentWindow() throws
-  // synchronously when Tauri internals are only partially mocked (jsdom),
-  // hence the try/catch around the sync call.
-  useEffect(() => {
-    if (!presenting) return;
-    const tauri = "__TAURI_INTERNALS__" in window;
-    try {
-      if (tauri) void getCurrentWindow().setFullscreen(true).catch(() => {});
-      else void document.documentElement.requestFullscreen?.().catch(() => {});
-    } catch {
-      // Best effort only.
-    }
-    return () => {
-      try {
-        if (tauri) void getCurrentWindow().setFullscreen(false).catch(() => {});
-        else void document.exitFullscreen?.().catch(() => {});
-      } catch {
-        // Best effort only.
-      }
-    };
-  }, [presenting]);
+  const presentation = active && controller.presentationTabs.get(active.id);
   const activeTranslation = controller.translationOf(active?.id);
   const translationProgress = activeTranslation?.state.phase === "translating"
     ? activeTranslation.state
@@ -927,6 +922,20 @@ export default function AppShell({
     activeTranslation?.state.phase === "ready" &&
     activeTranslation.visible === true;
   const translationShown = translationReady || translatingPartial !== undefined;
+  const presentationInvoker = useRef<HTMLElement | null>(null);
+  const startPresentation = (initialMode: StageMode, selected = false) => {
+    const view = activeEditorViewRef.current;
+    if (!active || translationProgress || view?.compositionStarted) return;
+    const range = selected ? view?.state.selection.main : null;
+    if (selected && (!range || range.empty)) return;
+    presentationInvoker.current = document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body ? document.activeElement : view?.contentDOM ?? null;
+    controller.openPresentation(active.id, {
+      initialMode,
+      initialPosition: selected ? 0 : startPosition(view),
+      ...(range && { selection: { from: range.from, to: range.to } }),
+    });
+  };
   let translationLabel = "翻译文档";
   if (translationProgress) translationLabel = "取消翻译";
   else if (translationReady) translationLabel = "显示原文";
@@ -1059,6 +1068,14 @@ export default function AppShell({
   );
   const showTranslationProgress =
     activeTranslation?.visible && !anyDialogOpen && !fileSwitcherOpen && !presenting;
+  const stageOpen = presenting && !anyDialogOpen && !fileSwitcherOpen;
+  useLayoutEffect(() => {
+    if (presenting || anyDialogOpen || !presentationInvoker.current) return;
+    const el = presentationInvoker.current;
+    presentationInvoker.current = null;
+    if (el.isConnected && !el.closest("[inert]")) el.focus({ preventScroll: true });
+    else activeEditorViewRef.current?.focus();
+  }, [presenting, anyDialogOpen]);
   // The app-wide alert channel. A missing translation key is a setup hint,
   // not a failure: it gets a quieter accent tone and a direct settings action.
   const alertMessage = renameError ?? controller.error ?? externalError;
@@ -1218,7 +1235,7 @@ export default function AppShell({
     let disposed = false;
     let unlisten: (() => void) | null = null;
     void subscribeToImageDrops((drop) => {
-      if (disposed) return;
+      if (disposed || controllerRef.current.presentationOpenOf(controllerRef.current.state.activeId)) return;
       imageDropSequenceRef.current += 1;
       setImageDrop({ sequence: imageDropSequenceRef.current, ...drop });
     }).then((created) => {
@@ -1481,6 +1498,7 @@ export default function AppShell({
       disabled: true,
       onSelect: () => {},
     });
+    const selected = activeEditorViewRef.current?.state.selection.main;
     const items: ReadonlyArray<ContextMenuItem> = [
       editing
         ? {
@@ -1540,10 +1558,22 @@ export default function AppShell({
         onSelect: () => controller.toggleReading(active.id),
       },
       {
+        id: "focus-reading",
+        label: "专注阅读",
+        shortcut: `${shiftMod}E`,
+        disabled: !!translationProgress,
+        onSelect: () => startPresentation("reading"),
+      },
+      {
         id: "presentation",
         label: "演示模式",
-        onSelect: () => controller.openPresentation(active.id),
+        shortcut: `${shiftMod}Enter`,
+        disabled: !!translationProgress,
+        onSelect: () => startPresentation("talk"),
       },
+      ...(selected && !selected.empty && !translationProgress
+        ? [{ id: "present-selection", label: "演示选中内容", onSelect: () => startPresentation("talk", true) }]
+        : []),
     ];
     setContextMenu({ x: event.clientX, y: event.clientY, items });
   };
@@ -1629,6 +1659,10 @@ export default function AppShell({
     // Menu accelerators bypass the inert background, so gate them like the
     // shell keyboard shortcuts: no file actions while a modal dialog is up.
     if (anyDialogOpen || fileSwitcherOpen) return;
+    if (presenting) {
+      if (action === "menu.close_tab" && active) controller.closePresentation(active.id);
+      return;
+    }
     switch (action) {
       case "menu.new":
         controller.newDocument();
@@ -1772,7 +1806,7 @@ export default function AppShell({
   }, [customFileHeader]);
 
   const onShellKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (anyDialogOpen || fileSwitcherOpen) return;
+    if (anyDialogOpen || fileSwitcherOpen || presenting) return;
     if (!(event.metaKey || event.ctrlKey)) return;
     if ((event.target as HTMLElement).closest(".cm-editor")) return;
     const key = event.key.toLowerCase();
@@ -1941,13 +1975,23 @@ export default function AppShell({
       className="app-shell"
       data-translating={showTranslationProgress && translationProgress && !translationProgress.compact ? "true" : undefined}
       data-motion-shell="true"
+      onKeyDownCapture={event => {
+        if (!active || stageOpen || anyDialogOpen || fileSwitcherOpen || contextMenu ||
+            event.nativeEvent.isComposing || event.altKey || translationProgress) return;
+        const modified = (event.metaKey || event.ctrlKey) && event.shiftKey;
+        const key = event.key.toLowerCase();
+        if (!modified || (key !== "enter" && key !== "e")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        startPresentation(key === "e" ? "reading" : "talk");
+      }}
       onKeyDown={onShellKeyDown}
       onContextMenu={openShellContextMenu}
     >
       <div
         data-testid="app-background"
-        inert={anyDialogOpen ? true : undefined}
-        aria-hidden={anyDialogOpen ? true : undefined}
+        inert={anyDialogOpen || stageOpen ? true : undefined}
+        aria-hidden={anyDialogOpen || stageOpen ? true : undefined}
         className="app-background"
       >
       <header
@@ -2539,8 +2583,9 @@ export default function AppShell({
                         className="icon-button presentation-toggle"
                         aria-pressed={presenting}
                         aria-label="演示模式"
-                        title="演示模式"
-                        onClick={() => controller.openPresentation(active.id)}
+                        title="从当前位置演示（右键正文可选专注阅读）"
+                        disabled={!!translationProgress}
+                        onClick={() => startPresentation("talk")}
                       >
                         <PresentationIcon />
                       </button>
@@ -2758,13 +2803,31 @@ export default function AppShell({
         />
       )}
 
-      {presenting && active && (
-        <PresentationOverlay
-          markdown={active.text}
-          documentPath={active.path}
-          resolveImageUrl={tauriImagePreviewUrl}
-          onExit={() => controller.closePresentation(active.id)}
-        />
+      {stageOpen && active && presentation && (
+        <Suspense fallback={
+          <button className="stage-loading" autoFocus
+            onKeyDown={event => {
+              if (event.key === " ") event.preventDefault();
+              if (event.key === "Escape") controller.closePresentation(active.id);
+            }}
+            onClick={() => controller.closePresentation(active.id)}>正在打开演示… 取消</button>
+        }>
+          <PresentationOverlay
+            key={active.id}
+            {...presentation.start}
+            title={presentation.start.selection ? "选中内容" : active.title}
+            markdown={presentation.start.selection && translationReady ? activeTranslation.state.translatedText : active.text}
+            translation={!presentation.start.selection && activeTranslation?.state.phase === "ready"
+              ? activeTranslation.state.translatedText : undefined}
+            initialTranslated={!presentation.start.selection && translationReady}
+            alignment={controller.translationAlignmentOf(active.id)}
+            theme={resolvedTheme}
+            light={lightMode}
+            documentPath={active.path}
+            resolveImageUrl={tauriImagePreviewUrl}
+            onExit={() => controller.closePresentation(active.id)}
+          />
+        </Suspense>
       )}
     </main>
   );

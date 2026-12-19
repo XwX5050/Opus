@@ -100,6 +100,13 @@ finishes exiting by 7.5 MiB.
   keeps readable text until it renders. The original DOM node has to remain
   connected for an asynchronous completion to update it. The presentation
   host remeasures after the renderer loads.
+- The fullscreen overlay loads on demand. The deck planner runs in a
+  dedicated worker for inputs of at least 128 Ki UTF-16 code units, counting
+  both editions. It retains approximate row widths for repacking and uses
+  source offsets for navigation. Exercise fast switching with M and scroll
+  through a large fixture in focused reading. Verify that changing the type
+  size preserves the active step and that closing during planning stops
+  the worker. Observe light-mode widget limits and reduced motion.
 
 The release benchmark below starts typing soon after the editable mark.
 For a sustained-edit comparison, also let each page settle, with the

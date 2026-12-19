@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { MarkdownParser } from "@lezer/markdown";
+import { DocInput } from "@codemirror/language";
 import { describe, expect, it, vi } from "vitest";
 import PresentationOverlay from "./PresentationOverlay";
 
@@ -87,6 +88,8 @@ describe("PresentationOverlay", () => {
     // The slide host stays a plain preview surface: the code styles are
     // scoped to it directly instead of borrowing the editor layout class.
     expect(host).not.toHaveClass("markdown-editor");
+    expect(host).not.toHaveTextContent("const answer");
+    dispatchKey(overlayRoot(rendered.container), " ");
 
     // CodeMirror can paint raw text before its background parse reaches the
     // fence. Wait for the decorated code on the visible slide itself.
@@ -116,7 +119,7 @@ describe("PresentationOverlay", () => {
       function (this: MarkdownParser, ...args: Parameters<typeof createParse>) {
         // Simulate being descheduled during the first non-empty parse.
         // The real parser and preview plugin do all of the rendering.
-        if (!interrupted && args[0].length > 0) {
+        if (!interrupted && args[0] instanceof DocInput && args[0].length > 0) {
           interrupted = true;
           vi.setSystemTime(Date.now() + 35);
         }
@@ -125,7 +128,7 @@ describe("PresentationOverlay", () => {
     );
     try {
       const { container } = renderOverlay({
-        markdown: "# Code\n\nInline `value`\n\n```ts\nconst x = 1;\n```",
+        markdown: "# Code `value`\n\n```ts\nconst x = 1;\n```",
       });
       const host = container.querySelector(".presentation-scroller")!;
       expect(host).toHaveTextContent("const x = 1;");
@@ -200,7 +203,7 @@ describe("PresentationOverlay", () => {
     );
 
     const root = overlayRoot(rendered.container);
-    for (let click = 0; click < 11; click++) {
+    for (let click = 0; click < 23; click++) {
       fireEvent.click(root);
     }
     expect(counterOf(rendered.container)).toBe("12 / 12");
@@ -247,6 +250,7 @@ describe("PresentationOverlay", () => {
         (text.includes("Outro") ? 1 : 0) +
         (text.includes("Paragraph ") ? 1 : 0);
       expect(sectionCount, `slide ${index + 1}`).toBe(1);
+      if (index > 0 && index < 13) fireEvent.click(root); // reveal the second paragraph
       fireEvent.click(root);
     }
   });
@@ -273,6 +277,7 @@ describe("PresentationOverlay", () => {
           ),
         );
         expect(slideText(rendered.container)).not.toContain("Tail");
+        fireEvent.click(root);
       }
       fireEvent.click(root);
     }
@@ -313,7 +318,7 @@ describe("PresentationOverlay", () => {
     expect(counter()).toBe("4 / 4");
   });
 
-  it("lets Space, PageDown, PageUp, Home, End, and meta shortcuts pass through", () => {
+  it("navigates by step, topic and endpoint without consuming system shortcuts", () => {
     const markdown = ["One", "Two", "Three", "Four"]
       .map((label) => `${label} slide`)
       .join("\n\n---\n\n");
@@ -328,17 +333,48 @@ describe("PresentationOverlay", () => {
     expect(dispatchKey(root, "ArrowRight").defaultPrevented).toBe(true);
     expect(counter()).toBe("2 / 4");
 
-    // The other keys navigate nothing and are not prevented, so app-level
-    // shortcuts like Cmd+S keep working.
-    for (const key of [" ", "PageDown", "PageUp", "Home", "End"]) {
-      const event = dispatchKey(root, key);
-      expect(event.defaultPrevented, `${key} is not prevented`).toBe(false);
-      expect(counter(), `${key} does not navigate`).toBe("2 / 4");
+    for (const [key, page] of [[" ", 3], ["PageDown", 4], ["PageUp", 3], ["Home", 1], ["End", 4]] as const) {
+      expect(dispatchKey(root, key).defaultPrevented).toBe(true);
+      expect(counter()).toBe(`${page} / 4`);
     }
+    dispatchKey(root, " ", { shiftKey: true });
+    expect(counter()).toBe("3 / 4");
 
     const save = dispatchKey(root, "s", { metaKey: true });
     expect(save.defaultPrevented).toBe(false);
-    expect(counter()).toBe("2 / 4");
+    expect(counter()).toBe("3 / 4");
+  });
+
+  it("starts at the requested paragraph and returns from a talk to the same reading step", () => {
+    const markdown = "# Start\n\nOne\n\n## Topic\n\nFirst\n\nSecond\n\nThird";
+    const { container } = renderOverlay({
+      markdown, initialMode: "reading", initialPosition: markdown.indexOf("Second"),
+    });
+    const root = overlayRoot(container);
+    expect(root).toHaveAttribute("data-mode", "reading");
+    expect(slideText(container)).toContain("Third");
+    expect(container.querySelector(".stage-current")).toHaveTextContent("Second");
+    dispatchKey(root, "m");
+    expect(slideText(container)).toContain("Second");
+    expect(slideText(container)).not.toContain("Third");
+    dispatchKey(root, " ");
+    dispatchKey(root, "m");
+    expect(container.querySelector(".stage-current")).toHaveTextContent("Third");
+    expect(slideText(container)).toContain("One");
+  });
+
+  it("keeps notes private, including when the current slide is copied", () => {
+    const { container } = renderOverlay({ markdown: "# Topic\n\n<!-- notes: secret -->\n\nHello" });
+    expect(container.textContent).not.toContain("secret");
+    const root = overlayRoot(container);
+    dispatchKey(root, "n");
+    expect(container.querySelector("textarea")).toHaveValue("secret");
+    expect(slideText(container)).not.toContain("secret");
+    const control = container.querySelector("textarea")!;
+    fireEvent.keyDown(control, { key: "m" });
+    expect(root).toHaveAttribute("data-mode", "talk");
+    fireEvent.keyDown(control, { key: "Escape" });
+    expect(container.querySelector("textarea")).toBeNull();
   });
 
   it("does not change the slide on wheel input", async () => {

@@ -53,9 +53,12 @@ handling, crash recovery, and automatic updates.
   targets, macOS entitlements, and updater endpoint/public key.
 - `src-tauri/tauri.native-e2e.conf.json`: dedicated native-test product name,
   identifier, frontend build, and disabled bundling.
-- `src-tauri/capabilities/default.json`: minimal Tauri permissions for events,
+- `src-tauri/capabilities/default.json`: main-window Tauri permissions for events,
   dialogs, store, updates, window geometry/controls, dragging, resizing, and
   presentation fullscreen.
+- `src-tauri/capabilities/audience.json` limits the audience window to
+  event subscription and unsubscription. The app command guard separately
+  restricts it to a ready signal and a feature-gated test acknowledgement.
 - `src-tauri/entitlements.plist`: deliberately empty macOS entitlements; the
   App Sandbox must not be enabled.
 - `patches/@codemirror+view+6.43.6.patch` preserves WebKitGTK IME composition
@@ -325,20 +328,28 @@ Platform behavior is intentionally different:
     bisect a multi-unit batch instead of failing the whole document.
   - Translation view state is per tab and bound to the exact source text and
     settings signature. A visible translation is read-only and is not the saved
-    document; presentation always uses the original text.
+    document. A completed translation can also be displayed in a presentation.
+    `alignment.ts` records segment offsets for switching languages without
+    starting a provider request.
   - `types.ts` stores no API key. `translationKeySlot` is computed from the
     matched provider preset or `custom`, so it cannot become stale. `presets.ts`
     contains the currently verified GLM, Tencent Hunyuan, and DeepSeek presets.
 - **`src/present/`**
-  - `PresentationOverlay.tsx` renders one slide at a time using the same
-    reading-mode CodeMirror preview extensions and image resolution as the
-    editor. An incomplete slide viewport gets one extra 4 ms parse budget
-    on the next animation frame. A normal click advances the slide.
-    Releasing a text selection keeps the current slide in place for copying.
-  - `presentationPlan.ts` gives explicit `---` slide separators priority;
-    otherwise it splits natural blocks and greedily packs them by measured
-    rendered height. Open state is per tab. `AppShell` enters/restores native
-    or browser fullscreen around presentation.
+  - The lazy `PresentationOverlay.tsx` switches between continuous focused
+    reading and step-by-step talks. Launch offsets are bound to a tab and
+    source revision. `useStageFullscreen.ts` restores the prior fullscreen
+    state. Fullscreen geometry is excluded from normal session writes.
+  - `deck.ts` uses the Markdown tree to prioritize explicit horizontal
+    dash rules over level-one and level-two headings. It keeps code, math
+    and tables intact, steps through lists, and removes private comments
+    before rendering. `deck.worker.ts` handles longer documents.
+  - `useStageNavigation.ts` retains a logical step across repacking, with
+    a CodeMirror scroll snapshot for a return to the same reading position.
+    `StagePreview.tsx` shares read-only preview extensions, image resolution
+    and the bounded 4 ms retry for interrupted visible parses.
+  - The audience window renders only the revealed frame, magnified content
+    and temporary drawing layer. It never starts the application controller.
+    Keep speaker notes, future steps and translation credentials off this channel.
 - **`src/theme/`**
   - `tokens.css`, `app.css`, and component stylesheets own the token-driven
     visual system. Prefer tokens over introducing disconnected colors and
@@ -393,6 +404,8 @@ Platform behavior is intentionally different:
   Windows; these webviews do not provide `queryLocalFonts`.
 - `window_background.rs`: macOS NSWindow/WKWebView and Windows window background
   synchronization to avoid white resize flashes.
+- `presentation.rs` creates one fixed local audience webview, prefers an
+  extended monitor, restricts window commands and cleans up on main exit.
 - `linux_env.rs`: pre-GTK Wayland and DMA-BUF environment policy.
 - `local_update.rs`: personal macOS builds stage the release verified by
   Tauri, re-sign with the installed app's verified identity, and atomically
@@ -541,7 +554,7 @@ npm run test:watch       # Vitest watch mode
 npm run test:node        # node --test script-harness suites
 npm run test:e2e         # Playwright browser-shell suite on port 1421
 npm run test:native -- --build                  # native smoke scenario
-npm run test:native -- --build --scenario all   # all four native scenarios
+npm run test:native -- --build --scenario all   # all five native scenarios
 npm run check            # standard combined local gate
 
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -589,11 +602,10 @@ changing tests under `src`, run `npx tsc -b` or `npm run build` as well.
   does not verify Rust, native dialogs, OS associations, or real filesystem
   events.
 - **Native E2E:** `scripts/native-e2e.mjs`, `src/app/nativeE2e.ts`, and
-  `src-tauri/src/native_e2e.rs` drive a real Tauri process and backend. The four
-  scenarios are `smoke`, `edit-save`, `external-change`, and `recovery`; they
-  verify argv open, BOM/CRLF-safe editing/saving, clean reload/dirty conflict,
-  and recovery after SIGKILL. Marker files synchronize phases rather than fixed
-  sleeps.
+  `src-tauri/src/native_e2e.rs` drive a real Tauri process and backend. The five
+  scenarios verify argv open, BOM/CRLF-safe editing/saving, clean reload/dirty
+  conflict, recovery after SIGKILL and synchronized presentation windows.
+  Marker files synchronize phases.
 - **Manual acceptance:** `docs/testing.md` contains macOS and Windows
   checklists. Native file/folder panels, Finder/Explorer associations and drops,
   Chinese IME, signed installer/Gatekeeper/SmartScreen behavior, table/IME edge
@@ -616,7 +628,7 @@ HOME/XDG/temp data. On Windows the shell known-folder API ignores APPDATA
 overrides, so isolation is the dedicated identifier under the real user app-data
 root; Windows native runs must not run concurrently.
 
-Useful options include `--scenario smoke|edit-save|external-change|recovery|all`,
+Useful options include `--scenario smoke|edit-save|external-change|recovery|presentation|all`,
 `--release`, `--app <path>` to reuse a binary, and `--keep-data` for debugging.
 A display session is required. Diagnostics go to
 `test-results/native-e2e/run-<timestamp>/`. Consult `docs/testing.md` and actual

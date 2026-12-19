@@ -217,6 +217,9 @@ export async function restoreWindowGeometry(): Promise<() => void> {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       void (async () => {
+        // Fullscreen presentation bounds must not replace the user's
+        // normal window size when the app is closed mid-talk.
+        if (await win.isFullscreen()) return;
         const size = await win.innerSize();
         const position = await win.outerPosition();
         await store.set("windowGeometry", {

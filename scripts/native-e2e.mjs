@@ -6,6 +6,7 @@
  * process through scenario phases:
  *
  *   smoke            argv open → editor mounted → report
+ *   presentation     reveal a second step in an isolated audience window
  *   edit-save        edit through CodeMirror → controller save → byte check
  *   external-change  clean reload → dirty edit → external rewrite →
  *                    conflict dialog → load-disk action
@@ -68,7 +69,7 @@ const TAURI_CLI_JS = path.join(
 );
 const BINARY_NAME = process.platform === "win32" ? "app.exe" : "app";
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
-const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery"];
+const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery", "presentation"];
 const DEFAULT_SCENARIO = "smoke";
 // The runner's own deadline for observing a scenario state
 // (`TIMEOUT_MS` in src/app/nativeE2e.ts). The orchestrator must outlive it by
@@ -719,6 +720,7 @@ const validateMarker = (marker, scenario) => {
 
 const PHASE_ORDER = {
   smoke: ["opened", "done"],
+  presentation: ["opened", "done"],
   "edit-save": ["opened", "done"],
   "external-change": [
     "opened",
@@ -1113,7 +1115,9 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
   const scenarioDir = path.join(runDir, name);
   await fs.mkdir(scenarioDir, { recursive: true });
   const fixturePath = path.join(workRoot, `${name}.md`);
-  const initialText = fixtureText(name);
+  const initialText = name === "presentation"
+    ? "# Stage\r\n\r\n<!-- notes: PRIVATE-NOTE -->\r\n\r\nFirst point\r\n\r\nSecond point\r\n"
+    : fixtureText(name);
   await writeFixture(fixturePath, initialText);
   const markerPath = path.join(scenarioDir, "marker.json");
   const reportPath = path.join(scenarioDir, "report.json");
@@ -1208,8 +1212,8 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
       result.assertion = detail;
     };
 
-    if (name === "smoke") {
-      await launch(1, "smoke");
+    if (name === "smoke" || name === "presentation") {
+      await launch(1, name);
       await expect("opened", STARTUP_TIMEOUT_MS);
       await finish(({ report }) =>
         assertSmoke({ report, fixturePath, initialText }),
