@@ -58,7 +58,9 @@ export function useStageNavigation(options: NavigationOptions) {
       raf = requestAnimationFrame(() => {
         const next = sizeOf();
         if (next.width === viewport.width && next.height === viewport.height) return;
-        scrollIntent.current = "center";
+        // A trackpad scroll may already be queued for measurement. Let the
+        // reader consume it before centering on a potentially stale step.
+        if (!scrollRaf.current) scrollIntent.current = "center";
         setViewport(next);
         setClip(null);
       });
@@ -67,9 +69,15 @@ export function useStageNavigation(options: NavigationOptions) {
     return () => {
       window.removeEventListener("resize", resize);
       cancelAnimationFrame(raf);
-      cancelAnimationFrame(scrollRaf.current);
     };
   }, [viewport]);
+
+  // A resize replaces the listener, but the pending scroll still belongs
+  // to this view. Only cancel it when the presentation is torn down.
+  useLayoutEffect(() => () => {
+    cancelAnimationFrame(scrollRaf.current);
+    scrollRaf.current = 0;
+  }, []);
 
   const width = options.available?.width || viewport.width;
   const height = options.available?.height || viewport.height - 128;

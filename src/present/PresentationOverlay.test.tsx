@@ -377,6 +377,37 @@ describe("PresentationOverlay", () => {
     expect(container.querySelector("textarea")).toBeNull();
   });
 
+  it("keeps tracking manual reading when a resize overlaps a pending scroll frame", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = renderOverlay({
+        markdown: "First\n\nSecond\n\nLast", initialMode: "reading",
+      });
+      const scroller = container.querySelector<HTMLElement>(".presentation-scroller .cm-scroller")!;
+      const scrollToEnd = () => {
+        dispatchWheel(scroller, 200);
+        scroller.scrollTop = 200;
+        fireEvent.scroll(scroller);
+      };
+      // The scroll schedules its measurement for the next frame, while
+      // this frame's resize causes the viewport effect to be torn down.
+      vi.stubGlobal("innerWidth", window.innerWidth + 120);
+      requestAnimationFrame(scrollToEnd);
+      fireEvent(window, new Event("resize"));
+      act(() => { vi.advanceTimersToNextFrame(); });
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(container.querySelector(".stage-current")).toHaveTextContent("Last");
+      dispatchWheel(scroller, -200);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(container.querySelector(".stage-current")).toHaveTextContent("First");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not change the slide on wheel input", async () => {
     // One tall paragraph forms a single vertically scrollable slide.
     const rendered = renderOverlay({ markdown: paragraphBlock(0) });
