@@ -10,6 +10,7 @@ import {
   normalizeEditorPreferences,
   normalizeThemePreference,
 } from "../theme/preferences";
+import { normalizeAccentColor } from "../theme/accent";
 import type { DiskEvent, OpenedFile, PendingWriteRequest, PersistedSession, RecentItem, RecoveryDraft, RecoveryDraftInfo, SaveTarget } from "./types";
 import {
   normalizeTranslationSettings,
@@ -126,6 +127,7 @@ const asStringArray = (value: unknown): string[] =>
 const parseSession = (value: unknown): PersistedSession | null => {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
+  const accentColor = normalizeAccentColor(record.accentColor);
   const recent: RecentItem[] = (Array.isArray(record.recent) ? record.recent : [])
     .filter((entry): entry is { path: string; kind: "file" | "folder" } =>
       typeof entry === "object" && entry !== null &&
@@ -145,6 +147,7 @@ const parseSession = (value: unknown): PersistedSession | null => {
     ...(record.theme !== undefined
       ? { theme: normalizeThemePreference(record.theme) }
       : {}),
+    ...(accentColor && { accentColor }),
     ...(record.editorPreferences !== undefined
       ? { editorPreferences: normalizeEditorPreferences(record.editorPreferences) }
       : {}),

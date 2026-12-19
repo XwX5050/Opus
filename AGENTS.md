@@ -200,7 +200,7 @@ Platform behavior is intentionally different:
   - The activity rail stays **44 px** wide, with 18 px icons in 36 px
     buttons. 文件 and 搜索 control the explorer. The hand-drawn chat icon
     below them toggles the right chat panel. Each visible pane has its own
-    neutral active indication. Keep settings at the bottom of the expanded sidebar, the
+    active indication, neutral by default. Keep settings at the bottom of the expanded sidebar, the
     explorer toggle in the titlebar, and document actions in the outline.
   - The webview root is fixed to the viewport. Use pane-local scrolling
     with overscroll disabled to keep macOS trackpad gestures from pulling
@@ -384,6 +384,10 @@ Platform behavior is intentionally different:
   - `useTheme.ts` resolves light/dark/system preferences and synchronizes the
     native window background. The default dark canvas `#141518` is deliberately
     plain hex because the Rust background parser accepts that form.
+  - `accent.ts` validates the optional session `accentColor` as an opaque
+    `#RRGGBB` value. The root derives accessible controls and panel tints for
+    the resolved theme. Missing or invalid values use neutral CSS defaults.
+    Keep the canvas, code colors and violet effort track independent.
   - `preferences.ts` validates persisted preferences and clamps live edits.
     Reading width can scale automatically or be pinned through settings/drag
     handles (400–1600 px); double-clicking a handle restores automatic sizing.

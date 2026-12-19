@@ -1,5 +1,4 @@
-/* The launcher and card share the editor's cool ink, with colour confined
-   to the chosen effort and the filled part of the track. */
+/* The label follows the interface accent. The track keeps its own palette. */
 .assistant-model-controls {
   display: flex;
   flex: 1;
@@ -30,6 +29,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+.assistant-model-button > svg { color: var(--accent); }
 
 .assistant-chip-effort {
   flex: none;
@@ -128,7 +129,7 @@
 
 .effort-track {
   inset: 5px 0;
-  background: var(--surface-active);
+  background: var(--effort-track);
   border-radius: inherit;
   overflow: hidden;
 }
@@ -159,7 +160,7 @@
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--effort-tick);
   opacity: .55;
 }
 

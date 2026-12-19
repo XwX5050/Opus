@@ -862,6 +862,18 @@ describe("tauri document port session, window geometry, and close requests", () 
     });
   });
 
+  it("keeps only a valid custom accent when restoring native sessions", async () => {
+    const session = { recent: [], openPaths: [], activePath: null, workspacePath: null };
+    storeMocks.values.set("session", { ...session, accentColor: "#a267b0" });
+    await expect(createTauriDocumentPort().loadSession()).resolves.toEqual({
+      ...session, accentColor: "#A267B0",
+    });
+    for (const accentColor of ["#fff", "#abcdef12", "red", "var(--danger)", 112233, null]) {
+      storeMocks.values.set("session", { ...session, accentColor });
+      await expect(createTauriDocumentPort().loadSession()).resolves.toEqual(session);
+    }
+  });
+
   it("returns null for a non-object persisted session", async () => {
     storeMocks.values.set("session", "corrupt");
     await expect(createTauriDocumentPort().loadSession()).resolves.toBeNull();

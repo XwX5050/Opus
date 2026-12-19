@@ -37,12 +37,15 @@ import {
   TranslateIcon,
 } from "./icons";
 import { version as APP_VERSION } from "../../package.json";
+import { AccentPicker } from "./AccentPicker";
 import "./settingsRefinements.css";
 
 gsap.registerPlugin(useGSAP);
 
 export interface SettingsDialogProps {
   readonly theme: ThemePreference;
+  readonly accentColor?: string;
+  readonly onAccentColorChange?: (color: string | undefined) => void;
   readonly editorPreferences: EditorPreferences;
   readonly translationSettings: TranslationSettings;
   readonly assistantProvider?: Provider;
@@ -499,6 +502,8 @@ function FontSearchField({ id, value, fonts, onChange }: FontSearchFieldProps) {
  */
 export default function SettingsDialog({
   theme,
+  accentColor,
+  onAccentColorChange,
   editorPreferences,
   onThemeChange,
   onEditorPreferencesChange,
@@ -968,6 +973,9 @@ export default function SettingsDialog({
               })}
             </div>
           </div>
+          {onAccentColorChange && (
+            <AccentPicker value={accentColor} onChange={onAccentColorChange} />
+          )}
         </div>
       </section>
       )}

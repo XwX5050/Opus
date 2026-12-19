@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { detectPathPlatform } from "../document/platform";
+import { accentTokens, normalizeAccentColor } from "./accent";
 import {
   fontFamilyStack,
   resolveTheme,
@@ -39,6 +40,7 @@ const systemDark = () => query("(prefers-color-scheme: dark)");
 export function useTheme(
   preference: ThemePreference,
   editorPreferences: EditorPreferences,
+  accentColor?: string,
 ): ResolvedTheme {
   // Dark-by-default initial state matches the app default so the first paint
   // is consistent even before the media query is read.
@@ -84,6 +86,17 @@ export function useTheme(
       }
     }
   }, [resolved]);
+
+  useLayoutEffect(() => {
+    const seed = normalizeAccentColor(accentColor);
+    if (!seed) return;
+    const style = document.documentElement.style;
+    const tokens = accentTokens(seed, resolved);
+    for (const [name, value] of Object.entries(tokens)) style.setProperty(name, value);
+    return () => {
+      for (const name of Object.keys(tokens)) style.removeProperty(name);
+    };
+  }, [resolved, accentColor]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

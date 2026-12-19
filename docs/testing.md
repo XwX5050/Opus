@@ -457,18 +457,24 @@ should keep its requirement and marker. Public builds must have no
 
 ### Appearance
 
-19. **Light / dark / system**: 设置 → theme. Light and Dark apply
+19. **Light / dark / system**: 设置 → 外观. Light and Dark apply
     immediately and persist across relaunch; 跟随系统 tracks the macOS
     appearance (toggle it in System Settings while the app runs). Then do a
     visual pass in **both** themes against `docs/screenshots/`:
+    - **主题色** — Choose 松绿, then enter a six-digit hex value or use the
+      system picker. Check that the sidebar and selected items update,
+      every digit remains visible and the value survives relaunch. Try pure
+      white and black in both modes. Verify readable controls and unchanged
+      canvas, syntax colors, violet effort track and white thumb. 恢复默认
+      should restore the neutral accent without changing the theme.
     - **欢迎页与活动栏**: the welcome page is a single launch/recent column
       with `Opus`, neutral section headings, and no watermark or
       duplicate shortcut panel. Launch actions retain the real keyboard
       shortcuts; recent rows have no file icons and show compact parent
       directories. The 44 px activity rail stays at the far left when the
-      explorer is expanded, collapsed, or animating. Its 18 px 文件 and
-      搜索 icons sit in 36 px controls. Only the visible view has a neutral
-      highlight. Settings stay at the bottom right of the expanded sidebar.
+      explorer is expanded, collapsed, or animating. Its 18 px 文件, 搜索
+      and AI 助手 icons sit in 36 px controls. Each visible pane has an
+      active highlight. Settings stay at the bottom right of the expanded sidebar.
       Check the launch/recent column at wide and narrow window sizes.
     - **顶部文件标签与资源管理器**: document tabs share the unified top bar,
       aligned to the editor column without covering the activity rail or file
@@ -481,12 +487,12 @@ should keep its requirement and marker. Public builds must have no
       springs a create button out to its right. Blank top-bar regions drag the
       native window without capturing tab controls. The persistent left explorer shows
       资源管理器, only directories and `.md`/`.markdown` files, and an
-      打开文件夹 entry when empty. Dirty status is blue-grey, conflict red,
+      打开文件夹 entry when empty. Dirty status uses the accent, conflict red,
       and missing muted. Try creating a file under the last folder. Check
       long names have tooltips and deep paths leave room for renaming.
     - **头部图标按钮**: the explorer toggle remains in the titlebar.
       View mode, translation and presentation stay in the outline toolbar.
-      The outline keeps its neutral current-row fill, with stronger parent
+      The outline shares the selected-row fill, with stronger parent
       headings. Following a heading must respect collapsed branches. At
       120 px width, check level-six titles and all five toolbar controls.
     - **两态视图切换**: 阅读/编辑 toggle via the outline toolbar or ⌘E (there
@@ -637,13 +643,13 @@ in WebView2 using Ctrl+C to copy.
 
 ### Appearance
 
-14. **Light / dark / system**: 设置 → theme. Light and Dark apply
+14. **Light / dark / system**: 设置 → 外观. Light and Dark apply
     immediately and persist across relaunch; 跟随系统 tracks the Windows
     appearance mode (toggle in Settings → Personalization → Colors while the
     app runs). Do a visual pass in both themes against `docs/screenshots/`
     with the same expectations as the macOS checklist §Appearance: tab row
     states and status dots, icon buttons with tooltips, 阅读/编辑 toggle,
-    sidebar drag-resize, thin scrollbars, and accent-tinted focus rings.
+    sidebar drag-resize, thin scrollbars, custom accent and keyboard focus.
 
 ## Intentional environment-only limitations
 

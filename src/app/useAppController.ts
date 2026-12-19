@@ -41,6 +41,7 @@ import {
   type EditorPreferences,
   type ThemePreference,
 } from "../theme/preferences";
+import { normalizeAccentColor } from "../theme/accent";
 import type { OpenPathSubscriptions } from "../document/tauriDocumentPort";
 import type { EditorViewMode } from "../editor/viewMode";
 import type { PresentationStart } from "../present/presentationSource";
@@ -143,6 +144,7 @@ export function useAppController(
   const [recent, setRecent] = useState<ReadonlyArray<RecentItem>>([]);
   const [theme, setThemeState] =
     useState<ThemePreference>(DEFAULT_THEME_PREFERENCE);
+  const [accentColor, setAccentColor] = useState<string>();
   const [editorPreferences, setEditorPreferencesState] =
     useState<EditorPreferences>(DEFAULT_EDITOR_PREFERENCES);
   const [sidebarPreferences, setSidebarPreferences] =
@@ -1035,6 +1037,7 @@ export function useAppController(
           return merged.slice(0, 10);
         });
         setThemeState(normalizeThemePreference(session.theme));
+        setAccentColor(normalizeAccentColor(session.accentColor));
         setEditorPreferencesState(
           normalizeEditorPreferences(session.editorPreferences),
         );
@@ -1108,6 +1111,7 @@ export function useAppController(
         tabs.find((tab) => tab.id === stateRef.current.activeId)?.path ?? null,
       workspacePath: workspacePathRef.current,
       theme,
+      ...(accentColor && { accentColor }),
       editorPreferences,
       sidebar: sidebarPreferences,
       outline: outlinePreferences,
@@ -1123,6 +1127,7 @@ export function useAppController(
     sessionActivePath,
     sessionWorkspacePath,
     theme,
+    accentColor,
     editorPreferences,
     sidebarPreferences,
     outlinePreferences,
@@ -1347,6 +1352,8 @@ export function useAppController(
     workspace,
     recent,
     theme,
+    accentColor,
+    setAccentColor,
     editorPreferences,
     setTheme,
     setEditorPreferences,

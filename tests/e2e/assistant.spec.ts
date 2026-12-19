@@ -572,6 +572,32 @@ test("the flyout stays in the viewport and clear of the slider at minimum window
   await expect(modelPicker(page)).toBeFocused();
 });
 
+test("keeps the violet track and plain white knob independent of the user accent", async ({ page }) => {
+  await seed(page);
+  await railButton(page).click();
+  const colors = async () => {
+    await modelPicker(page).click();
+    const knob = page.locator(".effort-thumb");
+    await expect(knob).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(knob).toBeEmpty();
+    return page.locator(".effort-fill").evaluate(el => ({
+      fill: getComputedStyle(el).backgroundImage,
+      track: getComputedStyle(el.parentElement!).backgroundColor,
+      label: getComputedStyle(document.querySelector(".effort-title strong")!).color,
+    }));
+  };
+  const neutral = await colors();
+  expect(neutral.fill).toContain("rgb(86, 57, 144)");
+  await page.keyboard.press("Escape");
+  await button(page, "设置").click();
+  await button(page, "松绿").click();
+  await button(page, "关闭设置").click();
+  const custom = await colors();
+  expect(custom.label).not.toBe(neutral.label);
+  expect(custom.fill).toBe(neutral.fill);
+  expect(custom.track).toBe(neutral.track);
+});
+
 test("thumb follows the pointer between discrete levels then snaps to the chosen level", async ({ page }) => {
   await seed(page);
   await railButton(page).click();

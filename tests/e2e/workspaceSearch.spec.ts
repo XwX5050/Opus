@@ -275,7 +275,7 @@ test("uses one pill-shaped search field without a nested form outline", async ({
   await expect(search).toHaveCSS("padding-left", "12px");
   await expect(search).toHaveCSS("padding-right", "12px");
   await expect(search).toHaveCSS("border-radius", "999px");
-  await expect(search).toHaveCSS("background-color", "rgb(236, 236, 240)");
+  await expect(search).toHaveCSS("background-color", "rgb(237, 237, 237)");
   await expect(search).toHaveCSS("outline-style", "solid");
   await expect(search).toHaveCSS("outline-width", "2px");
 });

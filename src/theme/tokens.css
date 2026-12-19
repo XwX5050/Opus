@@ -7,8 +7,8 @@
  * useTheme; the editor-preference variables (`--editor-*`) are also set
  * there from the validated preferences.
  *
- * Neutral chrome keeps the document prominent. Muted blue-grey distinguishes
- * links and actions, while semantic colors identify warnings and code.
+ * Neutral navigation and controls frame the document. Violet is confined to
+ * the effort track. Warnings, search results and code retain semantic colors.
  */
 :root {
   /* Typography */
@@ -71,38 +71,43 @@
   --canvas: #141518;
   /* Floating surfaces (dialogs, menus, popovers) sit monotonically above both
      the canvas and surrounding panels. */
-  --surface: #25262c;
+  --chrome-primary: #ededed;
+  --chrome-secondary: #bbbbbb;
+  --chat-input: #171717;
+  --surface: #292929;
   /* Panels (sidebars, activity rail, top bar): a clearly separated lighter
      charcoal tone above the recessed canvas, without gradients. */
-  --surface-panel: #222328;
+  --surface-panel: #212121;
   /* Code blocks and inline code: one quiet step above the canvas, never a card. */
   --surface-code: #191a1e;
   /* Markdown tables: the body sits quietly over the canvas; the header row
      steps one subtle tone above it. */
   --surface-table: #1a1b1f;
   --surface-table-header: #202127;
-  --surface-hover: #2f3038;
-  --surface-active: #393b44;
-  --surface-inset: #0e0f12;
+  --surface-hover: #303030;
+  --surface-active: #3d3d3d;
+  --surface-inset: #111111;
   /* Quote callout card: just perceptibly lifted from the canvas. */
   --surface-quote: #1b1c21;
   --text-primary: #e8e8ec;
   --text-secondary: #b4b6c0;
   /* Muted copy stays >= 4.5:1 on canvas, panel, surface and hover. */
-  --text-muted: #9b9da8;
+  --text-muted: #a6a6a6;
   --divider: rgba(255, 255, 255, 0.08);
-  --resize-indicator-core: #d0d0d4;
+  --resize-indicator-core: #d0d0d0;
   --resize-indicator-glow:
-    0 0 6px rgba(208, 208, 212, 0.45),
-    0 0 16px rgba(208, 208, 212, 0.18);
-  --effort-start: #577c96;
-  --effort-glow: #6599bd;
-  --effort-end: #304c6b;
-  --accent: #adc6d6;
-  --accent-soft: rgba(151, 181, 200, 0.18);
-  --accent-strong: #526574;
-  --accent-strong-hover: #5b6e7d;
-  --accent-strong-active: #445461;
+    0 0 6px rgba(208, 208, 208, 0.45),
+    0 0 16px rgba(208, 208, 208, 0.18);
+  --effort-track: #3d3d3d;
+  --effort-tick: #a6a6a6;
+  --effort-start: #6948a9;
+  --effort-glow: #9a76da;
+  --effort-end: #503182;
+  --accent: #e1e1e1;
+  --accent-soft: rgba(255, 255, 255, 0.13);
+  --accent-strong: #5a5a5a;
+  --accent-strong-hover: #686868;
+  --accent-strong-active: #494949;
   --text-on-accent: #ffffff;
   --danger: #e5534b;
   /* Danger text/actions need one step more luminance than the status dot. */
@@ -114,8 +119,8 @@
   --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.6);
   --backdrop: rgba(0, 0, 0, 0.6);
   --translation-veil: rgba(20, 21, 24, 0.55);
-  --focus-ring: #838696;
-  --selection: rgba(151, 181, 200, 0.28);
+  --focus-ring: #919191;
+  --selection: rgba(255, 255, 255, 0.20);
   --search-match: rgba(224, 175, 104, 0.4);
   --highlight: #796a32;
   --scrollbar: rgba(255, 255, 255, 0.2);
@@ -134,35 +139,40 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --canvas: #ffffff;
-  --surface: #f5f5f7;
+  --chrome-primary: #252525;
+  --chrome-secondary: #565656;
+  --chat-input: #ffffff;
+  --surface: #f5f5f5;
   /* Panels (sidebars): flat tone, one step below the white canvas. */
-  --surface-panel: #f7f7f9;
+  --surface-panel: #f7f7f7;
   --surface-code: #f7f7f9;
   /* Markdown tables: the body hugs the white canvas; the header row steps
      one subtle tone below it. */
   --surface-table: #f6f6f9;
   --surface-table-header: #f1f1f5;
-  --surface-hover: #ececf0;
-  --surface-active: #e2e2e8;
-  --surface-inset: #ececf0;
+  --surface-hover: #ededed;
+  --surface-active: #e4e4e4;
+  --surface-inset: #ededed;
   --surface-quote: #f1f1f5;
   --text-primary: #26262c;
   --text-secondary: #55575f;
   /* Muted copy stays >= 4.5:1 on canvas, panel, surface and hover. */
-  --text-muted: #686a73;
+  --text-muted: #646464;
   --divider: rgba(0, 0, 0, 0.08);
-  --resize-indicator-core: #b8b8be;
+  --resize-indicator-core: #b8b8b8;
   --resize-indicator-glow:
-    0 0 6px rgba(184, 184, 190, 0.5),
-    0 0 16px rgba(184, 184, 190, 0.2);
-  --effort-start: #466681;
-  --effort-glow: #6a96af;
-  --effort-end: #2b4767;
-  --accent: #38576b;
-  --accent-soft: rgba(58, 91, 112, 0.12);
-  --accent-strong: #394955;
-  --accent-strong-hover: #2f3c47;
-  --accent-strong-active: #222d36;
+    0 0 6px rgba(184, 184, 184, 0.5),
+    0 0 16px rgba(184, 184, 184, 0.2);
+  --effort-track: #e4e4e4;
+  --effort-tick: #646464;
+  --effort-start: #563990;
+  --effort-glow: #8359c2;
+  --effort-end: #432469;
+  --accent: #353535;
+  --accent-soft: rgba(0, 0, 0, 0.09);
+  --accent-strong: #242424;
+  --accent-strong-hover: #393939;
+  --accent-strong-active: #101010;
   --text-on-accent: #ffffff;
   --danger: #cf3f38;
   /* Darker than the status-dot red so small danger text stays legible. */
@@ -173,8 +183,8 @@
   --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.18);
   --backdrop: rgba(0, 0, 0, 0.3);
   --translation-veil: rgba(247, 247, 249, 0.58);
-  --focus-ring: #6b6e78;
-  --selection: rgba(72, 112, 138, 0.19);
+  --focus-ring: #737373;
+  --selection: rgba(0, 0, 0, 0.15);
   --search-match: rgba(230, 180, 80, 0.45);
   --highlight: #ffec99;
   --scrollbar: rgba(0, 0, 0, 0.22);
@@ -187,4 +197,14 @@
   --syntax-function: #d6336c;
   --syntax-property: #0f766e;
   --syntax-operator: #6b6d76;
+}
+
+/* Preserve reading text and the native window canvas. */
+:where(.activity-rail, .app-header, .sidebar, .outline-sidebar, .assistant-picker,
+       .settings-dialog, .context-menu, .file-switcher-dialog) {
+  --text-primary: var(--chrome-primary);
+  --text-secondary: var(--chrome-secondary);
+}
+.assistant-panel, .assistant-picker {
+  --canvas: var(--chat-input);
 }

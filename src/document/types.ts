@@ -225,6 +225,7 @@ export interface PersistedSession {
   readonly activePath: string | null;
   readonly workspacePath: string | null;
   readonly theme?: ThemePreference;
+  readonly accentColor?: string;
   readonly editorPreferences?: EditorPreferences;
   readonly sidebar?: SidebarPreferences;
   readonly outline?: OutlinePreferences;

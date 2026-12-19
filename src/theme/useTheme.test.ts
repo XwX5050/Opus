@@ -70,12 +70,14 @@ const stubUserAgent = (value: string) =>
 
 const Probe = ({
   preference,
+  accentColor,
   editorPreferences = DEFAULT_EDITOR_PREFERENCES,
 }: {
   preference: "system" | "light" | "dark";
+  accentColor?: string;
   editorPreferences?: typeof DEFAULT_EDITOR_PREFERENCES;
 }) => {
-  const resolved = useTheme(preference, editorPreferences);
+  const resolved = useTheme(preference, editorPreferences, accentColor);
   return createElement("output", { "data-testid": "resolved" }, resolved);
 };
 
@@ -99,6 +101,20 @@ afterEach(() => {
 });
 
 describe("useTheme", () => {
+  it("recalculates accents on system changes and clears custom styles on reset", () => {
+    installMatchMedia(true, false);
+    const { rerender } = render(createElement(Probe, { preference: "system", accentColor: "#ABD123" }));
+    const style = document.documentElement.style;
+    const dark = style.getPropertyValue("--accent");
+    expect(dark).toBe("#ABD123");
+    act(() => systemQuery().setMatches(false));
+    expect(style.getPropertyValue("--accent")).not.toBe(dark);
+    expect(style.getPropertyValue("--canvas")).toBe("");
+    rerender(createElement(Probe, { preference: "system" }));
+    expect(style.getPropertyValue("--accent")).toBe("");
+    expect(style.getPropertyValue("--surface-active")).toBe("");
+  });
+
   it("resolves an explicit dark preference without consulting the system", () => {
     installMatchMedia(false, false);
     const { getByTestId } = renderProbe("dark");
@@ -202,10 +218,11 @@ describe("useTheme", () => {
       color: "#101014",
     });
 
-    // An editor-preferences-only change must not trigger the sync.
+    // Changing text size or accent alone must not trigger the sync.
     rerender(
       createElement(Probe, {
         preference: "dark",
+        accentColor: "#D5C734",
         editorPreferences: {
           bodySizePx: 20,
           lineHeight: 1.5,

@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import { MemoryDocumentPort } from "../document/memoryDocumentPort";
 import type { OpenedFile } from "../document/types";
+import { accentTokens } from "../theme/accent";
 import AppShell from "./AppShell";
 
 const file = (path: string, text = "saved"): OpenedFile => ({
@@ -464,8 +465,8 @@ describe("accessibility: stylesheet guarantees", () => {
     const focusBlock = appCss.match(/:focus-visible\s*\{([^}]*)\}/s)?.[1] ?? "";
     expect(focusBlock).toContain("outline: 2px solid var(--focus-ring);");
     expect(focusBlock).not.toContain("border-radius");
-    expect(tokensCss).toMatch(/--focus-ring:\s*#838696;/);
-    expect(tokensCss).toMatch(/--focus-ring:\s*#6b6e78;/);
+    expect(tokensCss).toMatch(/--focus-ring:\s*#919191;/);
+    expect(tokensCss).toMatch(/--focus-ring:\s*#737373;/);
     expect(appCss).not.toMatch(
       /input:focus-visible,\s*select:focus-visible\s*\{[^}]*border-color:\s*var\(--accent\)/s,
     );
@@ -523,8 +524,8 @@ describe("accessibility: stylesheet guarantees", () => {
   };
 
   it("keeps muted text at 4.5:1 on the quiet surfaces in both themes", () => {
-    expect(tokenHex("text-muted", 0)).toBe("#9b9da8");
-    expect(tokenHex("text-muted", 1)).toBe("#686a73");
+    expect(tokenHex("text-muted", 0)).toBe("#a6a6a6");
+    expect(tokenHex("text-muted", 1)).toBe("#646464");
     for (const themeIndex of [0, 1] as const) {
       const muted = tokenHex("text-muted", themeIndex);
       for (const surface of ["canvas", "surface-panel", "surface", "surface-hover"]) {
@@ -574,6 +575,30 @@ describe("accessibility: stylesheet guarantees", () => {
       for (const surface of ["canvas", "surface", "surface-panel", "surface-hover", "surface-active"]) {
         expect(contrastRatio(tokenHex("accent", theme), tokenHex(surface, theme)))
           .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps custom accent text, keyboard focus and button labels legible for extreme colors", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const theme = mode === "dark" ? 0 : 1;
+      for (const hex of ["#FFFFFF", "#000000", "#808080", "#FFFF00", "#00FF00",
+        "#0000FF", "#FF0000", "#00FFFF", "#FF00FF", "#F4E8CB", "#1C1825"]) {
+        const tokens = accentTokens(hex, mode);
+        for (const name of ["canvas", "surface", "surface-panel", "surface-hover", "surface-active"]) {
+          const surface = tokens["--" + name] ?? tokenHex(name, theme);
+          const detail = [mode, hex, name].join(" ");
+          expect(contrastRatio(tokens["--accent"], surface), detail).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(tokens["--accent-hover"], surface), detail).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(tokens["--text-muted"], surface), detail).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(tokens["--focus-ring"], surface), detail).toBeGreaterThanOrEqual(3);
+          expect(contrastRatio(tokenHex("chrome-secondary", theme), surface), detail).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const state of ["", "-hover", "-active"]) {
+          expect(contrastRatio(tokenHex("text-on-accent", theme), tokens["--accent-strong" + state]))
+            .toBeGreaterThanOrEqual(4.5);
+        }
+        expect(Object.keys(tokens).some(k => /^--(canvas|syntax-|effort-|text-on-accent)/.test(k))).toBe(false);
       }
     }
   });
@@ -929,8 +954,8 @@ describe("accessibility: stylesheet guarantees", () => {
     const searchViewsCss = readFileSync("src/app/searchViews.css", "utf8");
 
     expect(tokenHex("canvas", 0)).toBe("#141518");
-    expect(tokenHex("surface-panel", 0)).toBe("#222328");
-    expect(tokenHex("surface", 0)).toBe("#25262c");
+    expect(tokenHex("surface-panel", 0)).toBe("#212121");
+    expect(tokenHex("surface", 0)).toBe("#292929");
     expect(settingsCss).not.toMatch(/border-color:\s*var\(--accent\)/);
     expect(settingsCss).not.toMatch(/var\(--accent-soft\)/);
     expect(searchViewsCss).not.toMatch(/border-bottom-color:\s*var\(--accent\)/);

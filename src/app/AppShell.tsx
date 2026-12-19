@@ -292,7 +292,9 @@ export default function AppShell({
   // state captured when the runner effect started.
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  const resolvedTheme = useTheme(controller.theme, controller.editorPreferences);
+  const resolvedTheme = useTheme(
+    controller.theme, controller.editorPreferences, controller.accentColor,
+  );
   const sidebar = controller.sidebarPreferences;
   const setSidebar = controller.setSidebarPreferences;
   const outline = controller.outlinePreferences;
@@ -2834,6 +2836,8 @@ export default function AppShell({
         <div className="dialog-overlay" data-motion-dialog="true">
         <SettingsDialog
           theme={controller.theme}
+          accentColor={controller.accentColor}
+          onAccentColorChange={controller.setAccentColor}
           editorPreferences={controller.editorPreferences}
           translationSettings={controller.translationSettings}
           assistantProvider={assistant.provider}

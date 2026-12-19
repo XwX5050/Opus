@@ -327,6 +327,52 @@ describe("settings: theme and editor preferences", () => {
     await waitFor(() => expect(port.session?.theme).toBe("light"));
   });
 
+  it("previews accent edits, restores them across launches and resets only the accent", async () => {
+    const user = userEvent.setup();
+    const port = new MemoryDocumentPort(new Map());
+    const app = render(<AppShell port={port} />);
+    const root = document.documentElement;
+    const accent = () => root.style.getPropertyValue("--accent");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    expect(accent()).toBe("");
+    const hex = screen.getByLabelText("主题色 HEX 色值");
+    const green = screen.getByRole("button", { name: "松绿" });
+    await user.click(green);
+    expect(green).toHaveAttribute("aria-pressed", "true");
+    expect(accent()).toMatch(/^#[\dA-F]{6}$/);
+    const previous = port.session?.accentColor;
+    expect(hex).toHaveValue(previous);
+    await user.clear(hex);
+    await user.type(hex, "bad");
+    expect(port.session?.accentColor).toBe(previous);
+    await user.tab();
+    expect(hex).toHaveValue(previous);
+    await user.clear(hex);
+    await user.type(hex, "de673b");
+    await user.keyboard("{Enter}");
+    expect(hex).toHaveValue("#DE673B");
+    const dark = accent();
+    await user.click(screen.getByRole("radio", { name: "浅色" }));
+    expect(accent()).not.toBe(dark);
+    expect(port.session?.accentColor).toBe("#DE673B");
+    const light = accent();
+    app.unmount();
+    expect(accent()).toBe("");
+
+    render(<AppShell port={port} />);
+    await waitFor(() => expect(accent()).toBe(light));
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const picker = screen.getByLabelText("自定义主题色");
+    expect(picker).toHaveValue("#de673b");
+    fireEvent.change(picker, { target: { value: "#a89723" } });
+    expect(port.session?.accentColor).toBe("#A89723");
+    await user.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(accent()).toBe("");
+    expect(root.style.getPropertyValue("--surface-panel")).toBe("");
+    expect(port.session?.theme).toBe("light");
+    expect(port.session).not.toHaveProperty("accentColor");
+  });
+
   it("persists editor preference changes through the session store", async () => {
     const user = userEvent.setup();
     const port = new MemoryDocumentPort(new Map());

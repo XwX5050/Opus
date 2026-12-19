@@ -207,14 +207,14 @@ test("keeps cohesive surface contrast and zero overflow in both themes", async (
     const dialog = page.getByRole("dialog", { name: "设置" });
 
     const expectedBg =
-      theme === "dark" ? "rgb(37, 38, 44)" : "rgb(255, 255, 255)";
+      theme === "dark" ? "rgb(41, 41, 41)" : "rgb(255, 255, 255)";
     await expect(dialog).toHaveCSS("background-color", expectedBg);
 
     await dialog.getByRole("tab", { name: "编辑器" }).click();
     const widthInput = dialog.getByRole("spinbutton", { name: "内容宽度" });
     await widthInput.focus();
     const expectedBorder =
-      theme === "dark" ? "rgb(131, 134, 150)" : "rgb(107, 110, 120)";
+      theme === "dark" ? "rgb(145, 145, 145)" : "rgb(115, 115, 115)";
     await expect(widthInput).toHaveCSS("outline-style", "none");
     await expect(widthInput).toHaveCSS("border-top-color", expectedBorder);
 
@@ -223,6 +223,31 @@ test("keeps cohesive surface contrast and zero overflow in both themes", async (
       expect(await bodyHorizontalOverflow(dialog)).toBe(0);
     }
   }
+});
+
+test("previews a custom accent without clipping its HEX value or recoloring the document", async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 480 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await seed(page, "light");
+  const sidebar = page.locator(".sidebar");
+  const canvas = page.locator(".editor-area");
+  await expect(sidebar).toHaveCSS("background-color", "rgb(247, 247, 247)");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  const hex = dialog.getByLabel("主题色 HEX 色值");
+  await dialog.getByRole("button", { name: "松绿" }).click();
+  await expect(hex).toHaveValue("#397968");
+  await expect(sidebar).not.toHaveCSS("background-color", "rgb(247, 247, 247)");
+  await expect(canvas).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await hex.fill("#f3ee66");
+  await hex.press("Enter");
+  await expect(hex).toHaveValue("#F3EE66");
+  expect(await hex.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(dialog.getByLabel("自定义主题色")).toHaveValue("#f3ee66");
+  expect(await bodyHorizontalOverflow(dialog)).toBe(0);
+  await dialog.getByRole("button", { name: "恢复默认" }).click();
+  await expect(hex).toHaveValue("");
+  await expect(sidebar).toHaveCSS("background-color", "rgb(247, 247, 247)");
 });
 
 test("keeps the six agent choices round, keyboard selectable and on one narrow settings pane", async ({ page }) => {

@@ -19,6 +19,10 @@ Existing notes stay in place. The writing assistant is optional.
   notes and unrevealed steps off the shared screen.
 - Reuse a completed translation in both views. Switch languages with V
   or compare the current passage with B.
+- Choose an accent under 设置 → 外观 → 主题色 with a preset, the system color
+  picker or a hex value. Controls adapt to light and dark backgrounds.
+  The default palette is neutral. The reasoning slider keeps its violet
+  track and plain white thumb.
 - Open side chat from the left rail or Cmd/Ctrl+K. Choose Codex, Claude Code,
   Antigravity, Kimi Code, Gemini CLI or OpenCode in 设置 → 侧边聊天.
   Pick a model and adjust supported reasoning levels with the slider.
@@ -33,6 +37,8 @@ Existing notes stay in place. The writing assistant is optional.
   lines with hidden Markdown delimiters.
 - Resumed parsing interrupted presentation code blocks so syntax styling
   appears on first display.
+- Kept the active reading paragraph in sync when a window resize and
+  trackpad scroll overlap.
 - Kept the editor, tabs and side panels aligned while resizing with reduced
   motion enabled.
 

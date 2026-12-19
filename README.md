@@ -15,8 +15,15 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 - Fullscreen focused reading and step-by-step presentations, with bilingual comparison, speaker notes and a separate audience window
 - Live Markdown rendering, `==highlight==`, syntax-highlighted code, images, and KaTeX formulas
 - Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery
-- Light, dark, and system appearance
+- Light, dark, and system appearance with a customizable accent color
 - Lossless UTF-8 BOM and LF/CRLF preservation with atomic saves
+
+## Choosing an accent
+
+Open **设置 → 外观 → 主题色** to choose a preset, use the system color picker
+or enter a six-digit hex color. Opus adjusts text and control contrast as
+the light or dark appearance changes. **恢复默认** restores the neutral palette
+and keeps your other preferences.
 
 ## Using the assistant
 

@@ -479,7 +479,7 @@ test("hangs the heading marker while editing without shifting the heading text",
       height: Number.parseFloat(style.height) / height,
     };
   });
-  expect(indicator.color).toBe("rgb(208, 208, 212)");
+  expect(indicator.color).toBe("rgb(208, 208, 208)");
   expect(indicator.glow).not.toBe("none");
   expect(indicator.top).toBeCloseTo(0.16, 2);
   expect(indicator.height).toBeCloseTo(0.68, 2);

@@ -507,7 +507,7 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
     };
   });
   expect(fileStyle.boxShadow).toBe("none");
-  expect(fileStyle.background).toBe("rgb(57, 59, 68)");
+  expect(fileStyle.background).toBe("rgb(61, 61, 61)");
 
   const contrast = await page.evaluate(() => {
     const canvas = getComputedStyle(document.querySelector(".editor-area")!).backgroundColor;
@@ -516,8 +516,8 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
     return { canvas, sidebar, header };
   });
   expect(contrast.canvas).toBe("rgb(20, 21, 24)");
-  expect(contrast.sidebar).toBe("rgb(34, 35, 40)");
-  expect(contrast.header).toBe("rgb(34, 35, 40)");
+  expect(contrast.sidebar).toBe("rgb(33, 33, 33)");
+  expect(contrast.header).toBe("rgb(33, 33, 33)");
 
   await page.getByRole("button", { name: "展开右侧栏" }).click();
   const outline = page.getByRole("complementary", { name: "大纲侧栏" });
@@ -531,12 +531,12 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
   await expect(outline.locator(".outline-toolbar h2")).toHaveClass(/visually-hidden/);
 
   const outlineBg = await outline.evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(outlineBg).toBe("rgb(34, 35, 40)");
+  expect(outlineBg).toBe("rgb(33, 33, 33)");
 
   const activeHeadingRow = outline.locator(".outline-tree-row.outline-heading-active");
   await expect(activeHeadingRow).toBeVisible();
   // The first active row now appears on demand and transitions to its color.
-  await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(57, 59, 68)");
+  await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(61, 61, 61)");
 });
 
 test("leaves text visible in a six-level outline at the minimum panel width", async ({ page }) => {
@@ -554,7 +554,7 @@ test("leaves text visible in a six-level outline at the minimum panel width", as
   const first = outline.getByRole("treeitem", { name: "Section 1" });
   const last = outline.getByRole("treeitem", { name: "Section 6" });
   await expect(first).toHaveCSS("font-weight", "600");
-  await expect(first.locator("..")).toHaveCSS("background-color", "rgb(226, 226, 232)");
+  await expect(first.locator("..")).toHaveCSS("background-color", "rgb(228, 228, 228)");
   await expect(last).toHaveAttribute("title", "Section 6");
   expect(await last.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(32);
   expect(await outline.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);

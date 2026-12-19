@@ -141,6 +141,7 @@ const cloneSession = (session: PersistedSession): PersistedSession => ({
   activePath: session.activePath,
   workspacePath: session.workspacePath,
   ...(session.theme !== undefined ? { theme: session.theme } : {}),
+  ...(session.accentColor !== undefined ? { accentColor: session.accentColor } : {}),
   ...(session.editorPreferences !== undefined
     ? { editorPreferences: { ...session.editorPreferences } }
     : {}),
