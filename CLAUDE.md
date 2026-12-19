@@ -8,7 +8,7 @@ Read `AGENTS.md` first. It is the authoritative, detailed product and architectu
 
 Opus is a native Markdown editor that edits ordinary `.md` files in place. The frontend uses React 19, strict TypeScript, Vite 8, and CodeMirror 6; a Rust/Tauri 2 backend provides filesystem access, watching, recovery, native menus, fonts, translation, and updates. UI text is Chinese (`zh-CN`); code, comments, and documentation are English.
 
-Requires Node.js 22+, npm, and stable Rust (minimum 1.77.2). The current version is `0.2.8`; version changes must stay synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
+Requires Node.js 22+, npm, and stable Rust (minimum 1.77.2). The current version is `0.2.91`. Keep version changes synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
 
 ## Common commands
 

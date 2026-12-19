@@ -2,6 +2,43 @@
 
 All notable changes to Opus are documented in this file.
 
+## [0.2.91] - 2026-12-19
+
+### Added
+
+- Translation progress now appears over a blurred workspace. The result
+  reveals from top to bottom at the current reading position. Choose
+  边译边读 to read completed paragraphs while translation continues.
+- Personal macOS builds can retain their local signing identity across
+  verified in-app updates.
+
+### Changed
+
+- Widened the activity rail to 44 px, aligned the explorer and search
+  headings, and kept navigation and outline selections neutral. Narrow
+  outlines now keep all five controls accessible.
+- Reduced work when opening large documents, typing, selecting long ranges
+  and switching tabs. The outline can show its first headings while the
+  remaining sections are being parsed. KaTeX loads on first use.
+- Prioritized visible text for translation, reused repeated paragraphs and
+  deferred assembling intermediate text until live reading needs it.
+  Compatible streaming providers can preview the first response.
+- Reused workspace search data across queries and stopped superseded
+  searches. Long matches now open at the corresponding source text.
+
+### Fixed
+
+- Stopped macOS trackpad overscroll from moving the entire interface and
+  exposing dark edges. Tabs, tables and side panels still scroll independently.
+- Corrected Markdown escapes, line breaks, code spans, headings and inline
+  formatting in tables. Improved math delimiters, TeX comments, matrices,
+  aligned equations and fenced math rendering.
+- Restored the original selection and undo history after translation.
+  Opening unrelated settings panels no longer triggers a translation
+  credential check.
+- Fixed creating a file in the last folder of the tree, returning to a
+  collapsed search and restoring keyboard focus after dialogs.
+
 ## [0.2.9] - 2026-12-15
 
 ### Fixed
