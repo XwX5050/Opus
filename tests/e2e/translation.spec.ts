@@ -130,12 +130,25 @@ const startSlowTranslation = async (page: Page) => {
   return progress;
 };
 
+// macOS runners can request reduced transparency independently of motion.
+// Pin both preferences so the host's accessibility settings cannot select
+// the other rendering path. Playwright has no reduced-transparency option.
+const setTranslationMedia = async (page: Page, transparency: "reduce" | "no-preference") => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-transparency", value: transparency },
+      { name: "prefers-reduced-motion", value: "no-preference" },
+    ],
+  });
+};
+
 test("blurs one viewport and reveals the completed translation top to bottom once", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await setTranslationMedia(page, "no-preference");
   const progress = await startSlowTranslation(page);
   const veil = page.locator(".translation-veil");
   await expect(veil).toBeVisible();
-  await expect(page.locator(".app-shell")).toHaveCSS("filter", /blur\(/);
+  await expect(page.locator(".app-shell")).toHaveCSS("filter", "blur(8px)");
   await expect(progress).toHaveCSS("filter", "none");
   await expect(editorContent(page)).toContainText("Small paragraph 0");
   await expect(veil).toHaveCSS("opacity", "1");
@@ -167,6 +180,19 @@ test("blurs one viewport and reveals the completed translation top to bottom onc
   await page.getByRole("button", { name: "显示译文", exact: true }).click();
   await expect(veil).toHaveCount(0);
   expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+test("uses an opaque canvas instead of blur with reduced transparency", async ({ page }) => {
+  await setTranslationMedia(page, "reduce");
+  const progress = await startSlowTranslation(page);
+  const veil = page.locator(".translation-veil");
+  const canvas = await page.locator(".editor-area").evaluate((el) => getComputedStyle(el).backgroundColor);
+  await expect(veil).toHaveCSS("opacity", "1");
+  await expect(veil).toHaveCSS("background-color", canvas);
+  await expect(page.locator(".app-shell")).toHaveCSS("filter", "none");
+  await progress.getByRole("button", { name: "取消" }).click();
+  await expect(veil).toHaveCount(0);
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
 });
 
 test("dismisses the blur on Escape, ignores late results and restores editing", async ({ page }) => {
