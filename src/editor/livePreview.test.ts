@@ -1,9 +1,9 @@
 import { markdown } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, RectangleMarker } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { highlightMarkdownExtension } from "./highlightExtension";
 import {
   livePreviewExtension,
@@ -656,6 +656,40 @@ describe("livePreviewExtension", () => {
     expect(view.dom.querySelector(".cm-live-preview-strong")).not.toBeNull();
     expect(view.contentDOM.textContent).not.toContain("**");
     view.destroy();
+  });
+
+  it("paints just the selected words when a hidden quote marker has two hit positions", () => {
+    const doc = "> first second";
+    const view = createView(doc, true);
+    try {
+      // jsdom has no layout. Simulate the same left edge resolving before
+      // and after the zero-width '>' on consecutive hit tests.
+      vi.spyOn(view, "lineWrapping", "get").mockReturnValue(true);
+      vi.spyOn(view.contentDOM, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 32));
+      const coords = vi.spyOn(view, "coordsAtPos").mockImplementation((pos) =>
+        new DOMRect((pos - 1) * 8, 0, 0, 16),
+      );
+      const hit = vi.spyOn(view, "posAtCoords")
+        .mockReturnValueOnce(0).mockReturnValueOnce(doc.length)
+        .mockReturnValueOnce(1).mockReturnValueOnce(doc.length);
+      const selection = EditorSelection.range(2, 12);
+      const rectangles = () =>
+        RectangleMarker.forRange(view, "cm-selectionBackground", selection);
+      expect(rectangles()).toMatchObject([{ left: 8, width: 80 }]);
+
+      // A real soft wrap in this same paragraph still needs two rows.
+      coords.mockImplementation((pos) =>
+        pos < 8
+          ? new DOMRect((pos - 1) * 8, 0, 0, 16)
+          : new DOMRect((pos - 8) * 8, 16, 0, 16),
+      );
+      hit.mockReset()
+        .mockReturnValueOnce(0).mockReturnValueOnce(7)
+        .mockReturnValueOnce(8).mockReturnValueOnce(doc.length);
+      expect(rectangles()).toMatchObject([{ top: 0 }, { top: 16 }]);
+    } finally {
+      view.destroy();
+    }
   });
 
   it("renders escaped punctuation and hard breaks without touching code or the document", () => {

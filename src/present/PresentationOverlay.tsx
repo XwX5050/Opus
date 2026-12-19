@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
+import { forceParsing, syntaxTree } from "@codemirror/language";
 import { EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { editorExtensions } from "../editor/editorExtensions";
@@ -34,6 +35,7 @@ const RESIZE_DEBOUNCE_MS = 150;
 const LOAD_DEBOUNCE_MS = 120;
 /** Post-mount retry so fonts/images that load late get measured. */
 const SETTLE_RETRY_MS = 600;
+const SLIDE_PARSE_SLICE_MS = 4;
 /** Bottom band reserved for the slide counter. */
 const COUNTER_ALLOWANCE = 48;
 const MIN_USABLE_HEIGHT = 160;
@@ -408,6 +410,16 @@ export default function PresentationOverlay(
     });
     scrollerRef.current!.scrollTop = 0;
     view.scrollDOM.scrollTop = 0;
+
+    // A busy first render can leave raw Markdown visible until CodeMirror's
+    // idle worker runs. Give only an incomplete viewport one more short
+    // slice before paint. Longer slides keep parsing in the background.
+    if (syntaxTree(view.state).length >= view.viewport.to) return;
+    const frame = requestAnimationFrame(() => {
+      if (exitRequestedRef.current || view.compositionStarted) return;
+      forceParsing(view, view.viewport.to, SLIDE_PARSE_SLICE_MS);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [pack]);
 
   // The hidden measurement view: same extensions and presentation classes,
@@ -515,6 +527,16 @@ export default function PresentationOverlay(
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target?.closest(".presentation-exit")) return;
     pokeChrome();
+    // A drag can end in a click. Preserve the selection for copying, but
+    // ignore selections in the document behind the overlay.
+    const selection = event.currentTarget.ownerDocument.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      slideHostRef.current?.contains(selection.anchorNode)
+    ) {
+      return;
+    }
     advance();
   };
 

@@ -1,5 +1,5 @@
 diff --git a/node_modules/@codemirror/view/dist/index.js b/node_modules/@codemirror/view/dist/index.js
-index 3ca4e26..c89fd24 100644
+index 3ca4e26..350ca7d 100644
 --- a/node_modules/@codemirror/view/dist/index.js
 +++ b/node_modules/@codemirror/view/dist/index.js
 @@ -3021,6 +3021,15 @@ class DocView {
@@ -18,3 +18,37 @@ index 3ca4e26..c89fd24 100644
          if (mustRead || !this.view.observer.selectionRange.focusNode)
              this.view.observer.readSelectionRange();
          let { dom } = this.tile;
+@@ -9291,17 +9300,22 @@ function getBase(view) {
+     let left = view.textDirection == Direction.LTR ? rect.left : rect.right - view.scrollDOM.clientWidth * view.scaleX;
+     return { left: left - view.scrollDOM.scrollLeft * view.scaleX, top: rect.top - view.scrollDOM.scrollTop * view.scaleY };
+ }
+-function wrappedLine(view, pos, side, inside) {
++function wrappedLine(view, pos, side, inside, first) {
+     let coords = view.coordsAtPos(pos, side * 2);
+     if (!coords)
+         return inside;
++    // [opus] Both sides of a hidden Markdown delimiter can hit the same
++    // pixel. Reuse the first edge scan on the same visual row, otherwise
++    // differing offsets make one selection paint as two overlapping rows.
++    if (first && first.rowY > coords.top && first.rowY < coords.bottom)
++        return first;
+     let editorRect = view.dom.getBoundingClientRect();
+     let y = (coords.top + coords.bottom) / 2;
+     let left = view.posAtCoords({ x: editorRect.left + 1, y });
+     let right = view.posAtCoords({ x: editorRect.right - 1, y });
+     if (left == null || right == null)
+         return inside;
+-    return { from: Math.max(inside.from, Math.min(left, right)), to: Math.min(inside.to, Math.max(left, right)) };
++    return { from: Math.max(inside.from, Math.min(left, right)), to: Math.min(inside.to, Math.max(left, right)), rowY: y };
+ }
+ function rectanglesForRange(view, className, range) {
+     if (range.to <= view.viewport.from || range.from >= view.viewport.to)
+@@ -9319,7 +9333,7 @@ function rectanglesForRange(view, className, range) {
+     if (visualStart && (view.lineWrapping || startBlock.widgetLineBreaks))
+         visualStart = wrappedLine(view, from, 1, visualStart);
+     if (visualEnd && (view.lineWrapping || endBlock.widgetLineBreaks))
+-        visualEnd = wrappedLine(view, to, -1, visualEnd);
++        visualEnd = wrappedLine(view, to, -1, visualEnd, startBlock.from == endBlock.from ? visualStart : null);
+     if (visualStart && visualEnd && visualStart.from == visualEnd.from && visualStart.to == visualEnd.to) {
+         return pieces(drawForLine(range.from, range.to, visualStart));
+     }

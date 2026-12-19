@@ -327,6 +327,83 @@ test("keeps the code surface on a fence nested inside a blockquote", async ({
   expect(backgrounds.code).not.toBe(backgrounds.quote);
 });
 
+for (const mode of ["editing", "reading", "presentation"] as const) {
+  test(`shows mouse selections over quotes and code comments in ${mode} mode`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const path = "/docs/selection.md";
+    await seed(page, {
+      files: [{
+        path,
+        text: [
+          "Intro",
+          "",
+          "> Quote before selected words and after",
+          "",
+          "```ts",
+          "/* Comment before selected words and after */",
+          "```",
+          "",
+          "---",
+          "",
+          "Next slide",
+        ].join("\n"),
+      }],
+      session: {
+        recent: [], openPaths: [path], activePath: path, workspacePath: null,
+        theme: mode === "reading" ? "light" : "dark",
+      },
+    });
+    const presenting = mode === "presentation";
+    if (mode !== "editing") {
+      await page.getByRole("button", { name: "展开右侧栏" }).click();
+      await page.getByRole("button", { name: presenting ? "演示模式" : "编辑模式" }).click();
+    }
+    const host = page.locator(presenting ? ".presentation-scroller" : ".markdown-editor");
+    if (!presenting) await expect(host).toHaveAttribute("data-view-mode", mode);
+    const selectionText = () => page.evaluate(() => window.getSelection()?.toString());
+    const highlight = host.locator(".cm-selectionBackground");
+    const counter = page.locator(".presentation-counter");
+    await page.evaluate(() => document.fonts.ready);
+    for (const selector of [".cm-live-preview-quote", ".cm-live-preview-code-block"]) {
+      const text = host.locator(selector, { hasText: "selected words" });
+      await expect(text).toBeVisible();
+      const box = (await text.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * 0.15, y);
+      await page.mouse.down();
+      try {
+        // Mouse-down reveals source markers. Sample the same central strip
+        // after that change, clear of the caret and both selection edges.
+        await expect(highlight).toHaveCount(0);
+        const clip = {
+          x: box.x + box.width * 0.4, y: y - 5, width: box.width * 0.2, height: 10,
+        };
+        const before = await page.screenshot({ clip });
+        await page.mouse.move(box.x + box.width * 0.85, y, { steps: 5 });
+        await expect(highlight).toHaveCount(1);
+        expect(await selectionText()).toContain("selected words");
+        const selectedWidth = await page.evaluate(
+          () => window.getSelection()!.getRangeAt(0).getBoundingClientRect().width,
+        );
+        expect((await highlight.boundingBox())!.width).toBeCloseTo(selectedWidth, 0);
+        // The selection rectangle can be present but completely covered by
+        // an opaque line. Check painted pixels without a font-specific golden.
+        const during = await page.screenshot({ clip });
+        expect(during.equals(before), selector).toBe(false);
+      } finally {
+        await page.mouse.up();
+      }
+      if (presenting) await expect(counter).toHaveText("1 / 2");
+      expect(await selectionText()).toContain("selected words");
+    }
+    await host.getByText("Intro", { exact: true }).click();
+    if (presenting) await expect(counter).toHaveText("2 / 2");
+    await expect(highlight).toHaveCount(0);
+  });
+}
+
 test("hangs the heading marker while editing without shifting the heading text", async ({
   page,
 }) => {
@@ -507,17 +584,14 @@ test("renders the same quiet code treatment in presentation mode", async ({
   }
   await page.getByRole("button", { name: "演示模式" }).click();
 
-  const host = page
-    .locator(".presentation-slide-host:not(.presentation-measure)")
-    .first();
-  await expect(host.locator(".cm-content")).toContainText(
-    "const answer = 42;",
-  );
+  const host = page.locator(".presentation-scroller .presentation-slide-host");
+  await expect(
+    host.locator(".cm-live-preview-code-line-middle .cm-live-preview-code-block"),
+  ).toHaveText("const answer = 42;");
+  await expect(host.locator(".cm-live-preview-code-lang-badge")).toHaveText("ts");
+  await expect(host.locator(".cm-live-preview-inline-code")).toHaveText(["n = 1", "m = 2"]);
 
-  const styles = await page.evaluate(() => {
-    const slideHost = document.querySelector<HTMLElement>(
-      ".presentation-slide-host:not(.presentation-measure)",
-    )!;
+  const styles = await host.evaluate((slideHost) => {
     const codeLine = slideHost.querySelector<HTMLElement>(
       ".cm-line.cm-live-preview-code-line-middle",
     )!;
@@ -542,7 +616,6 @@ test("renders the same quiet code treatment in presentation mode", async ({
       code: getComputedStyle(codeLine).backgroundColor,
       surface,
       badge: {
-        text: badge.textContent,
         position: badgeStyle.position,
         fontSize: Number.parseFloat(badgeStyle.fontSize),
         left: badgeRect.left,
@@ -553,7 +626,6 @@ test("renders the same quiet code treatment in presentation mode", async ({
         lineTop: lineRect.top,
       },
       inline: {
-        text: inline.textContent,
         fontFamily: inlineStyle.fontFamily,
         fontStyle: inlineStyle.fontStyle,
         backgroundColor: inlineStyle.backgroundColor,
@@ -564,14 +636,12 @@ test("renders the same quiet code treatment in presentation mode", async ({
   expect(styles.hostHasEditorLayout).toBe(false);
   expect(styles.code).toBe(styles.surface);
   expect(styles.code).not.toBe(styles.canvas);
-  expect(styles.badge.text).toBe("ts");
   expect(styles.badge.position).toBe("absolute");
   expect(styles.badge.fontSize).toBeGreaterThanOrEqual(11);
   expect(styles.badge.left).toBeGreaterThanOrEqual(styles.badge.lineLeft);
   expect(styles.badge.left - styles.badge.lineLeft).toBeLessThan(40);
   expect(styles.badge.top - styles.badge.lineTop).toBeLessThan(24);
   expect(styles.badge.right).toBeLessThan(styles.badge.lineRight);
-  expect(styles.inline.text).toBe("n = 1");
   expect(styles.inline.fontFamily).toContain("monospace");
   expect(styles.inline.fontFamily).not.toContain("KaTeX");
   expect(styles.inline.fontStyle).toBe("normal");

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { MarkdownParser } from "@lezer/markdown";
 import { describe, expect, it, vi } from "vitest";
 import PresentationOverlay from "./PresentationOverlay";
 
@@ -22,9 +23,7 @@ const overlayRoot = (container: HTMLElement) => {
 };
 
 const slideText = (container: HTMLElement) => {
-  const content = container.querySelector(
-    ".presentation-slide-host .cm-content",
-  );
+  const content = container.querySelector(".presentation-scroller .cm-content");
   return content?.textContent ?? "";
 };
 
@@ -82,28 +81,64 @@ describe("PresentationOverlay", () => {
       ].join("\n"),
     });
 
-    await waitFor(() =>
-      expect(slideText(rendered.container)).toContain("const answer = 42;"),
-    );
     const host = rendered.container.querySelector<HTMLElement>(
-      ".presentation-slide-host:not(.presentation-measure)",
+      ".presentation-scroller .presentation-slide-host",
     )!;
     // The slide host stays a plain preview surface: the code styles are
     // scoped to it directly instead of borrowing the editor layout class.
-    expect(host.classList.contains("markdown-editor")).toBe(false);
-    expect(host.querySelector(".cm-live-preview-code-block")).not.toBeNull();
-    expect(
-      host.querySelector(".cm-line.cm-live-preview-code-line-first"),
-    ).not.toBeNull();
-    expect(
-      host.querySelector(".cm-line.cm-live-preview-code-line-last"),
-    ).not.toBeNull();
-    expect(
-      host.querySelector(".cm-live-preview-code-lang-badge")?.textContent,
-    ).toBe("ts");
-    expect(
-      host.querySelector(".cm-live-preview-inline-code")?.textContent,
-    ).toBe("n = 1");
+    expect(host).not.toHaveClass("markdown-editor");
+
+    // CodeMirror can paint raw text before its background parse reaches the
+    // fence. Wait for the decorated code on the visible slide itself.
+    await waitFor(() => {
+      const code = host.querySelector(
+        ".cm-live-preview-code-line-middle .cm-live-preview-code-block",
+      );
+      expect(code?.textContent).toBe("const answer = 42;");
+      expect(
+        host.querySelector(".cm-line.cm-live-preview-code-line-first"),
+      ).toBeInTheDocument();
+      expect(
+        host.querySelector(".cm-line.cm-live-preview-code-line-last"),
+      ).toBeInTheDocument();
+      const badge = host.querySelector(".cm-live-preview-code-lang-badge");
+      expect(badge?.textContent).toBe("ts");
+      const inline = host.querySelectorAll(".cm-live-preview-inline-code");
+      expect(Array.from(inline, (node) => node.textContent)).toEqual(["n = 1", "m = 2"]);
+    });
+  });
+
+  it("resumes an interrupted slide parse on the next frame before the idle worker", () => {
+    vi.useFakeTimers();
+    const createParse = MarkdownParser.prototype.createParse;
+    let interrupted = false;
+    const spy = vi.spyOn(MarkdownParser.prototype, "createParse").mockImplementation(
+      function (this: MarkdownParser, ...args: Parameters<typeof createParse>) {
+        // Simulate being descheduled during the first non-empty parse.
+        // The real parser and preview plugin do all of the rendering.
+        if (!interrupted && args[0].length > 0) {
+          interrupted = true;
+          vi.setSystemTime(Date.now() + 35);
+        }
+        return createParse.apply(this, args);
+      },
+    );
+    try {
+      const { container } = renderOverlay({
+        markdown: "# Code\n\nInline `value`\n\n```ts\nconst x = 1;\n```",
+      });
+      const host = container.querySelector(".presentation-scroller")!;
+      expect(host).toHaveTextContent("const x = 1;");
+      expect(host.querySelector(".cm-live-preview-code-lang-badge")).toBeNull();
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+      expect(host.querySelector(".cm-live-preview-code-lang-badge")?.textContent).toBe("ts");
+      expect(host.querySelector(".cm-live-preview-inline-code")?.textContent).toBe("value");
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("follows manual `---` slide separators and advances forward on click", async () => {

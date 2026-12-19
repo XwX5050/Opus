@@ -58,8 +58,9 @@ handling, crash recovery, and automatic updates.
   presentation fullscreen.
 - `src-tauri/entitlements.plist`: deliberately empty macOS entitlements; the
   App Sandbox must not be enabled.
-- `patches/@codemirror+view+6.43.6.patch`: patch-package fix for WebKitGTK IME
-  composition behavior.
+- `patches/@codemirror+view+6.43.6.patch` preserves WebKitGTK IME composition
+  and prevents hidden delimiters from splitting one selection into overlapping
+  rectangles on the same visual line.
 - `.github/workflows/ci.yml` and `.github/workflows/release.yml`: automated
   checks and tagged desktop releases.
 - `.gitignore`: dependency/build output, generated performance fixtures,
@@ -331,7 +332,9 @@ Platform behavior is intentionally different:
 - **`src/present/`**
   - `PresentationOverlay.tsx` renders one slide at a time using the same
     reading-mode CodeMirror preview extensions and image resolution as the
-    editor.
+    editor. An incomplete slide viewport gets one extra 4 ms parse budget
+    on the next animation frame. A normal click advances the slide.
+    Releasing a text selection keeps the current slide in place for copying.
   - `presentationPlan.ts` gives explicit `---` slide separators priority;
     otherwise it splits natural blocks and greedily packs them by measured
     rendered height. Open state is per tab. `AppShell` enters/restores native

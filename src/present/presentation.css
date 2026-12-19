@@ -112,11 +112,6 @@
   display: none;
 }
 
-.presentation-slide-host .cm-selectionBackground,
-.presentation-slide-host ::selection {
-  background: var(--selection);
-}
-
 /* Match the editor's borderless quote cards on presentation slides. */
 .presentation-slide-host .cm-line.cm-live-preview-quote-line {
   width: 100%;

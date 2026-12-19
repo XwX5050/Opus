@@ -20,6 +20,8 @@
   --font-ui-size-small: 12px;
   /* Content lists (file tree) read one step above the base UI size. */
   --font-ui-size-large: 14px;
+  /* Comments need enough contrast under the translucent selection layer. */
+  --syntax-comment: var(--text-secondary);
 
   /* Density: one spacing scale for the whole shell. */
   --activity-rail-width: 44px;
@@ -116,7 +118,6 @@
   --scrollbar-hover: rgba(255, 255, 255, 0.38);
   --syntax-keyword: #9fbfdb;
   --syntax-string: #a3d9a5;
-  --syntax-comment: #787983;
   --syntax-number: #e0a06a;
   --syntax-type: #7dc4e4;
   --syntax-meta: #92949e;
@@ -172,7 +173,6 @@
   --scrollbar-hover: rgba(0, 0, 0, 0.38);
   --syntax-keyword: #345e84;
   --syntax-string: #2f7d32;
-  --syntax-comment: #8a8c94;
   --syntax-number: #b45309;
   --syntax-type: #0369a1;
   --syntax-meta: #6b6d76;

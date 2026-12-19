@@ -13,7 +13,7 @@ Requires Node.js 22+, npm, and stable Rust (minimum 1.77.2). The current version
 ## Common commands
 
 ```sh
-npm ci                       # Install; postinstall applies the CodeMirror IME patch
+npm ci                       # Install and apply the CodeMirror IME and selection patch
 npm run dev                  # Frontend dev server on port 1420
 npm run tauri dev            # Full native app
 npm run build                # TypeScript project build + normal Vite production build

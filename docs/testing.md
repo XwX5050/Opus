@@ -49,6 +49,14 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 - open two files, switch tabs, edit, save with ⌘S;
 - dirty close → cancel keeps the tab and edits;
 - reading ↔ editing view toggle (marker hiding; reading is read-only);
+- drag selection over blockquotes and code comments in editing, reading
+  and presentation modes. The test compares the same pixels before and
+  during the drag and checks that release keeps the selection on the slide.
+- presentation code tests wait for the visible slide's decorated code,
+  language badge and inline spans. CodeMirror can display plain text while
+  it finishes parsing in the background. A separate test advances a fake
+  clock during the first parse and checks the next frame independently
+  of CodeMirror's idle worker.
 - interactive Markdown tables: native cell typing, plain-text paste,
   Tab navigation/row append, isolated undo/redo, exact save fidelity, and
   reading-mode click-to-edit handoff;
@@ -270,6 +278,11 @@ should keep its requirement and marker. Public builds must have no
    range, then externally replace, edit and delete the file and search again.
 5. Expand a large outline, navigate before it finishes, then hide it,
    edit the document and reopen. Check the final headings and branch state.
+6. In both themes, drag across part of a quote and a fenced code comment.
+   Check that the selection follows the pointer, covers only selected text
+   and survives release for copying. Repeat across a soft wrap and in
+   reading mode. On the first of two slides, drag to select, copy, then
+   click unselected text. Only the final click should advance the slide.
 
 ### Markdown tables
 
@@ -510,6 +523,9 @@ build SHA, Windows version, and WebView2 runtime version with the results.
    保存 / 放弃 / 取消; 取消 returns to the dirty tab unchanged, 放弃 closes
    without writing, 保存 writes and closes. Repeat for the window close
    button (×) with unsaved changes.
+
+Repeat the [drag selection and presentation check](#markdown-formulas-and-translation)
+in WebView2 using Ctrl+C to copy.
 
 ### Images
 

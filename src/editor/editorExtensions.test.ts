@@ -1,4 +1,4 @@
-import { DocInput, language, syntaxTree } from "@codemirror/language";
+import { DocInput, ensureSyntaxTree, language } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { TreeFragment } from "@lezer/common";
@@ -12,6 +12,14 @@ import {
   markdownLanguageExtension,
 } from "./editorExtensions";
 
+// These states have no EditorView to finish a time-sliced parse in the
+// background. Read the completed tree for each revision under test.
+const completeTree = (state: EditorState) => {
+  const tree = ensureSyntaxTree(state, state.doc.length, 5_000);
+  if (!tree) throw new Error("Markdown fixture did not finish parsing");
+  return tree;
+};
+
 describe("editorExtensions", () => {
   it("parses GFM, math, and highlights in the single production Markdown tree", () => {
     const state = EditorState.create({
@@ -21,7 +29,7 @@ describe("editorExtensions", () => {
       ],
     });
 
-    const tree = syntaxTree(state).toString();
+    const tree = completeTree(state).toString();
     expect(tree).toContain("Strikethrough");
     expect(tree).toContain("InlineMath");
     expect(tree).toContain("Highlight(HighlightMark");
@@ -39,7 +47,7 @@ describe("editorExtensions", () => {
       ],
     });
 
-    const tree = syntaxTree(state).toString();
+    const tree = completeTree(state).toString();
     expect(tree).toContain("FrontMatter");
     expect(tree).toContain("ATXHeading");
     expect(tree).not.toContain("SetextHeading");
@@ -56,9 +64,10 @@ describe("editorExtensions", () => {
       extensions: [markdownLanguageExtension("core")],
     });
     const parser = state.facet(language)!.parser;
+    const initialTree = completeTree(state);
     const partial = parser.startParse(
       new DocInput(state.doc),
-      TreeFragment.addTree(syntaxTree(state)),
+      TreeFragment.addTree(initialTree),
     );
     expect(partial.advance()).toBeNull();
     // The mixed HTML parser cannot report progress until all outer blocks
@@ -68,9 +77,9 @@ describe("editorExtensions", () => {
     const from = state.doc.line(state.doc.lines - 2).from;
     const insert = "<b>hello</b> ";
     const tagged = state.update({ changes: { from, insert } }).state;
-    expect(syntaxTree(tagged).resolveInner(from + 1, 1).name).toBe("TagName");
+    expect(completeTree(tagged).resolveInner(from + 1, 1).name).toBe("TagName");
     const plain = tagged.update({ changes: { from, to: from + insert.length } }).state;
-    expect(syntaxTree(plain).toString()).toBe(syntaxTree(state).toString());
+    expect(completeTree(plain).toString()).toBe(initialTree.toString());
   });
 
   it("wires the code-block typing assists with Backspace ahead of markdown/default keymaps", () => {

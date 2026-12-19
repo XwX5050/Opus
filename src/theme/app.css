@@ -1484,14 +1484,18 @@ body.outline-resizing * {
   padding-inline: var(--space-0-5);
 }
 
-/* Both the unfocused (2-class) and focused (5-class) built-in CodeMirror
- * selection rules need higher-specificity overrides for the token to win. */
-.markdown-editor .cm-editor .cm-selectionBackground,
-.markdown-editor ::selection {
-  background: var(--selection);
+/* drawSelection writes a negative inline z-index. Paint its translucent
+ * rectangles above opaque quotes, code and highlights, below the caret.
+ * Mouse events must still reach the underlying text and widgets. */
+:is(.markdown-editor, .presentation-slide-host) .cm-scroller > .cm-selectionLayer {
+  z-index: 1 !important;
+  pointer-events: none;
 }
 
-.markdown-editor
+/* Cover both the focused and unfocused CodeMirror selection rules. */
+:is(.markdown-editor, .presentation-slide-host) ::selection,
+:is(.markdown-editor, .presentation-slide-host) .cm-editor .cm-selectionBackground,
+:is(.markdown-editor, .presentation-slide-host)
   .cm-editor.cm-focused
   > .cm-scroller
   > .cm-selectionLayer
