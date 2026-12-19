@@ -25,6 +25,7 @@ import { GFM } from "@lezer/markdown";
 import { detectPathPlatform } from "../document/platform";
 import type { MarkdownSyntaxMode } from "./performanceMode";
 import { codeBlockAutoClose } from "./codeBlockAutoClose";
+import { coreMarkdown } from "./coreMarkdown";
 import { frontmatterMarkdownExtension } from "./frontmatterExtension";
 import { highlightMarkdownExtension } from "./highlightExtension";
 import { imeCaretExtension } from "./imeCaret";
@@ -85,25 +86,18 @@ const openSearchPanelForReplace = (view: EditorView): boolean => {
 export const markdownLanguageExtension = (
   mode: MarkdownSyntaxMode = "full",
 ): Extension =>
-  markdown({
-    ...(mode === "full"
-      ? {
-          codeLanguages: languages,
-          extensions: [
-            GFM,
-            highlightMarkdownExtension,
-            mathMarkdownExtension,
-            frontmatterMarkdownExtension,
-          ],
-        }
-      : {
-          // Frontmatter stays available in core: without it, the closing
-          // delimiter can be read as a Setext heading and pollute the outline
-          // with a fake entry.
-          extensions: [frontmatterMarkdownExtension],
-        }),
-    addKeymap: false,
-  });
+  mode === "core"
+    ? coreMarkdown
+    : markdown({
+        codeLanguages: languages,
+        extensions: [
+          GFM,
+          highlightMarkdownExtension,
+          mathMarkdownExtension,
+          frontmatterMarkdownExtension,
+        ],
+        addKeymap: false,
+      });
 
 export const editorExtensions = (
   commands: EditorCommands,

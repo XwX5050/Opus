@@ -3,9 +3,57 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), save: vi.fn(), listen: vi.fn(), emit: vi.fn(), convertFileSrc: vi.fn() }));
 const { invoke, open } = mocks;
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: mocks.convertFileSrc }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+  convertFileSrc: mocks.convertFileSrc,
+  Channel: class {
+    constructor(public onmessage: (text: string) => void) {}
+  },
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open, save: mocks.save }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen, emit: mocks.emit }));
+
+const storeMocks = vi.hoisted(() => ({
+  values: new Map<string, unknown>(),
+  load: vi.fn(),
+}));
+const windowMocks = vi.hoisted(() => ({
+  closeHandler: null as null | ((event: { preventDefault(): void }) => Promise<void>),
+  destroyed: 0,
+  resized: null as null | (() => void),
+  moved: null as null | (() => void),
+  setSize: vi.fn(),
+  setPosition: vi.fn(),
+  unlisten: vi.fn(),
+  monitors: [{ position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } }],
+}));
+
+vi.mock("@tauri-apps/plugin-store", () => ({
+  Store: { load: storeMocks.load },
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  availableMonitors: async () => windowMocks.monitors,
+  getCurrentWindow: () => ({
+    async onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>) {
+      windowMocks.closeHandler = handler;
+      return windowMocks.unlisten;
+    },
+    async onResized(handler: () => void) { windowMocks.resized = handler; return windowMocks.unlisten; },
+    async onMoved(handler: () => void) { windowMocks.moved = handler; return windowMocks.unlisten; },
+    async innerSize() { return { width: 1280, height: 800 }; },
+    async outerPosition() { return { x: 10, y: 20 }; },
+    setSize: windowMocks.setSize,
+    setPosition: windowMocks.setPosition,
+    async destroy() { windowMocks.destroyed += 1; },
+  }),
+  PhysicalSize: class PhysicalSize {
+    constructor(readonly width: number, readonly height: number) {}
+  },
+  PhysicalPosition: class PhysicalPosition {
+    constructor(readonly x: number, readonly y: number) {}
+  },
+}));
 
 import { DocumentPortError } from "./DocumentPort";
 import { TRANSLATION_PRESETS } from "../translate/presets";
@@ -364,6 +412,29 @@ describe("tauri document port workspace commands", () => {
     });
   });
 
+  it("keeps the absolute column separate from a clipped search preview", async () => {
+    invoke.mockResolvedValue({
+      matches: [{ path: "/ws/a.md", line: 1, column: 500, preview_column: 2, text: "…🌿hello", match_length: 5 }],
+      truncated: false,
+    });
+    const result = await createTauriDocumentPort().searchWorkspace("/ws", "hello");
+    expect(result.matches[0]).toMatchObject({ column: 500, previewColumn: 2 });
+  });
+
+  it("addresses search cancellation to the pending search only", async () => {
+    let resolve!: (value: unknown) => void;
+    invoke.mockReturnValueOnce(new Promise((finish) => { resolve = finish; }));
+    invoke.mockResolvedValue(undefined);
+    const controller = new AbortController();
+    const search = createTauriDocumentPort().searchWorkspace("/ws", "one", controller.signal);
+    const { searchId } = invoke.mock.calls[0][1];
+    expect(searchId).toEqual(expect.any(String));
+    controller.abort();
+    expect(invoke).toHaveBeenCalledWith("cancel_workspace_search", { searchId });
+    resolve({ matches: [], truncated: false });
+    await expect(search).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("passes rename_entry's new name as camel case toName", async () => {
     invoke.mockResolvedValue({ name: "renamed.md", path: "/ws/renamed.md", is_directory: false });
 
@@ -587,48 +658,6 @@ describe("tauri document port disk watching and recovery drafts", () => {
 });
 
 describe("tauri document port session, window geometry, and close requests", () => {
-  const storeMocks = vi.hoisted(() => ({
-    values: new Map<string, unknown>(),
-    load: vi.fn(),
-  }));
-  const windowMocks = vi.hoisted(() => ({
-    closeHandler: null as null | ((event: { preventDefault(): void }) => Promise<void>),
-    destroyed: 0,
-    resized: null as null | (() => void),
-    moved: null as null | (() => void),
-    setSize: vi.fn(),
-    setPosition: vi.fn(),
-    unlisten: vi.fn(),
-    monitors: [{ position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } }],
-  }));
-
-  vi.mock("@tauri-apps/plugin-store", () => ({
-    Store: { load: storeMocks.load },
-  }));
-
-  vi.mock("@tauri-apps/api/window", () => ({
-    availableMonitors: async () => windowMocks.monitors,
-    getCurrentWindow: () => ({
-      async onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>) {
-        windowMocks.closeHandler = handler;
-        return windowMocks.unlisten;
-      },
-      async onResized(handler: () => void) { windowMocks.resized = handler; return windowMocks.unlisten; },
-      async onMoved(handler: () => void) { windowMocks.moved = handler; return windowMocks.unlisten; },
-      async innerSize() { return { width: 1280, height: 800 }; },
-      async outerPosition() { return { x: 10, y: 20 }; },
-      setSize: windowMocks.setSize,
-      setPosition: windowMocks.setPosition,
-      async destroy() { windowMocks.destroyed += 1; },
-    }),
-    PhysicalSize: class PhysicalSize {
-      constructor(readonly width: number, readonly height: number) {}
-    },
-    PhysicalPosition: class PhysicalPosition {
-      constructor(readonly x: number, readonly y: number) {}
-    },
-  }));
-
   beforeEach(() => {
     storeMocks.values.clear();
     // Other describes in this file call vi.resetAllMocks(), so the store
@@ -1391,6 +1420,20 @@ describe("tauri document port translation", () => {
     // An unrecognized answer never claims the strong level.
     invoke.mockResolvedValueOnce("something-else");
     await expect(port.translationKeyProtection()).resolves.toBe("file");
+  });
+
+  it("accepts stream previews only while a single request is live", async () => {
+    let finish!: (value: string[]) => void;
+    invoke.mockReturnValueOnce(new Promise<string[]>((resolve) => { finish = resolve; }));
+    const onPreview = vi.fn();
+    const running = createTauriDocumentPort().translateSegments(settings, ["hello"], { onPreview });
+    const channel = invoke.mock.calls[0][1].onPreview;
+    expect(channel).toBeDefined();
+    channel.onmessage("你");
+    finish(["你好"]);
+    await expect(running).resolves.toEqual(["你好"]);
+    channel.onmessage("stale");
+    expect(onPreview.mock.calls).toEqual([["你"]]);
   });
 
   it("forwards runId, aborts immediately on signal, and invokes cancel_translation", async () => {

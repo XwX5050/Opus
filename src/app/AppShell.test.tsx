@@ -1911,7 +1911,7 @@ describe("AppShell conflict and save-failure dialogs", () => {
       await user.click(within(banner).getByRole("button", { name: "继续完整渲染" }));
 
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
-      expect(document.querySelector(".md-math")).not.toBeNull();
+      await waitFor(() => expect(document.querySelector(".md-math .katex")).not.toBeNull());
       expect(editor()).toHaveTextContent("text");
     });
 
@@ -1932,7 +1932,7 @@ describe("AppShell conflict and save-failure dialogs", () => {
       await user.click(
         within(await screen.findByRole("status")).getByRole("button", { name: "继续完整渲染" }),
       );
-      expect(document.querySelector(".md-math")).not.toBeNull();
+      await waitFor(() => expect(document.querySelector(".md-math .katex")).not.toBeNull());
 
       await user.click(screen.getByRole("button", { name: "关闭 big.md" }));
       screen.getByRole("main").focus();
@@ -1952,7 +1952,7 @@ describe("AppShell conflict and save-failure dialogs", () => {
       await screen.findByRole("tab", { name: /small\.md/ });
 
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
-      expect(document.querySelector(".md-math")).not.toBeNull();
+      await waitFor(() => expect(document.querySelector(".md-math .katex")).not.toBeNull());
     });
   });
 
@@ -2203,7 +2203,10 @@ describe("AppShell document translation", () => {
     const user = userEvent.setup();
     // Each 701-char paragraph subdivides into two chunk requests (600 + 101);
     // 16 chunks pack into two batched requests of 8 units each.
-    const paras = Array.from({ length: 8 }, () => "x".repeat(700) + "\n");
+    // Vary both chunks so the interactive duplicate filter keeps all 16.
+    const paras = Array.from({ length: 8 }, (_, i) =>
+      String(i) + "x".repeat(599) + String(i) + "x".repeat(99) + "\n",
+    );
     const doc = paras.join("\n");
     const port = keyedPort([translateFile("/notes/trans.md", doc)]);
     const pending: {

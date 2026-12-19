@@ -2,13 +2,17 @@ import { createRef } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { undoDepth } from "@codemirror/commands";
-import { language, syntaxTree } from "@codemirror/language";
+import { forceParsing, language, syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import MarkdownEditor, {
   type MarkdownEditorHandle,
 } from "./MarkdownEditor";
 import { REDUCED_SYNTAX_MIN_LENGTH } from "./performanceMode";
+import { loadMathRenderer } from "./mathRender";
+
+// Exercise the synchronous, already-loaded path. Browser tests cover first use.
+beforeAll(loadMathRenderer);
 
 const renderEditor = (
   overrides: Partial<React.ComponentProps<typeof MarkdownEditor>> = {},
@@ -96,6 +100,66 @@ const dispatchCellInput = (cell: HTMLElement) => {
 };
 
 describe("MarkdownEditor", () => {
+  it("reuses unchanged text branches when emitting consecutive edits", () => {
+    const value = "一行 🌿\n\n".repeat(4000);
+    const onChange = vi.fn();
+    renderEditor({ value, onChange });
+    const view = editorView();
+    view.dispatch({ changes: { from: value.length, insert: "a" } });
+    const untouched = view.state.doc.children![2];
+    const read = vi.spyOn(untouched, "sliceString");
+    view.dispatch({ changes: { from: value.length + 1, insert: "中" } });
+    expect(onChange).toHaveBeenLastCalledWith(value + "a中");
+    expect(view.state.doc.children![2]).toBe(untouched);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("emits CodeMirror text after disjoint edits, external CRLF, undo and redo", () => {
+    const onChange = vi.fn();
+    const ref = createRef<MarkdownEditorHandle>();
+    const rendered = renderEditor({ value: "old", onChange }, ref);
+    const value = "🍀abc\r\n\r\n".repeat(1200) + "end\r";
+    rendered.rerender(<MarkdownEditor {...rendered.props} value={value} ref={ref} />);
+    const view = editorView();
+    const original = view.state.doc.toString();
+    expect(onChange).not.toHaveBeenCalled();
+    view.dispatch({
+      changes: [
+        { from: 0, to: 2, insert: "开始\n" },
+        { from: original.length - 4, insert: "🌲" },
+      ],
+    });
+    const edited = view.state.doc.toString();
+    expect(onChange).toHaveBeenLastCalledWith(edited);
+    expect(ref.current!.undo()).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith(original);
+    expect(ref.current!.redo()).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith(edited);
+  });
+
+  it.each(["editing", "reading"] as const)(
+    "keeps preview scans bounded when selecting the whole document in %s mode",
+    (viewMode) => {
+      const value = "**bold** $x$ ![photo](a.png)\n\n".repeat(500);
+      renderEditor({ value, viewMode });
+      const view = editorView();
+      expect(forceParsing(view, value.length, 5000)).toBe(true);
+      const iterate = vi.spyOn(syntaxTree(view.state), "iterate");
+      view.dispatch({ selection: { anchor: value.length, head: 0 } });
+
+      const middle = value.length / 2;
+      expect(view.visibleRanges.every(({ to }) => to < middle)).toBe(true);
+      expect(iterate).toHaveBeenCalled();
+      for (const [range] of iterate.mock.calls) {
+        expect((range.to ?? value.length) - (range.from ?? 0)).toBeLessThan(middle);
+      }
+      expect(view.state.selection.main.to).toBe(value.length);
+      expect(view.contentDOM.textContent?.includes("**bold**")).toBe(viewMode === "editing");
+      expect(Boolean(view.dom.querySelector(".md-math"))).toBe(viewMode === "reading");
+      expect(Boolean(view.dom.querySelector(".md-image"))).toBe(viewMode === "reading");
+    },
+  );
+
   describe("interactive Markdown tables", () => {
     it("renders a valid table with editable semantic cells", () => {
       const rendered = renderEditor({ value: tableSource });
@@ -530,6 +594,36 @@ describe("MarkdownEditor", () => {
     const headings = onOutlineChange.mock.calls.at(-1)?.[0];
     expect(headings[0].text).toBe("Alpha");
     expect(headings[0].children[0].text).toBe("Child");
+  });
+
+  it("resumes a hidden outline on the latest revision without reconfiguring the editor", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const rendered = renderEditor({ value: "# One" });
+    const view = editorView();
+    const dispatch = vi.spyOn(view, "dispatch");
+    const publish = vi.fn();
+    // Let the initial timer expire before opening the outline.
+    await vi.advanceTimersByTimeAsync(0);
+    rendered.rerender(<MarkdownEditor {...rendered.props} onOutlineChange={publish} />);
+    expect(dispatch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(publish.mock.calls[0][0][0].text).toBe("One");
+
+    view.dispatch({ changes: { from: 2, to: 5, insert: "Two" } });
+    rendered.rerender(<MarkdownEditor {...rendered.props} value="# Two" />);
+    view.dispatch({ changes: { from: 2, to: 5, insert: "Three" } });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(publish).toHaveBeenCalledOnce();
+    rendered.rerender(
+      <MarkdownEditor {...rendered.props} value="# Three" onOutlineChange={publish} />,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish.mock.calls[1][0][0].text).toBe("Three");
+    expect(publish.mock.calls[1][1]).toBe(view.state.doc);
+    expect(editorView()).toBe(view);
   });
 
   it("moves selection and focus for a new editing-mode outline request", () => {
@@ -1257,6 +1351,45 @@ describe("MarkdownEditor", () => {
         else root.dataset.theme = previousTheme;
       }
     });
+  });
+
+  it("restores the original selection and history after a shorter translation", () => {
+    const source = "This is a test paragraph.\n\nThis is the final sentence.";
+    const ref = createRef<MarkdownEditorHandle>();
+    const rendered = renderEditor({ value: source }, ref);
+    const view = editorView();
+    view.dispatch({ changes: { from: 10, insert: "CUSTOM" }, selection: { anchor: 16 } });
+    const edited = view.state.doc.toString();
+    rendered.rerender(<MarkdownEditor {...rendered.props} ref={ref} value={edited} />);
+    for (const value of ["短文\n\nThis is the final sentence.", "短文\n\n末尾"]) {
+      rendered.rerender(
+        <MarkdownEditor {...rendered.props} ref={ref} value={value} viewMode="reading" translationVisible />,
+      );
+      expect(view.state.doc.toString()).toBe(value);
+    }
+    rendered.rerender(<MarkdownEditor {...rendered.props} ref={ref} value={edited} />);
+    expect(editorView()).toBe(view);
+    expect(view.state.selection.main.head).toBe(16);
+    expect(view.state.doc.toString()).toBe(edited);
+    expect(ref.current!.undo()).toBe(true);
+    expect(view.state.doc.toString()).toBe(source);
+    expect(ref.current!.redo()).toBe(true);
+    expect(view.state.doc.toString()).toBe(edited);
+  });
+
+  it("does not dispatch a translation or preview reconfigure during IME preedit", async () => {
+    const rendered = renderEditor({ value: "Hello" });
+    const view = editorView();
+    content().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const dispatch = vi.spyOn(view, "dispatch");
+    rendered.rerender(
+      <MarkdownEditor {...rendered.props} value="你好" viewMode="reading" translationVisible />,
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("Hello");
+    content().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await waitFor(() => expect(view.state.doc.toString()).toBe("你好"));
+    expect(view.state.readOnly).toBe(true);
   });
 
   it("applies external value updates incrementally without replacing unchanged ranges", () => {

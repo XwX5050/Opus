@@ -14,7 +14,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import "../theme/app.css";
 import { livePreviewExtension } from "./livePreview";
 import { extractMarkdownTables } from "./markdownTable";
@@ -25,6 +25,10 @@ import {
   type TableWidgetsOptions,
   tableWidgetsExtension,
 } from "./tableWidgets";
+import { loadMathRenderer } from "./mathRender";
+
+// Exercise the synchronous, already-loaded path. Browser tests cover first use.
+beforeAll(loadMathRenderer);
 
 const views: EditorView[] = [];
 
@@ -1422,6 +1426,17 @@ describe("inline Markdown rendering in table cells", () => {
   const formatDoc = (left: string, right = "keep") =>
     ["| A | B |", "| --- | --- |", `| ${left} | ${right} |`].join("\n");
 
+  it("does not accumulate another table stylesheet when tabs remount", () => {
+    const countRules = () => [...document.styleSheets].flatMap((sheet) =>
+      [...sheet.cssRules].filter((rule) => rule.cssText.includes(".cm-table-continuation")),
+    ).length;
+    createView(formatDoc("first"));
+    const first = countRules();
+    expect(first).toBeGreaterThan(0);
+    for (let i = 0; i < 4; i++) createView(formatDoc(String(i)));
+    expect(countRules()).toBe(first);
+  });
+
   it("renders **strong** cells with the strong style and no visible asterisks", () => {
     const view = createView(formatDoc("**x**"));
     const cell = tableCell(view, 2);
@@ -1489,8 +1504,39 @@ describe("inline Markdown rendering in table cells", () => {
     const view = createView(formatDoc(escaped));
     const cell = tableCell(view, 2);
 
-    expect(cell.textContent).toBe(escaped);
+    expect(cell.textContent).toBe("**x**");
     expect(cell.querySelector(".cm-live-preview-strong")).toBeNull();
+    cell.focus();
+    expect(cell.textContent).toBe(escaped);
+    expect(view.state.doc.toString()).toBe(formatDoc(escaped));
+  });
+
+  it("renders italic, underscore, strikethrough and nested labeled links using Markdown precedence", () => {
+    const left = "*italics* __bold__ ~~old~~";
+    const right = "[**label** $x$](https://example.org) [12]";
+    const view = createView(formatDoc(left, right));
+    const cell = tableCell(view, 2);
+    expect(cell.textContent).toBe("italics bold old");
+    expect(cell.querySelector(".cm-live-preview-emphasis")?.textContent).toBe("italics");
+    expect(cell.querySelector(".cm-live-preview-strikethrough")?.textContent).toBe("old");
+    const other = tableCell(view, 3);
+    expect(other.querySelector(".cm-live-preview-link .cm-live-preview-strong")?.textContent).toBe("label");
+    expect(other.querySelector(".cm-live-preview-link .katex")).not.toBeNull();
+    expect(other.textContent).not.toContain("example.org");
+    expect(other.textContent).toContain("[12]");
+    other.focus();
+    expect(other.textContent).toBe(right);
+    expect(view.state.doc.toString()).toBe(formatDoc(left, right));
+  });
+
+  it("does not interpret HTML or math in link destinations as executable cell content", () => {
+    const view = createView(formatDoc(
+      "[text](https://example.org/$x$)", "<img src=x onerror=alert(1)>",
+    ));
+    expect(tableCell(view, 2).textContent).toBe("text");
+    expect(tableCell(view, 2).querySelector(".md-math")).toBeNull();
+    expect(tableCell(view, 3).querySelector("img")).toBeNull();
+    expect(tableCell(view, 3).textContent).toContain("<img");
   });
 
   it("leaves plain cells as a single text node", () => {
@@ -1743,7 +1789,7 @@ describe("inline Markdown rendering in table cells", () => {
     expect(currencyCell.textContent).toBe("$5 和 $10");
 
     expect(escapedCell.querySelectorAll(".md-math .katex")).toHaveLength(1);
-    expect(escapedCell.textContent).toContain(String.raw`\$x\$`);
+    expect(escapedCell.textContent).toContain("$x$");
   });
 
   it("renders invalid table math with .md-math-error and blocks XSS payloads", () => {

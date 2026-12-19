@@ -6,9 +6,12 @@ import type {
   Line,
   MarkdownExtension,
 } from "@lezer/markdown";
+import { readLineFromInput } from "./markdownInput";
 import {
-  RAW_DISPLAY_MATH_ENVS,
   countBlockquoteDepth,
+  displayDelimiter,
+  findDisplayClose,
+  mathFence,
   matchInlineMath,
   stripBlockquotePrefix,
 } from "./mathSyntax";
@@ -23,7 +26,6 @@ const openParen = 40;
 const MAX_BLOCK_LOOKAHEAD_LINES = 2000;
 const FENCE_OPEN_RE = /^[\t ]*(?:(`{3,})(?![^\n]*`)|(~{3,}))/;
 const FENCE_CLOSE_RE = /^[\t ]*(`{3,}|~{3,})[\t ]*\r?$/;
-const RAW_ENV_OPEN_RE = /^\\begin\{([A-Za-z]+\*?)\}/;
 const TRAILING_WS_RE = /^[\t ]*\r?$/;
 
 interface InlineMathContext extends InlineContext {
@@ -42,40 +44,6 @@ interface ResolvedBlockMath {
 
 const activeInputs: Input[] = [];
 
-/**
- * Reads one logical line from `input` starting at `lineStart` without copying
- * the entire remaining document. Returns the line text without its trailing
- * line break, plus `nextLineStart` (past `\r\n` or `\n`, or `input.length` at EOF).
- */
-const readLineFromInput = (
-  input: Input,
-  lineStart: number,
-): { text: string; nextLineStart: number } | null => {
-  if (lineStart >= input.length) return null;
-  let text = "";
-  let pos = lineStart;
-  while (pos < input.length) {
-    const chunk = input.chunk(pos);
-    if (chunk.length === 0) break;
-    const nl = chunk.indexOf("\n");
-    if (nl === -1) {
-      text += chunk;
-      pos += chunk.length;
-      continue;
-    }
-    text += chunk.slice(0, nl);
-    const nextLineStart = pos + nl + 1;
-    if (text.endsWith("\r")) {
-      text = text.slice(0, -1);
-    }
-    return { text, nextLineStart };
-  }
-  if (text.endsWith("\r")) {
-    text = text.slice(0, -1);
-  }
-  return { text, nextLineStart: input.length };
-};
-
 const nextLineOffsetAfterCurrent = (
   input: Input,
   cx: BlockContext,
@@ -89,173 +57,31 @@ const nextLineOffsetAfterCurrent = (
   return pos + 1;
 };
 
-const findUnescapedToken = (
-  text: string,
-  from: number,
-  token: string,
-): number => {
-  for (let cursor = from; cursor < text.length; cursor += 1) {
-    if (text.charCodeAt(cursor) === backslash) {
-      if (text.startsWith(token, cursor)) {
-        return cursor;
-      }
-      cursor += 1;
-      continue;
-    }
-    if (text.startsWith(token, cursor)) {
-      return cursor;
-    }
-  }
-  return -1;
-};
-
-const findFirstUnescapedDollarPair = (text: string, from: number): number => {
-  for (let cursor = from; cursor < text.length; cursor += 1) {
-    const ch = text.charCodeAt(cursor);
-    if (ch === backslash) {
-      cursor += 1;
-      continue;
-    }
-    if (ch === dollar && text.charCodeAt(cursor + 1) === dollar) {
-      return cursor;
-    }
-  }
-  return -1;
-};
-
-const findUnescapedBracketClose = (text: string, from: number): number => {
-  for (let cursor = from; cursor < text.length; cursor += 1) {
-    if (text.charCodeAt(cursor) === backslash) {
-      if (text[cursor + 1] === "]") return cursor;
-      cursor += 1;
-    }
-  }
-  return -1;
-};
-
-interface BlockMatcher {
-  readonly openLength: number;
-  findSingleLineClose(rest: string): number | null;
-  findMultiLineClose(strippedLine: string): number | null;
-}
-
-const blockMatcherFor = (rest: string): BlockMatcher | null => {
-  if (rest.startsWith("$$") && !rest.startsWith("$$$")) {
-    return {
-      openLength: 2,
-      findSingleLineClose(text) {
-        const closeIdx = findFirstUnescapedDollarPair(text, 2);
-        if (closeIdx === -1) return null;
-        if (
-          text.slice(2, closeIdx).trim().length > 0 &&
-          TRAILING_WS_RE.test(text.slice(closeIdx + 2))
-        ) {
-          return closeIdx + 2;
-        }
-        return null;
-      },
-      findMultiLineClose(strippedLine) {
-        const closeIdx = findFirstUnescapedDollarPair(strippedLine, 0);
-        if (closeIdx === -1) return null;
-        return TRAILING_WS_RE.test(strippedLine.slice(closeIdx + 2))
-          ? closeIdx + 2
-          : null;
-      },
-    };
-  }
-
-  if (rest.startsWith("\\[")) {
-    return {
-      openLength: 2,
-      findSingleLineClose(text) {
-        const closeIdx = findUnescapedBracketClose(text, 2);
-        if (closeIdx === -1) return null;
-        if (
-          text.slice(2, closeIdx).trim().length > 0 &&
-          TRAILING_WS_RE.test(text.slice(closeIdx + 2))
-        ) {
-          return closeIdx + 2;
-        }
-        return null;
-      },
-      findMultiLineClose(strippedLine) {
-        const closeIdx = findUnescapedBracketClose(strippedLine, 0);
-        if (closeIdx === -1) return null;
-        return TRAILING_WS_RE.test(strippedLine.slice(closeIdx + 2))
-          ? closeIdx + 2
-          : null;
-      },
-    };
-  }
-
-  const rawEnv = RAW_ENV_OPEN_RE.exec(rest);
-  if (rawEnv && RAW_DISPLAY_MATH_ENVS.has(rawEnv[1])) {
-    const closeToken = `\\end{${rawEnv[1]}}`;
-    const openLength = rawEnv[0].length;
-    return {
-      openLength,
-      findSingleLineClose(text) {
-        const closeIdx = findUnescapedToken(text, openLength, closeToken);
-        if (closeIdx === -1) return null;
-        const closeEnd = closeIdx + closeToken.length;
-        return TRAILING_WS_RE.test(text.slice(closeEnd)) ? closeEnd : null;
-      },
-      findMultiLineClose(strippedLine) {
-        const closeIdx = findUnescapedToken(strippedLine, 0, closeToken);
-        if (closeIdx === -1) return null;
-        const closeEnd = closeIdx + closeToken.length;
-        return TRAILING_WS_RE.test(strippedLine.slice(closeEnd)) ? closeEnd : null;
-      },
-    };
-  }
-
-  return null;
-};
-
 const resolveBlockMath = (
   cx: BlockContext,
   line: Line,
 ): ResolvedBlockMath | null => {
   const rest = line.text.slice(line.pos);
-  const matcher = blockMatcherFor(rest);
-  if (!matcher) return null;
-
+  const delimiter = displayDelimiter(rest);
+  const fence = mathFence(rest);
+  if (!delimiter && !fence) return null;
   const from = cx.lineStart + line.pos;
-  const singleCloseEnd = matcher.findSingleLineClose(rest);
-  if (singleCloseEnd !== null) {
-    return {
-      from,
-      to: from + singleCloseEnd,
-      closingLineStart: cx.lineStart,
-      singleLine: true,
-    };
-  }
-
-  // If the opening line already had a closer with trailing non-whitespace text
-  // (e.g. `$$a$$ after` or `\[1\] text`), don't scan into later lines.
-  if (
-    matcher.openLength === 2 &&
-    rest.startsWith("$$") &&
-    findFirstUnescapedDollarPair(rest, 2) !== -1
-  ) {
-    return null;
-  }
-  if (
-    matcher.openLength === 2 &&
-    rest.startsWith("\\[") &&
-    findUnescapedBracketClose(rest, 2) !== -1
-  ) {
-    return null;
+  if (delimiter) {
+    const close = findDisplayClose(rest, delimiter.close, delimiter.open.length);
+    if (close >= 0) {
+      const end = close + delimiter.close.length;
+      if (!TRAILING_WS_RE.test(rest.slice(end)) ||
+          !rest.slice(delimiter.open.length, close).trim()) return null;
+      return { from, to: from + end, closingLineStart: cx.lineStart, singleLine: true };
+    }
   }
 
   const input = activeInputs.at(-1);
   if (!input) return null;
 
   const quoteDepth = countBlockquoteDepth(line.text.slice(0, line.basePos));
-  const openingHasContent = rest.slice(matcher.openLength).trim().length > 0;
+  const openingHasContent = delimiter && rest.slice(delimiter.open.length).trim().length > 0;
   let pos = nextLineOffsetAfterCurrent(input, cx, line);
-  let fenceChar = "";
-  let fenceLen = 0;
 
   for (let count = 0; count < MAX_BLOCK_LOOKAHEAD_LINES; count += 1) {
     const lineStart = pos;
@@ -267,33 +93,22 @@ const resolveBlockMath = (
     if (!strippedResult) return null;
     const stripped = strippedResult.content;
 
-    if (fenceLen > 0) {
-      const closeFence = FENCE_CLOSE_RE.exec(stripped);
-      if (
-        closeFence &&
-        closeFence[1][0] === fenceChar &&
-        closeFence[1].length >= fenceLen
-      ) {
-        fenceChar = "";
-        fenceLen = 0;
+    let closeEnd = -1;
+    if (fence) {
+      const match = FENCE_CLOSE_RE.exec(stripped);
+      if (match && match[1][0] === fence[0] && match[1].length >= fence.length) {
+        closeEnd = stripped.trimEnd().length;
       }
-      continue;
+    } else if (delimiter) {
+      // A new Markdown fence must not be consumed by an unfinished equation.
+      if (FENCE_OPEN_RE.test(stripped) || (openingHasContent && !stripped.trim())) return null;
+      const close = findDisplayClose(stripped, delimiter.close);
+      if (close !== -1) {
+        closeEnd = close + delimiter.close.length;
+        if (!TRAILING_WS_RE.test(stripped.slice(closeEnd))) return null;
+      }
     }
-
-    const fenceMatch = FENCE_OPEN_RE.exec(stripped);
-    if (fenceMatch) {
-      const run = fenceMatch[1] ?? fenceMatch[2];
-      fenceChar = run[0];
-      fenceLen = run.length;
-      continue;
-    }
-
-    if (openingHasContent && stripped.trim().length === 0) {
-      return null;
-    }
-
-    const closeEnd = matcher.findMultiLineClose(stripped);
-    if (closeEnd !== null) {
+    if (closeEnd >= 0) {
       return {
         from,
         to: lineStart + strippedResult.offset + closeEnd,

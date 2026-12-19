@@ -1,3 +1,5 @@
+mod search_index;
+pub(crate) use search_index::WorkspaceSearch;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
@@ -280,6 +282,8 @@ pub struct WorkspaceSearchMatch {
     pub path: PathBuf,
     pub line: usize,
     pub column: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_column: Option<usize>,
     pub text: String,
     pub match_length: usize,
 }
@@ -290,20 +294,133 @@ pub struct WorkspaceSearchResult {
     pub truncated: bool,
 }
 
+// A single long line (e.g. an embedded data URL) can match 200 times.
+// Keep the matched text intact and bound the context sent over IPC.
+fn search_preview(line: &str, start: usize, end: usize) -> (String, Option<usize>) {
+    const BEFORE: usize = 8;
+    const AFTER: usize = 96;
+    let left = line[..start]
+        .char_indices()
+        .rev()
+        .nth(BEFORE - 1)
+        .map_or(0, |(i, _)| i);
+    let right = line[end..]
+        .char_indices()
+        .nth(AFTER)
+        .map_or(line.len(), |(i, _)| end + i);
+    let mut text = String::new();
+    if left > 0 {
+        text.push('…');
+    }
+    text.push_str(&line[left..right]);
+    if right < line.len() {
+        text.push('…');
+    }
+    (text, (left > 0).then_some(BEFORE + 1))
+}
+
+// Align offsets with read_document (one leading BOM removed) and the
+// editor's newline normalization. Keep cached bytes untouched.
+fn search_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .flat_map(|line| line.split('\r'))
+}
+
+/// Returns true once the workspace result limit has been reached.
+fn collect_line_matches(
+    matches: &mut Vec<WorkspaceSearchMatch>,
+    path: &Path,
+    line_number: usize,
+    line: &str,
+    folded: &str,
+    query: &str,
+    query_chars: usize,
+) -> bool {
+    let mut hits = folded.match_indices(query).peekable();
+    if hits.peek().is_none() {
+        return false;
+    }
+    let needs_preview = line.len() > 160 && line.chars().nth(160).is_some();
+    // Map folded matches back to original Unicode columns and byte
+    // boundaries in one forward pass. One source scalar can produce
+    // several lowercase scalars (for example, capital dotted I).
+    let ascii = line.is_ascii();
+    let mut positions = line
+        .char_indices()
+        .enumerate()
+        .flat_map(|(col, (i, ch))| ch.to_lowercase().map(move |_| (col, i, i + ch.len_utf8())));
+    let mut previous_end = 0;
+    for (byte_index, _) in hits {
+        let (column, start, end, match_length) = if ascii {
+            (
+                byte_index,
+                byte_index,
+                byte_index + query.len(),
+                query_chars,
+            )
+        } else {
+            let gap = folded[previous_end..byte_index].chars().count();
+            let Some((column, start, first_end)) = positions.nth(gap) else {
+                break;
+            };
+            let (last_column, end) = if query_chars == 1 {
+                (column, first_end)
+            } else {
+                let Some((last_column, _, end)) = positions.nth(query_chars - 2) else {
+                    break;
+                };
+                (last_column, end)
+            };
+            previous_end = byte_index + query.len();
+            (column, start, end, last_column - column + 1)
+        };
+        let (text, preview_column) = if needs_preview {
+            search_preview(line, start, end)
+        } else {
+            (line.to_owned(), None)
+        };
+        matches.push(WorkspaceSearchMatch {
+            path: path.to_path_buf(),
+            line: line_number,
+            column,
+            preview_column,
+            text,
+            match_length,
+        });
+        if matches.len() >= WORKSPACE_SEARCH_MAX_MATCHES {
+            return true;
+        }
+    }
+    false
+}
+
 /// Searches saved Markdown content under the canonical workspace root. Directory
 /// and file identity sets prevent symlink loops and duplicate matches; links that
 /// leave the root, hidden entries, unreadable UTF-8, and oversized remainders are
 /// excluded. The scan is bounded so a workspace cannot produce an unbounded result.
 pub fn search_markdown(root: &Path, query: &str) -> Result<WorkspaceSearchResult, WorkspaceError> {
+    WorkspaceSearch::default()
+        .start(String::new())
+        .search(root, query)
+}
+
+fn scan_markdown(
+    root: &Path,
+    query: &str,
+    run: &search_index::SearchRun,
+) -> Result<WorkspaceSearchResult, WorkspaceError> {
     let root = canonical_root(root)?;
     let query = query.trim().to_lowercase();
     let mut result = WorkspaceSearchResult {
         matches: Vec::new(),
         truncated: false,
     };
-    if query.is_empty() {
+    if query.is_empty() || run.cancelled() {
         return Ok(result);
     }
+    let query_chars = query.chars().count();
 
     let mut directories = vec![root.clone()];
     let mut visited_directories = HashSet::from([root.clone()]);
@@ -312,11 +429,17 @@ pub fn search_markdown(root: &Path, query: &str) -> Result<WorkspaceSearchResult
     let mut bytes_scanned = 0_u64;
 
     'directories: while let Some(directory) = directories.pop() {
+        if run.cancelled() {
+            break;
+        }
         let entries = fs::read_dir(&directory).map_err(|error| WorkspaceError::Io {
             path: directory.clone(),
             source: error,
         })?;
         for entry in entries {
+            if run.cancelled() {
+                break 'directories;
+            }
             let entry = entry.map_err(|error| WorkspaceError::Io {
                 path: directory.clone(),
                 source: error,
@@ -354,29 +477,48 @@ pub fn search_markdown(root: &Path, query: &str) -> Result<WorkspaceSearchResult
                 result.truncated = true;
                 continue;
             }
-            let bytes = fs::read(&canonical).map_err(|error| WorkspaceError::Io {
-                path: canonical.clone(),
-                source: error,
-            })?;
+            let entry = run
+                .read(&canonical, WORKSPACE_SEARCH_MAX_BYTES - bytes_scanned)
+                .map_err(|source| WorkspaceError::Io {
+                    path: canonical.clone(),
+                    source,
+                })?;
             files_scanned += 1;
-            bytes_scanned += bytes.len() as u64;
-            let Ok(text) = String::from_utf8(bytes) else {
+            bytes_scanned += entry
+                .as_ref()
+                .map_or(metadata.len(), |item| item.text.len() as u64);
+            let Some(document) = entry else { continue };
+            if document
+                .folded
+                .as_ref()
+                .is_some_and(|text| !text.contains(&query))
+            {
                 continue;
-            };
-            for (line_index, line) in text.lines().enumerate() {
-                let folded = line.to_lowercase();
-                for (byte_index, _) in folded.match_indices(&query) {
-                    result.matches.push(WorkspaceSearchMatch {
-                        path: canonical.clone(),
-                        line: line_index + 1,
-                        column: folded[..byte_index].chars().count(),
-                        text: line.to_owned(),
-                        match_length: query.chars().count(),
-                    });
-                    if result.matches.len() >= WORKSPACE_SEARCH_MAX_MATCHES {
-                        result.truncated = true;
-                        return Ok(result);
+            }
+            let mut folded_lines = document.folded.as_deref().map(search_lines);
+            for (line_index, line) in search_lines(&document.text).enumerate() {
+                if run.cancelled() {
+                    break 'directories;
+                }
+                let converted;
+                let folded = match folded_lines.as_mut().and_then(Iterator::next) {
+                    Some(folded) => folded,
+                    None => {
+                        converted = line.to_lowercase();
+                        &converted
                     }
+                };
+                if collect_line_matches(
+                    &mut result.matches,
+                    &canonical,
+                    line_index + 1,
+                    line,
+                    folded,
+                    &query,
+                    query_chars,
+                ) {
+                    result.truncated = true;
+                    return Ok(result);
                 }
             }
         }

@@ -15,6 +15,7 @@ import {
   extractBlockMathSource,
   extractInlineMathSource,
 } from "./mathSyntax";
+import { normalizeRanges, planningRanges, selectionIntersects } from "./previewRanges";
 
 export interface MathRange {
   from: number;
@@ -38,47 +39,6 @@ export interface MathWidgetsOptions {
   readonly revealSelection?: boolean;
 }
 
-const selectionIntersects = (state: EditorState, range: MathRange) =>
-  state.selection.ranges.some((selection) =>
-    selection.empty
-      ? selection.from >= range.from && selection.from <= range.to
-      : selection.from < range.to && selection.to > range.from,
-  );
-
-const rangesIntersect = (left: MathRange, right: MathRange) =>
-  left.from <= right.to && left.to >= right.from;
-
-const normalizeRanges = (
-  docLength: number,
-  ranges: readonly MathRange[] | undefined,
-): MathRange[] => {
-  if (docLength === 0) return [];
-  const requested = ranges ?? [{ from: 0, to: docLength }];
-  const normalized = requested
-    .map((range) => {
-      let from = Math.max(0, Math.min(range.from, range.to, docLength));
-      let to = Math.max(0, Math.min(Math.max(range.from, range.to), docLength));
-      if (from === to) {
-        if (to < docLength) to += 1;
-        else from -= 1;
-      }
-      return { from, to };
-    })
-    .filter(({ from, to }) => from >= 0 && to > from)
-    .sort((left, right) => left.from - right.from || left.to - right.to);
-
-  const merged: MathRange[] = [];
-  for (const range of normalized) {
-    const previous = merged.at(-1);
-    if (previous && range.from <= previous.to) {
-      previous.to = Math.max(previous.to, range.to);
-    } else {
-      merged.push({ ...range });
-    }
-  }
-  return merged;
-};
-
 const isMathNodeName = (name: string) =>
   name === InlineMath || name === InlineDisplayMath || name === BlockMath;
 
@@ -86,7 +46,6 @@ export const planMathWidgets = (
   state: EditorState,
   ranges?: readonly MathRange[],
   diagnostics?: MathWidgetDiagnostics,
-  additionallyRevealed: readonly MathRange[] = [],
   options?: MathWidgetsOptions,
 ): PlannedMathWidget[] => {
   const revealSelection = options?.revealSelection ?? true;
@@ -100,12 +59,7 @@ export const planMathWidgets = (
         if (diagnostics) diagnostics.visitedNodes += 1;
         if (!isMathNodeName(node.name)) return;
         const nodeRange = { from: node.from, to: node.to };
-        if (
-          (revealSelection && selectionIntersects(state, nodeRange)) ||
-          additionallyRevealed.some((revealed) => rangesIntersect(revealed, nodeRange))
-        ) {
-          return;
-        }
+        if (revealSelection && selectionIntersects(state, nodeRange)) return;
         const raw = state.sliceDoc(node.from, node.to);
         if (node.name === BlockMath) {
           const firstLine = state.doc.lineAt(node.from);
@@ -162,15 +116,9 @@ export class MathWidget extends WidgetType {
   }
 }
 
-const planningRanges = (view: EditorView): MathRange[] => [
-  ...view.visibleRanges,
-  ...view.state.selection.ranges.map(({ from, to }) => ({ from, to })),
-];
-
 const decorationSetsFor = (
   state: EditorState,
   ranges: readonly MathRange[],
-  additionallyRevealed: readonly MathRange[],
   options?: MathWidgetsOptions,
 ): { decorations: DecorationSet; atomicRanges: DecorationSet } => {
   const replacements: ReturnType<Decoration["range"]>[] = [];
@@ -179,7 +127,6 @@ const decorationSetsFor = (
     state,
     ranges,
     undefined,
-    additionallyRevealed,
     options,
   )) {
     const isSingleLine =
@@ -224,39 +171,22 @@ const decorationSetsFor = (
   };
 };
 
-const selectedMathRanges = (state: EditorState): MathRange[] => {
-  const ranges: MathRange[] = [];
-  syntaxTree(state).iterate({
-    enter(node) {
-      if (isMathNodeName(node.name) && selectionIntersects(state, node)) {
-        ranges.push({ from: node.from, to: node.to });
-      }
-    },
-  });
-  return ranges;
-};
-
 const refreshMathWidgets = StateEffect.define<null>();
 
 class MathWidgetsPlugin {
   decorations: DecorationSet;
   atomicRanges: DecorationSet;
   private composing: boolean;
-  private composingRanges: MathRange[];
 
   constructor(
     view: EditorView,
     private readonly options?: MathWidgetsOptions,
   ) {
     this.composing = view.compositionStarted;
-    this.composingRanges = view.compositionStarted
-      ? selectedMathRanges(view.state)
-      : [];
     const sets = decorationSetsFor(
       view.state,
       planningRanges(view),
-      this.composingRanges,
-      this.options,
+      this.composing ? { revealSelection: true } : this.options,
     );
     this.decorations = sets.decorations;
     this.atomicRanges = sets.atomicRanges;
@@ -271,12 +201,6 @@ class MathWidgetsPlugin {
       // document changes keeps the frozen set at the right offsets without
       // touching the DOM; compositionend recomputes.
       if (update.docChanged) {
-        if (this.composingRanges.length) {
-          this.composingRanges = this.composingRanges.map(({ from, to }) => ({
-            from: update.changes.mapPos(from, 1),
-            to: update.changes.mapPos(to, -1),
-          }));
-        }
         this.decorations = this.decorations.map(update.changes);
         this.atomicRanges = this.atomicRanges.map(update.changes);
       }
@@ -296,7 +220,6 @@ class MathWidgetsPlugin {
       const sets = decorationSetsFor(
         update.state,
         planningRanges(update.view),
-        this.composingRanges,
         this.options,
       );
       this.decorations = sets.decorations;
@@ -304,11 +227,8 @@ class MathWidgetsPlugin {
     }
   }
 
-  startComposition(view: EditorView) {
+  startComposition() {
     this.composing = true;
-    if (!this.composingRanges.length) {
-      this.composingRanges = selectedMathRanges(view.state);
-    }
     // Deliberately no refresh dispatch here: a synchronous update during
     // compositionstart rebuilds content DOM and resets the selection,
     // which breaks the composing caret under WebKitGTK (fcitx5). The
@@ -318,15 +238,6 @@ class MathWidgetsPlugin {
 
   endComposition(view: EditorView) {
     this.composing = false;
-    this.composingRanges = [];
-    const sets = decorationSetsFor(
-      view.state,
-      planningRanges(view),
-      this.composingRanges,
-      this.options,
-    );
-    this.decorations = sets.decorations;
-    this.atomicRanges = sets.atomicRanges;
     view.dispatch({ effects: refreshMathWidgets.of(null) });
   }
 }
@@ -345,11 +256,11 @@ const mathWidgetsPlugin = (options?: MathWidgetsOptions) =>
           (view) => view.plugin(plugin)?.atomicRanges ?? Decoration.none,
         ),
       eventHandlers: {
-        compositionstart(_event, view) {
-          this.startComposition(view);
+        compositionstart() {
+          this.startComposition();
         },
-        compositionupdate(_event, view) {
-          this.startComposition(view);
+        compositionupdate() {
+          this.startComposition();
         },
         compositionend(_event, view) {
           this.endComposition(view);
@@ -364,7 +275,11 @@ const mathWidgetsTheme = EditorView.baseTheme({
     overflowWrap: "normal",
   },
   ".md-math-block": {
-    display: "block",
+    // A block between CodeMirror's zero-width caret buffers puts both
+    // buffers on separate empty lines. Keep them on the formula's line.
+    display: "inline-block",
+    width: "100%",
+    verticalAlign: "middle",
     padding: "0.05em 0",
     maxWidth: "100%",
     overflowX: "auto",

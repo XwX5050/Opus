@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   assertBuiltAssets,
   assertFixturesComplete,
@@ -26,6 +27,40 @@ import {
   snapshotGitState,
   writeReportAtomically,
 } from "./measure-editor.mjs";
+
+test("the normal production bundle excludes demo and browser test code", async () => {
+  const { build } = await import("vite");
+  const result = await build({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    logLevel: "silent",
+    build: { write: false },
+  });
+  const files = (Array.isArray(result) ? result : [result]).flatMap((bundle) => bundle.output);
+  assert.ok(files.some((file) => file.fileName === "index.html"));
+  assert.ok(!files.some((file) => file.fileName === "perf.html"));
+  const chunks = files.filter((file) => file.type === "chunk");
+  const initial = new Set();
+  function visit(chunk) {
+    if (!chunk || initial.has(chunk.fileName)) return;
+    initial.add(chunk.fileName);
+    for (const name of chunk.imports) visit(chunks.find((file) => file.fileName === name));
+  }
+  for (const chunk of chunks.filter((file) => file.isEntry)) visit(chunk);
+  const mathChunks = chunks.filter((chunk) =>
+    chunk.moduleIds.some((id) => /[\\/]katex[\\/]dist[\\/]katex\.m?js$/.test(id)),
+  );
+  assert.ok(mathChunks.length > 0, "the production app must include KaTeX");
+  assert.ok(mathChunks.every((chunk) => !initial.has(chunk.fileName)), "KaTeX must load on demand");
+  for (const file of files) {
+    if (file.type !== "chunk") continue;
+    for (const marker of [
+      "__E2E_FIXTURE__", "__E2E_PORT__", "__OPUS_PERF_EDITOR_VIEW__",
+      "/tests/perf/generated/", "demo-v1",
+    ]) {
+      assert.ok(!file.code.includes(marker), `${marker} found in ${file.fileName}`);
+    }
+  }
+});
 
 test("CLI channel parsing defaults to production and rejects unknown values", () => {
   assert.equal(resolveBrowserChannel([]), "production");

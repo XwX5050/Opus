@@ -17,6 +17,19 @@ export const RAW_DISPLAY_MATH_ENVS: ReadonlySet<string> = new Set([
   "gathered",
   "alignat",
   "alignat*",
+  "alignedat",
+  "cases",
+  "dcases",
+  "rcases",
+  "matrix",
+  "pmatrix",
+  "bmatrix",
+  "Bmatrix",
+  "vmatrix",
+  "Vmatrix",
+  "smallmatrix",
+  "array",
+  "split",
   "CD",
   "multline",
   "multline*",
@@ -25,6 +38,63 @@ export const RAW_DISPLAY_MATH_ENVS: ReadonlySet<string> = new Set([
   "flalign",
   "flalign*",
 ]);
+
+export interface DisplayDelimiter {
+  readonly open: string;
+  readonly close: string;
+}
+
+/** A logical line with quote/list prefixes and leading spaces removed. */
+export const displayDelimiter = (line: string): DisplayDelimiter | null => {
+  if (line.startsWith("$$") && !line.startsWith("$$$")) return { open: "$$", close: "$$" };
+  if (line.startsWith("\\[")) return { open: "\\[", close: "\\]" };
+  if (!line.startsWith("\\begin{")) return null;
+  const env = /^\\begin\{([A-Za-z]+\*?)\}/.exec(line);
+  return env && RAW_DISPLAY_MATH_ENVS.has(env[1])
+    ? { open: env[0], close: `\\end{${env[1]}}` }
+    : null;
+};
+
+/** Ignore escaped delimiters and the rest of a TeX comment on this line. */
+export const findDisplayClose = (line: string, close: string, from = 0): number => {
+  for (let i = from; i < line.length; i++) {
+    if (line[i] === "%") break;
+    if (line.startsWith(close, i)) return i;
+    if (line[i] === "\\") i++;
+  }
+  return -1;
+};
+
+export const mathFence = (line: string): string | undefined =>
+  /^(`{3,}|~{3,})[ \t]*math[ \t]*\r?$/i.exec(line)?.[1];
+
+/** End of a protected block for the line-based translation and slide scanners. */
+export function displayMathEndLine(lines: readonly string[], start: number): number | null {
+  const first = lines[start];
+  const prefix = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/.exec(first)![0];
+  const opening = first.slice(prefix.length);
+  const delimiter = displayDelimiter(opening);
+  if (!delimiter) return null;
+  const { open, close } = delimiter;
+  const single = findDisplayClose(opening, close, open.length);
+  if (single >= 0) {
+    return opening.slice(open.length, single).trim() && !opening.slice(single + close.length).trim()
+      ? start
+      : null;
+  }
+  const depth = countBlockquoteDepth(prefix);
+  const hasContent = opening.slice(open.length).trim().length > 0;
+  for (let i = start + 1; i < lines.length && i <= start + 2000; i++) {
+    const line = stripBlockquotePrefix(lines[i], depth)?.content;
+    if (line === undefined || (hasContent && !line.trim())) return null;
+    if (/^[ \t]*(?:`{3,}|~{3,})/.test(line)) return null;
+    const end = findDisplayClose(line, close);
+    if (end >= 0) return line.slice(end + close.length).trim() ? null : i;
+  }
+  // The two scanners have always protected an independent, unclosed $$
+  // through EOF. Never apply that rule to a price or escaped bracket.
+  return depth === 0 && open === "$$" && !hasContent ? lines.length - 1 : null;
+}
 
 const dollar = 36;
 const backslash = 92;
@@ -200,6 +270,10 @@ export const extractBlockMathSource = (
         return stripBlockquotePrefix(line, quoteDepth)?.content ?? line;
       })
       .join("\n");
+  }
+
+  if (content.startsWith("```") || content.startsWith("~~~")) {
+    return content.split(/\r?\n/).slice(1, -1).join("\n");
   }
 
   const stripBlockDelimiters = (

@@ -23,15 +23,23 @@ describe("protectInlineSpans", () => {
     ]);
   });
 
-  it("swaps single-dollar math spans but leaves $$ display math as text", () => {
+  it("protects single and double dollar formulas in the same paragraph", () => {
     const protectedText = protectInlineSpans(
       "由 $x^2$ 与 $$ E = mc^2 $$ 以及 $a+b$ 组成。\n",
     );
-    expect(protectedText.text).toBe("由 ⟪1⟫ 与 $$ E = mc^2 $$ 以及 ⟪2⟫ 组成。\n");
+    expect(protectedText.text).toBe("由 ⟪1⟫ 与 ⟪2⟫ 以及 ⟪3⟫ 组成。\n");
     expect(protectedText.spans.map((span) => span.original)).toEqual([
       "$x^2$",
+      "$$ E = mc^2 $$",
       "$a+b$",
     ]);
+  });
+
+  it("protects parenthesized formulas without merging price ranges with later math", () => {
+    const text = "Prices $5 to $20 and $x$ then \\(\\text{value}\\) or ``$code$``.";
+    const result = protectInlineSpans(text);
+    expect(result.text).toBe("Prices $5 to $20 and ⟪1⟫ then ⟪2⟫ or ⟪3⟫.");
+    expect(replaceInlineSpans(result.text, result.spans)).toBe(text);
   });
 
   it("skips $$ runs when closing a single-dollar math span", () => {

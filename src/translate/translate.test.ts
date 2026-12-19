@@ -99,6 +99,68 @@ describe("translateDocument", () => {
     vi.useRealTimers();
   });
 
+  it("starts an interactive run at the visible paragraph without waiting for its neighbors", async () => {
+    const paras = Array.from({ length: 16 }, (_, i) => paraText(i));
+    const doc = paras.join("\n");
+    const { port, started, pending } = deferredPort();
+    const from = doc.indexOf(paras[11]);
+    const onPartial = vi.fn();
+    const running = translateDocument(port, settings, doc, {
+      interactive: true,
+      priority: { visibleRange: () => ({ from, to: from + 50 }) },
+      concurrency: 3,
+      onPartial,
+    });
+    expect(started[0]).toEqual([paras[11]]);
+    expect(started.flat().sort()).toEqual([...paras].sort());
+    pending[0].resolve([paras[11].toUpperCase()]);
+    await vi.waitFor(() => expect(onPartial).toHaveBeenCalledOnce());
+    expect(onPartial.mock.calls[0][0].text).toBe(doc.replace(paras[11], paras[11].toUpperCase()));
+    for (const call of pending.slice(1)) call.resolve(call.segments.map((s) => s.toUpperCase()));
+    await expect(running).resolves.toBe(doc.toUpperCase());
+  });
+
+  it("coalesces repeated work across batches and preserves all original spans", async () => {
+    const unique = Array.from({ length: 20 }, (_, i) => "Read `name" + i + "` here.\n");
+    const doc = [...unique, ...unique, ...unique].join("\n");
+    const port = echoPort();
+    const onPartial = vi.fn();
+    const output = await translateDocument(port, settings, doc, {
+      interactive: true,
+      onPartial,
+    });
+    expect(output).toBe(doc.replaceAll("Read", "READ").replaceAll("here", "HERE"));
+    expect(vi.mocked(port.translateSegments).mock.calls.flatMap(([, items]) => items)).toHaveLength(20);
+    expect(onPartial.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps interactive short documents in one call and skips no-op redraws", async () => {
+    const port = echoPort();
+    const onPartial = vi.fn();
+    const doc = "Hello\n\nWorld\n\n" + "中文段落\n\n".repeat(500);
+    await expect(translateDocument(port, settings, doc, {
+      interactive: true,
+      onPartial,
+      priority: { visibleRange: () => ({ from: 0, to: 20 }) },
+    })).resolves.toBe(doc.toUpperCase());
+    expect(port.translateSegments).toHaveBeenCalledOnce();
+    expect(onPartial).not.toHaveBeenCalled();
+  });
+
+  it("yields to cancellation during long interactive preparation before any provider request", async () => {
+    const controller = new AbortController();
+    const port = echoPort();
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock += 12);
+    const doc = Array.from({ length: 800 }, (_, i) => i + " " + "x".repeat(400)).join("\n\n");
+    const pending = translateDocument(port, settings, doc, {
+      signal: controller.signal, interactive: true,
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(port.translateSegments).not.toHaveBeenCalled();
+  });
+
   it("returns the document unchanged when it is empty", async () => {
     const port = echoPort();
     await expect(translateDocument(port, settings, "")).resolves.toBe("");
@@ -948,16 +1010,15 @@ describe("translateDocument", () => {
     ]);
   });
 
-  it("restores multi-backtick code spans and leaves one-line display math as text", async () => {
+  it("restores multi-backtick code spans and inline display math", async () => {
     const doc = "用 `` `x` `` 与 $$ E = mc^2 $$ 演示。\n";
     const port = transformPort((segment) => "译文：" + segment);
     await expect(translateDocument(port, settings, doc)).resolves.toBe(
       "译文：用 `` `x` `` 与 $$ E = mc^2 $$ 演示。\n",
     );
-    // The code span is protected; the `$$` pair is display math and stays
-    // literal text for the provider.
+    // Neither code nor formulas need to reach the provider.
     expect(port.translateSegments).toHaveBeenNthCalledWith(1, settings, [
-      "用 ⟪1⟫ 与 $$ E = mc^2 $$ 演示。\n",
+      "用 ⟪1⟫ 与 ⟪2⟫ 演示。\n",
     ]);
   });
 

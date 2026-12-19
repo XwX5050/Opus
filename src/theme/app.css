@@ -1384,6 +1384,19 @@ body.outline-resizing * {
   flex: 1;
 }
 
+.translation-banner-text:has(+ .translation-stream-preview) {
+  flex: none;
+}
+
+.translation-stream-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .translation-banner button {
   border-color: transparent;
   background: transparent;

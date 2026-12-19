@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useId,
   useMemo,
@@ -39,21 +40,24 @@ const pathLabel = (root: string, path: string): string => {
     : normalizedPath;
 };
 
-function MatchingLine({ match }: { readonly match: WorkspaceSearchMatch }) {
+const MatchingLine = memo(function MatchingLine({ match }: { readonly match: WorkspaceSearchMatch }) {
   const characters = [...match.text];
-  const before = characters.slice(0, match.column).join("");
+  const column = match.previewColumn ?? match.column;
+  const before = characters.slice(0, column).join("");
   const highlighted = characters
-    .slice(match.column, match.column + match.matchLength)
+    .slice(column, column + match.matchLength)
     .join("");
-  const after = characters.slice(match.column + match.matchLength).join("");
+  const after = characters.slice(column + match.matchLength).join("");
   return (
     <span className="workspace-search-line">
-      {before}
+      {before && (
+        <span className="workspace-search-prefix"><bdi>{before}</bdi></span>
+      )}
       <mark className="workspace-search-hit">{highlighted}</mark>
       {after}
     </span>
   );
-}
+});
 
 export default function WorkspaceSearch({
   port,
@@ -68,16 +72,20 @@ export default function WorkspaceSearch({
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const sequenceRef = useRef(0);
+  const pendingRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLElement>(null);
   const inputId = useId();
   const resultsId = useId();
 
   const execute = async (workspaceRoot: string, text: string, sequence: number) => {
+    pendingRef.current?.abort();
+    const controller = new AbortController();
+    pendingRef.current = controller;
     setState({ phase: "loading" });
     setOpen(true);
     try {
-      const result = await port.searchWorkspace(workspaceRoot, text);
+      const result = await port.searchWorkspace(workspaceRoot, text, controller.signal);
       if (sequenceRef.current !== sequence) return;
       setState({ phase: "ready", result });
       setActiveIndex(0);
@@ -87,29 +95,30 @@ export default function WorkspaceSearch({
         phase: "error",
         message: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      if (pendingRef.current === controller) pendingRef.current = null;
     }
   };
 
   useEffect(() => {
     const sequence = ++sequenceRef.current;
     const text = query.trim();
-    if (!root || !text) {
-      setState({ phase: "idle" });
-      setOpen(false);
-      return;
-    }
+    // Remove old results immediately so Enter cannot open a stale match
+    // while the replacement query is still debouncing.
+    setState({ phase: "idle" });
+    setOpen(false);
+    if (!root || !text) return;
     timerRef.current = setTimeout(() => {
+      timerRef.current = null;
       void execute(root, text, sequence);
     }, SEARCH_DEBOUNCE_MS);
     return () => {
+      sequenceRef.current++;
+      pendingRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
     };
   }, [query, root]);
-
-  useEffect(() => () => {
-    sequenceRef.current += 1;
-    if (timerRef.current) clearTimeout(timerRef.current);
-  }, []);
 
   useEffect(() => {
     if (!open || dedicated) return;
@@ -154,8 +163,12 @@ export default function WorkspaceSearch({
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
-      if (open) {
+      if (open || timerRef.current !== null) {
         event.preventDefault();
+        sequenceRef.current++;
+        pendingRef.current?.abort();
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = null;
         setOpen(false);
       }
       return;

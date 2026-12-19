@@ -3,13 +3,17 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mathMarkdownExtension } from "./mathExtension";
 import {
   MathWidget,
   mathWidgetsExtension,
   planMathWidgets,
 } from "./mathWidgets";
+import { loadMathRenderer } from "./mathRender";
+
+// Exercise the synchronous, already-loaded path. Browser tests cover first use.
+beforeAll(loadMathRenderer);
 
 const createState = (
   doc: string,
@@ -179,7 +183,7 @@ describe("planMathWidgets", () => {
 
   it("keeps the widget planned under the cursor when revealSelection is false", () => {
     const state = createState("$x^2$ outside", [{ anchor: 2 }]);
-    const planned = planMathWidgets(state, undefined, undefined, [], {
+    const planned = planMathWidgets(state, undefined, undefined, {
       revealSelection: false,
     });
     expect(planned).toHaveLength(1);
@@ -209,6 +213,16 @@ describe("mathWidgetsExtension", () => {
     expect(widget?.querySelector(".katex")).not.toBeNull();
     expect(view.contentDOM.textContent).not.toContain("$x^2$");
     expect(atomicRanges(view)).toContainEqual({ from: 0, to: 5 });
+  });
+
+  it("renders case definitions and fenced math with their exact sources", () => {
+    const cases = "\\begin{cases}\n1 & x>0 \\\\\n0 & x\\le 0\n\\end{cases}";
+    const source = "x^2+\\frac{1}{2}";
+    const doc = cases + "\n\n~~~math\n" + source + "\n~~~\n\nend";
+    const view = createView(doc);
+    expect(planMathWidgets(view.state).map((entry) => entry.source)).toEqual([cases, source]);
+    expect(view.dom.querySelectorAll(".md-math-block .katex")).toHaveLength(2);
+    expect(view.state.doc.toString()).toBe(doc);
   });
 
   it("renders multiline BlockMath as a display widget in an EditorView", () => {
@@ -250,6 +264,18 @@ describe("mathWidgetsExtension", () => {
     view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
     expect(view.contentDOM.textContent).not.toContain("$first$");
     expect(view.dom.querySelectorAll(".md-math")).toHaveLength(2);
+  });
+
+  it("does not rescan math nodes for every IME update in plain text", () => {
+    const view = createView("$x$ and ordinary text");
+    const iterate = vi.spyOn(syntaxTree(view.state), "iterate");
+    for (const type of ["compositionstart", "compositionupdate", "compositionupdate"]) {
+      view.contentDOM.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+    }
+    expect(iterate).not.toHaveBeenCalled();
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    expect(iterate).toHaveBeenCalledOnce();
+    expect(view.dom.querySelectorAll(".md-math")).toHaveLength(1);
   });
 
   it("freezes the decorations while composing and recomputes at compositionend", () => {

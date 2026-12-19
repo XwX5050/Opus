@@ -11,6 +11,7 @@ describe("outlinePublisherExtension", () => {
   let view: EditorView | null;
   let published: ReadonlyArray<ReadonlyArray<OutlineHeading>>;
   let publishedDocs: Text[];
+  let complete: boolean[];
   let languageCompartment!: Compartment;
 
   beforeEach(() => {
@@ -20,6 +21,7 @@ describe("outlinePublisherExtension", () => {
     view = null;
     published = [];
     publishedDocs = [];
+    complete = [];
   });
 
   afterEach(() => {
@@ -37,9 +39,10 @@ describe("outlinePublisherExtension", () => {
         extensions: [
           languageCompartment.of(markdownLanguageExtension(syntax)),
           outlinePublisherExtension(
-            (headings, revision) => {
+            (headings, revision, done = true) => {
               published = [...published, headings];
               publishedDocs = [...publishedDocs, revision];
+              complete.push(done);
             },
             { debounceMs: 120, parseSliceMs: 20 },
           ),
@@ -56,6 +59,29 @@ describe("outlinePublisherExtension", () => {
 
     expect(published).toHaveLength(1);
     expect(published[0].map((heading) => heading.text)).toEqual(["One"]);
+  });
+
+  it("publishes a usable prefix before finishing a large outline and discards obsolete work", async () => {
+    const editor = createView("# First\n\n" + "paragraph text\n\n".repeat(12_000) + "# Last", "core");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(complete).toEqual([false]);
+    expect(published[0].map((item) => item.text)).toEqual(["First"]);
+    expect(publishedDocs[0]).toBe(editor.state.doc);
+    editor.dispatch({ changes: { from: 2, to: 7, insert: "Changed" } });
+    await vi.runAllTimersAsync();
+    expect(complete.at(-1)).toBe(true);
+    expect(published.at(-1)?.map((item) => item.text)).toEqual(["Changed", "Last"]);
+    expect(publishedDocs.slice(1).every((doc) => doc === editor.state.doc)).toBe(true);
+  });
+
+  it("defers parsing a pending outline until composition ends", async () => {
+    const editor = createView("# One");
+    editor.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(published).toHaveLength(0);
+    editor.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await vi.runAllTimersAsync();
+    expect(publishedDocs).toEqual([editor.state.doc]);
   });
 
   it("recomputes after a core→full language reconfigure without a pseudo Setext heading", async () => {

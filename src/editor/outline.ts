@@ -39,30 +39,6 @@ const directHeaderMarks = (node: SyntaxNode): SyntaxNode[] => {
   return marks;
 };
 
-const skipHorizontalSpace = (
-  state: EditorState,
-  from: number,
-  to: number,
-): number => {
-  let position = from;
-  while (position < to && /[ \t]/.test(state.sliceDoc(position, position + 1))) {
-    position += 1;
-  }
-  return position;
-};
-
-const trimEndPosition = (
-  state: EditorState,
-  from: number,
-  to: number,
-): number => {
-  let position = to;
-  while (position > from && /\s/.test(state.sliceDoc(position - 1, position))) {
-    position -= 1;
-  }
-  return position;
-};
-
 const readHeading = (
   state: EditorState,
   node: SyntaxNode,
@@ -70,22 +46,11 @@ const readHeading = (
   level: HeadingLevel,
 ): FlatHeading => {
   const marks = directHeaderMarks(node);
-  if (kind === "ATX") {
-    const opening = marks[0];
-    const closing = marks.length > 1 ? marks.at(-1) : undefined;
-    const rawStart = opening?.to ?? node.from;
-    const textFrom = skipHorizontalSpace(state, rawStart, node.to);
-    const rawEnd = closing?.from ?? node.to;
-    const textEnd = trimEndPosition(state, textFrom, rawEnd);
-    const text = state.sliceDoc(textFrom, textEnd).trim() || "无标题";
-    return { level, text, from: node.from, textFrom };
-  }
-
-  const underline = marks.at(-1);
-  const rawEnd = underline?.from ?? node.to;
-  const textEnd = trimEndPosition(state, node.from, rawEnd);
-  const textFrom = skipHorizontalSpace(state, node.from, textEnd);
-  const text = state.sliceDoc(textFrom, textEnd).trim() || "无标题";
+  const start = kind === "ATX" ? marks[0]?.to ?? node.from : node.from;
+  const closing = kind === "Setext" || marks.length > 1 ? marks.at(-1) : undefined;
+  const raw = state.sliceDoc(start, closing?.from ?? node.to);
+  const textFrom = start + (/^[ \t]*/.exec(raw)?.[0].length ?? 0);
+  const text = raw.trim() || "无标题";
   return { level, text, from: node.from, textFrom };
 };
 
@@ -94,12 +59,17 @@ const normalizedPathPart = (text: string): string =>
 
 export function extractOutline(
   state: EditorState,
+  through = state.doc.length,
 ): ReadonlyArray<OutlineHeading> {
   const flat: FlatHeading[] = [];
   syntaxTree(state).iterate({
+    to: through,
     enter(reference) {
+      if (reference.name === "Paragraph" || reference.name === "FencedCode" ||
+          reference.name === "CodeBlock" || reference.name === "Table") return false;
       const match = headingNode.exec(reference.name);
       if (!match) return;
+      if (reference.to > through) return false;
       flat.push(
         readHeading(
           state,
@@ -114,6 +84,7 @@ export function extractOutline(
 
   const roots: MutableOutlineHeading[] = [];
   const stack: MutableOutlineHeading[] = [];
+  const path: string[] = [];
   const occurrences = new Map<string, number>();
 
   for (const heading of flat) {
@@ -122,10 +93,10 @@ export function extractOutline(
       stack[stack.length - 1].level >= heading.level
     ) {
       stack.pop();
+      path.pop();
     }
-    const pathKey = [...stack.map((entry) => entry.text), heading.text]
-      .map(normalizedPathPart)
-      .join("\u001f");
+    path.push(normalizedPathPart(heading.text));
+    const pathKey = path.join("\u001f");
     const occurrence = (occurrences.get(pathKey) ?? 0) + 1;
     occurrences.set(pathKey, occurrence);
     const next: MutableOutlineHeading = {

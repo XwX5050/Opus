@@ -1,10 +1,11 @@
 import type { Input, PartialParse } from "@lezer/common";
 import type { BlockContext, Line, MarkdownExtension } from "@lezer/markdown";
+import { readLineFromInput } from "./markdownInput";
 
 export const FrontMatter = "FrontMatter";
 
 const openingDelimiter = /^---[\t ]*\r?$/;
-const closingDelimiter = /^[\t ]*(?:---|\.\.\.)[\t ]*\r?$/;
+const closingDelimiter = /^[\t ]*(?:---|\.\.\.)[\t ]*$/;
 
 // YAML frontmatter blocks are small in practice; bounding the closing scan
 // keeps the block parser inside CodeMirror's incremental parse time budget
@@ -25,17 +26,12 @@ const findClosingDelimiter = (
   let scanned = 0;
   while (lineStart < input.length && scanned < maxFrontMatterLines) {
     scanned += 1;
-    let lineEnd = lineStart;
-    while (lineEnd < input.length && input.read(lineEnd, lineEnd + 1) !== "\n") {
-      lineEnd += 1;
+    const line = readLineFromInput(input, lineStart);
+    if (!line) break;
+    if (closingDelimiter.test(line.text)) {
+      return { lineStart, delimiterTo: lineStart + line.text.length };
     }
-    const text = input.read(lineStart, lineEnd);
-    if (closingDelimiter.test(text)) {
-      const delimiterTo =
-        lineStart + (text.endsWith("\r") ? text.length - 1 : text.length);
-      return { lineStart, delimiterTo };
-    }
-    lineStart = lineEnd + 1;
+    lineStart = line.nextLineStart;
   }
   return null;
 };

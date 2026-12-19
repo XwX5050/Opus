@@ -145,6 +145,29 @@ test("keeps the 36px activity rail and adapts the welcome layout at three widths
 });
 
 
+test("shows the highlighted match in a long Unicode line inside the sidebar", async ({ page }) => {
+  await seed(page, {
+    files: [{ path: "/docs/long.md", text: "词".repeat(5000) + "🌿Hello" + "尾".repeat(200) }],
+    workspace: { path: "/docs", title: "docs" },
+    session: { recent: [], openPaths: [], activePath: null, workspacePath: "/docs" },
+  });
+  await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "搜索" }).click();
+  await page.getByRole("combobox", { name: "工作区全文搜索" }).fill("hello");
+  const hit = page.getByRole("option").locator(".workspace-search-hit");
+  await expect(hit).toHaveText("Hello");
+  const fits = await hit.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const line = el.closest(".workspace-search-line")!.getBoundingClientRect();
+    return { left: rect.left - line.left, right: line.right - rect.right, width: line.width };
+  });
+  expect(fits.left).toBeGreaterThanOrEqual(0);
+  expect(fits.right, JSON.stringify(fits)).toBeGreaterThanOrEqual(0);
+  await hit.click();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe("Hello");
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
+});
+
 test("switches workspace views and opens or creates files from the native file dialog", async ({
   page,
 }) => {

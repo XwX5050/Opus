@@ -455,7 +455,11 @@ export default function PresentationOverlay(
     if (!root) return;
     const onLoad = debounce(() => remeasure(), LOAD_DEBOUNCE_MS);
     root.addEventListener("load", onLoad, true);
-    return () => root.removeEventListener("load", onLoad, true);
+    root.addEventListener("opus-math-ready", onLoad);
+    return () => {
+      root.removeEventListener("load", onLoad, true);
+      root.removeEventListener("opus-math-ready", onLoad);
+    };
   }, [remeasure]);
 
   // Re-plan when the markdown prop changes (rare), keeping the position.

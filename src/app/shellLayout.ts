@@ -413,12 +413,16 @@ export const activeHeadingIdAt = (
   headings: ReadonlyArray<OutlineHeading>,
   offset: number,
 ): string | null => {
-  let active: string | null = null;
-  for (const heading of headings) {
-    if (heading.from > offset) break;
-    active = heading.id;
+  // flattenOutline preserves document order. Find the first heading below
+  // the viewport, even when scrolling near the end of a very large file.
+  let low = 0;
+  let high = headings.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (headings[middle].from <= offset) low = middle + 1;
+    else high = middle;
   }
-  return active;
+  return low === 0 ? null : headings[low - 1].id;
 };
 
 export interface EditorScrollState {

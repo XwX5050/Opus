@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
+import { normalizeRanges } from "./previewRanges";
 
 export type TableAlignment = "default" | "left" | "center" | "right";
 
@@ -60,34 +61,6 @@ export const serializeTableCell = (text: string): string =>
     .replace(/(\\*)\|/g, (_pipe, backslashes: string) =>
       `${"\\".repeat(backslashes.length * 2 + 1)}|`,
     );
-
-const normalizeRanges = (
-  docLength: number,
-  ranges: readonly TableRange[] | undefined,
-): TableRange[] => {
-  if (docLength === 0) return [];
-  const requested = ranges ?? [{ from: 0, to: docLength }];
-  const normalized = requested
-    .map((range) => {
-      let from = Math.max(0, Math.min(range.from, range.to, docLength));
-      let to = Math.max(0, Math.min(Math.max(range.from, range.to), docLength));
-      if (from === to) {
-        if (to < docLength) to += 1;
-        else from -= 1;
-      }
-      return { from, to };
-    })
-    .filter(({ from, to }) => from >= 0 && to > from)
-    .sort((left, right) => left.from - right.from || left.to - right.to);
-
-  const merged: { from: number; to: number }[] = [];
-  for (const range of normalized) {
-    const previous = merged.at(-1);
-    if (previous && range.from <= previous.to) previous.to = Math.max(previous.to, range.to);
-    else merged.push({ ...range });
-  }
-  return merged;
-};
 
 const normalizeCellLimit = (maxCells: number | undefined) =>
   maxCells === undefined

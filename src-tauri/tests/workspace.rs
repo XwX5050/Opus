@@ -360,6 +360,57 @@ fn search_markdown_matches_saved_lines_case_insensitively() {
 }
 
 #[test]
+fn search_matches_editor_offsets_for_bom_crlf_and_standalone_cr() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.md");
+    let text = "\u{feff}The test chapter.\r\n🌿test\rlast test\r\n";
+    std::fs::write(&path, text).unwrap();
+    let result = search_markdown(dir.path(), "test").unwrap();
+    let positions: Vec<_> = result
+        .matches
+        .iter()
+        .map(|hit| (hit.line, hit.column))
+        .collect();
+    assert_eq!(positions, vec![(1, 4), (2, 1), (3, 5)]);
+    assert_eq!(result.matches[0].text, "The test chapter.");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn search_markdown_bounds_repeated_hits_on_a_long_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = format!("{}{}", "x".repeat(65_536), "🌿Hello".repeat(200));
+    std::fs::write(dir.path().join("long.md"), &line).unwrap();
+    let result = search_markdown(dir.path(), "hello").unwrap();
+    assert_eq!(result.matches.len(), 200);
+    let bytes = serde_json::to_vec(&result).unwrap().len();
+    assert!(bytes < 128 * 1024, "search response is {bytes} bytes");
+    for (i, hit) in result.matches.iter().enumerate() {
+        assert_eq!(hit.column, 65_537 + i * 6);
+        assert_eq!(hit.line, 1);
+        assert!(hit.text.starts_with('…'));
+        assert!(hit.text.chars().count() <= 160);
+        let offset = hit.preview_column.unwrap();
+        assert_eq!(
+            hit.text.chars().skip(offset).take(5).collect::<String>(),
+            "Hello"
+        );
+    }
+}
+
+#[test]
+fn search_markdown_preserves_original_columns_when_lowercase_expands() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("unicode.md"), "İ🌿Hello İHELLO").unwrap();
+    let result = search_markdown(dir.path(), "hello").unwrap();
+    assert_eq!(result.matches[0].column, 2);
+    assert_eq!(result.matches[1].column, 9);
+    let dotted = search_markdown(dir.path(), "İ").unwrap();
+    assert_eq!(dotted.matches[0].match_length, 1);
+    assert_eq!(dotted.matches[1].column, 8);
+}
+
+#[test]
 fn search_markdown_handles_empty_queries_invalid_utf8_and_result_limits() {
     let (_dir, root) = populated_root();
     assert!(search_markdown(&root, " \n ").unwrap().matches.is_empty());

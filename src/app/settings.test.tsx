@@ -57,6 +57,34 @@ beforeEach(() => {
 });
 
 describe("settings: category navigation", () => {
+  it("waits for the translation panel before accessing the credential store", async () => {
+    const user = userEvent.setup();
+    const port = new MemoryDocumentPort(new Map(), {
+      translationKeys: { custom: "sk-test" },
+    });
+    const hasKey = vi.spyOn(port, "hasTranslationKey");
+    const protection = vi.spyOn(port, "translationKeyProtection");
+    render(<AppShell port={port} />);
+    await user.click(screen.getAllByRole("button", { name: "设置" })[0]);
+    const dialog = within(screen.getByRole("dialog", { name: "设置" }));
+    const tab = (name: string) => dialog.getByRole("tab", { name });
+
+    await user.click(dialog.getByRole("radio", { name: "浅色" }));
+    await user.click(tab("编辑器"));
+    await user.click(tab("关于"));
+    expect(hasKey).not.toHaveBeenCalled();
+    expect(protection).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowUp}");
+    expect(await dialog.findByPlaceholderText("已保存")).toHaveValue("");
+    expect(hasKey).toHaveBeenCalledWith("custom");
+    await user.click(tab("外观"));
+    await user.click(tab("翻译"));
+    expect(dialog.getByRole("button", { name: "清除" })).toBeEnabled();
+    expect(hasKey).toHaveBeenCalledTimes(1);
+    expect(protection).toHaveBeenCalledTimes(1);
+  });
+
   it("shows only the selected category panel", async () => {
     const user = userEvent.setup();
     render(<AppShell port={new MemoryDocumentPort(new Map())} />);
@@ -925,6 +953,28 @@ describe("settings: translation", () => {
       port,
     };
   };
+
+  it("shares pending credential checks across quick category changes", async () => {
+    const port = new MemoryDocumentPort(new Map(), {
+      translationKeys: { custom: "sk-test" },
+      translationKeyProtection: "file",
+    });
+    const hasKey = vi.spyOn(port, "hasTranslationKey");
+    const protection = vi.spyOn(port, "translationKeyProtection");
+    const { dialog } = renderTranslationDialog(
+      DEFAULT_TRANSLATION_SETTINGS,
+      vi.fn(),
+      port,
+    );
+
+    // Return before either promise has settled.
+    fireEvent.click(within(dialog).getByRole("tab", { name: "关于" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "翻译" }));
+    expect(hasKey).toHaveBeenCalledTimes(1);
+    expect(protection).toHaveBeenCalledTimes(1);
+    expect(await within(dialog).findByPlaceholderText("已保存")).toHaveValue("");
+    expect(await within(dialog).findByText(/系统凭据存储不可用/)).toBeVisible();
+  });
 
   it("renders the translation category and its fields", () => {
     const { dialog } = renderTranslationDialog();

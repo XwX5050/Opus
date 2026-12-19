@@ -55,7 +55,11 @@ export interface DirectoryEntry {
 export interface WorkspaceSearchMatch {
   readonly path: string;
   readonly line: number;
+  /** Zero-based Unicode code point offset in the original line. */
   readonly column: number;
+  /** Offset within text when leading context was replaced by an ellipsis. */
+  readonly previewColumn?: number;
+  /** Original line or a preview containing the entire match. */
   readonly text: string;
   readonly matchLength: number;
 }
@@ -68,6 +72,8 @@ export interface WorkspaceSearchResult {
 export interface TranslateSegmentsOptions {
   readonly signal?: AbortSignal;
   readonly runId?: string;
+  /** Ephemeral, uncommitted plain text from a single-segment request. */
+  readonly onPreview?: (text: string) => void;
 }
 
 export interface DocumentPort {
@@ -85,7 +91,7 @@ export interface DocumentPort {
   closeWorkspace(): Promise<void>;
   listDirectory(root: string, relative: string): Promise<ReadonlyArray<DirectoryEntry>>;
   /** Searches saved Markdown lines under the currently opened workspace root. */
-  searchWorkspace(root: string, query: string): Promise<WorkspaceSearchResult>;
+  searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult>;
   createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry>;
   renameEntry(root: string, from: string, toName: string): Promise<DirectoryEntry>;
   /**

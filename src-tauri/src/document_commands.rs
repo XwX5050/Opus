@@ -334,16 +334,23 @@ pub fn close_workspace_impl(anchor: &SharedWorkspaceAnchor) {
 }
 
 #[tauri::command]
-pub fn open_workspace(
+pub(crate) fn open_workspace(
+    search: tauri::State<'_, workspace::WorkspaceSearch>,
     anchor: tauri::State<'_, SharedWorkspaceAnchor>,
     root: PathBuf,
 ) -> Result<WorkspaceRootInfo, CommandError> {
-    open_workspace_impl(&anchor, root)
+    let result = open_workspace_impl(&anchor, root)?;
+    search.clear();
+    Ok(result)
 }
 
 #[tauri::command]
-pub fn close_workspace(anchor: tauri::State<'_, SharedWorkspaceAnchor>) {
+pub(crate) fn close_workspace(
+    search: tauri::State<'_, workspace::WorkspaceSearch>,
+    anchor: tauri::State<'_, SharedWorkspaceAnchor>,
+) {
     close_workspace_impl(&anchor);
+    search.clear();
 }
 
 pub fn list_directory_impl(
@@ -374,20 +381,31 @@ pub fn search_workspace_impl(
 }
 
 #[tauri::command]
-pub async fn search_workspace(
+pub(crate) async fn search_workspace(
+    search: tauri::State<'_, workspace::WorkspaceSearch>,
+    search_id: Option<String>,
     anchor: tauri::State<'_, SharedWorkspaceAnchor>,
     root: PathBuf,
     query: String,
 ) -> Result<WorkspaceSearchResult, CommandError> {
     assert_workspace_anchored(&anchor, &root)?;
+    let run = search.start(search_id.unwrap_or_default());
     tauri::async_runtime::spawn_blocking(move || {
-        workspace::search_markdown(&root, &query).map_err(map_workspace_error)
+        run.search(&root, &query).map_err(map_workspace_error)
     })
     .await
     .map_err(|error| CommandError {
         code: "io".into(),
         message: format!("workspace search failed: {error}"),
     })?
+}
+
+#[tauri::command]
+pub(crate) fn cancel_workspace_search(
+    search: tauri::State<'_, workspace::WorkspaceSearch>,
+    search_id: String,
+) {
+    search.cancel(&search_id);
 }
 
 pub fn create_markdown_file_impl(

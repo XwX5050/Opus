@@ -87,7 +87,7 @@ const countMatches = (text: string, re: RegExp): number =>
  * digits, punctuation, Markdown delimiters, and `⟪n⟫` placeholder tokens).
  */
 export function hasTranslatableLetters(text: string): boolean {
-  return countMatches(text, LETTER_RE) > 0;
+  return /\p{L}/u.test(text);
 }
 
 /**
@@ -102,21 +102,21 @@ export function isLikelyTargetLanguage(
   targetLanguage: string,
 ): boolean {
   const target = targetLanguage.toLowerCase().trim();
-  const totalLetters = countMatches(text, LETTER_RE);
-  if (totalLetters === 0) return false;
-
-  const cjk = countMatches(text, CJK_RE);
-  const kana = countMatches(text, KANA_RE);
-  const hangul = countMatches(text, HANGUL_RE);
-  const latin = countMatches(text, LATIN_RE);
-
+  // The common case is a source paragraph with no target-script letters.
+  // Avoid allocating a match for every letter in every script on that path.
+  const enough = (part: number, percent: number) => {
+    if (part === 0) return false;
+    const total = countMatches(text, LETTER_RE);
+    return total > 0 && atLeastPercent(part, total, percent);
+  };
   if (target.includes("中") || target.includes("汉语") || target.includes("chinese")) {
-    return atLeastPercent(cjk, totalLetters, 70);
+    return enough(countMatches(text, CJK_RE), 70);
   }
   if (target.includes("日") || target.includes("japanese")) {
     // Kanji-only Japanese is indistinguishable from Chinese: require kana
     // before treating CJK-heavy text as Japanese.
-    return kana > 0 && atLeastPercent(cjk + kana, totalLetters, 70);
+    const kana = countMatches(text, KANA_RE);
+    return kana > 0 && enough(countMatches(text, CJK_RE) + kana, 70);
   }
   if (
     target.includes("韩") ||
@@ -124,10 +124,10 @@ export function isLikelyTargetLanguage(
     target.includes("조선어") ||
     target.includes("korean")
   ) {
-    return atLeastPercent(hangul, totalLetters, 70);
+    return enough(countMatches(text, HANGUL_RE), 70);
   }
   if (LATIN_TARGET_NAMES.some((name) => target.includes(name))) {
-    return atLeastPercent(latin, totalLetters, 95);
+    return enough(countMatches(text, LATIN_RE), 95);
   }
   return false;
 }

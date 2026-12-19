@@ -80,6 +80,17 @@
   color: var(--text-primary);
 }
 
+/* Clip the start of long context, keeping the text beside the hit. The
+   inner bdi preserves the source direction independently of the ellipsis. */
+.workspace-search-prefix {
+  display: inline-block;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  direction: rtl;
+}
+
 .workspace-search .workspace-search-line mark.workspace-search-hit {
   padding: 0 1px;
   border-radius: var(--radius-small);

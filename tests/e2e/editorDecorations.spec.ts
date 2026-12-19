@@ -45,6 +45,48 @@ const seed = async (page: Page, spec: E2eFixtureSpec = fixture) => {
   await page.locator(".cm-content").waitFor();
 };
 
+test("standalone equations leave no empty lines for the widget buffers", async ({ page }) => {
+  await seed(page, {
+    ...fixture,
+    files: [{ path: "/docs/decorations.md", text: "Text\n\n$$x+1$$\n\n$$\nx+2\n$$\n\nTail" }],
+  });
+  await expect(page.locator(".md-math-block .katex")).toHaveCount(2);
+  await page.evaluate(() => document.fonts.ready);
+  const padding = await page.locator(".md-math-block").evaluateAll((equations) =>
+    equations.map((el) => el.closest(".cm-line")!.clientHeight - el.clientHeight),
+  );
+  for (const extra of padding) expect(extra).toBeLessThan(12);
+});
+
+test("loads math only on first use and ignores widgets removed while the renderer loads", async ({ page }) => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let requests = 0;
+  await page.route("**/src/editor/katexRenderer.ts*", async (route) => {
+    requests++;
+    await hold;
+    await route.continue();
+  });
+  try {
+    await seed(page, fixture);
+    expect(requests).toBe(0);
+    const content = page.locator(".cm-content");
+    await content.focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Old $x$ and $y$ end");
+    await expect(page.locator(".md-math-pending")).toHaveCount(2);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("New $\\ce{H2O}$ end");
+    release();
+    await expect(page.locator(".katex")).toHaveCount(1);
+    expect(requests).toBe(1);
+    await expect(page.locator(".md-math")).toHaveAttribute("aria-label", "LaTeX 公式：\\ce{H2O}");
+    await expect(page.locator(".md-math-error")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
 /** Headings on the document's first lines: no margin above to hang into. */
 const firstLineHeadingFixture: E2eFixtureSpec = {
   files: [

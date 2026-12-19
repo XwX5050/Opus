@@ -19,11 +19,12 @@ vi.mock("@tauri-apps/plugin-process", () => ({
 const updateOffer = (
   version: string,
   downloadAndInstall: () => Promise<void> = vi.fn(async () => {}),
-) => ({ version, downloadAndInstall }) as unknown as Update;
+) => ({ rid: 42, version, downloadAndInstall }) as unknown as Update;
 
+const invoke = vi.fn();
 const stubTauriBridge = () => {
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
-    value: {},
+    value: { invoke },
     configurable: true,
   });
 };
@@ -33,6 +34,7 @@ const unstubTauriBridge = () => {
 };
 
 beforeEach(() => {
+  invoke.mockReset().mockResolvedValue(false);
   vi.mocked(pluginCheck).mockReset();
   vi.mocked(pluginRelaunch).mockReset();
 });
@@ -121,7 +123,8 @@ describe("checkUpdate", () => {
     expect(pluginCheck).toHaveBeenCalledOnce();
   });
 
-  it("offers the new version with a download-and-install passthrough", async () => {
+  it.each(["Macintosh", "Windows", "Linux"])("keeps the public %s installer", async (agent) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
     vi.stubEnv("DEV", false);
     stubTauriBridge();
     const downloadAndInstall = vi.fn(async () => {});
@@ -133,6 +136,11 @@ describe("checkUpdate", () => {
     if (result.status !== "update") return;
     expect(result.offer.version).toBe("0.2.0");
     await result.offer.downloadAndInstall();
+    if (agent === "Macintosh") {
+      expect(invoke).toHaveBeenCalledWith("try_install_local_update", { rid: 42 }, undefined);
+    } else {
+      expect(invoke).not.toHaveBeenCalled();
+    }
     expect(downloadAndInstall).toHaveBeenCalledOnce();
   });
 
@@ -202,6 +210,32 @@ describe("AppShell update dialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "立即更新" }));
     expect(downloadAndInstall).toHaveBeenCalledOnce();
     await waitFor(() => expect(pluginRelaunch).toHaveBeenCalledOnce());
+  });
+
+  it("only installs a personal Mac update on confirmation and never falls back after a signing error", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    const user = userEvent.setup();
+    const ordinaryInstall = vi.fn(async () => {});
+    vi.mocked(pluginCheck).mockResolvedValue(updateOffer("2.0.0", ordinaryInstall));
+    const port = new MemoryDocumentPort(new Map());
+    const flush = vi.spyOn(port, "flushSession");
+    render(<AppShell port={port} />);
+    const install = await screen.findByRole("button", { name: "立即更新" });
+    expect(invoke).not.toHaveBeenCalled();
+    invoke.mockRejectedValueOnce("local-signing-failed");
+    await user.click(install);
+    expect(await screen.findByRole("alert")).toHaveTextContent("本机签名失败");
+    expect(install).toBeEnabled();
+    expect(pluginRelaunch).not.toHaveBeenCalled();
+    expect(ordinaryInstall).not.toHaveBeenCalled();
+
+    invoke.mockResolvedValueOnce(true);
+    await user.click(install);
+    await waitFor(() => expect(pluginRelaunch).toHaveBeenCalledOnce());
+    expect(invoke).toHaveBeenCalledWith("try_install_local_update", { rid: 42 }, undefined);
+    expect(flush).toHaveBeenCalledBefore(vi.mocked(pluginRelaunch));
+    expect(ordinaryInstall).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows the downloading state until the install finishes", async () => {

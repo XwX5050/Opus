@@ -2,7 +2,7 @@
  * Inline code/math placeholder protection for translatable chunks.
  *
  * Inline spans — backtick-delimited code (`` `code` ``, including
- * multi-backtick spans like ```` `` `x` `` ````) and single-dollar math
+ * multi-backtick spans like ```` `` `x` `` ````) and inline math
  * (`$x^2$`) — are swapped for opaque ⟪n⟫ tokens before a chunk goes to the
  * model, then restored from the translated reply. The model cannot
  * sensibly translate an opaque token, so code identifiers and math stay
@@ -28,6 +28,8 @@
  * translation and typically forces that chunk onto the un-protected
  * fallback path — a vanishingly rare case that always degrades safely.
  */
+
+import { matchInlineMath } from "../editor/mathSyntax";
 
 export interface InlineSpan {
   /** Stable numeric id; `placeholder` renders from it. */
@@ -66,6 +68,7 @@ const findCodeSpanCloser = (
 ): number => {
   let cursor = from;
   while (cursor < text.length) {
+    if (text[cursor] === "\n" || text[cursor] === "\r") return -1;
     if (text[cursor] !== "`") {
       cursor += 1;
       continue;
@@ -78,62 +81,6 @@ const findCodeSpanCloser = (
   return -1;
 };
 
-const isMathWhitespace = (char: string | undefined): boolean =>
-  char === " " || char === "\t" || char === "\n" || char === "\r";
-
-/**
- * Mirrors `mathSyntax.ts`'s `isDigitCode`: a closing `$` directly followed by
- * a digit most likely belongs to currency ("$5 and $6", "$5到$10元",
- * "$10 to $20") rather than to inline math. Chinese ideographs immediately
- * after a formula ("其中$x$是变量，$y$表示输出") must remain allowed to close it.
- */
-const isPriceLike = (char: string | undefined): boolean => {
-  if (char === undefined) return false;
-  const code = char.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 0xff10 && code <= 0xff19);
-};
-
-const isEscapedAt = (text: string, index: number): boolean => {
-  let backslashes = 0;
-  for (let cursor = index - 1; cursor >= 0 && text[cursor] === "\\"; cursor -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-};
-
-/**
- * Index of the next lone `$` at or after `from`, or -1. Dollars inside a `$$`
- * run, escaped `\$`, or price-like / whitespace-padded currency delimiters
- * never close an inline math span, mirroring `mathExtension.ts`.
- */
-const findInlineMathCloser = (text: string, from: number): number => {
-  let cursor = from;
-  while (cursor < text.length) {
-    const ch = text[cursor];
-    if (ch === "\n" || ch === "\r") return -1;
-    if (ch === "\\") {
-      cursor += 2;
-      continue;
-    }
-    if (ch !== "$") {
-      cursor += 1;
-      continue;
-    }
-    if (text[cursor + 1] === "$") {
-      while (text[cursor] === "$") cursor += 1;
-      continue;
-    }
-    if (
-      !isMathWhitespace(text[cursor - 1]) &&
-      !isPriceLike(text[cursor + 1])
-    ) {
-      return cursor;
-    }
-    cursor += 1;
-  }
-  return -1;
-};
-
 /**
  * Scans a translatable segment and swaps every well-formed inline code or
  * math span for an opaque ⟪n⟫ token. Unmatched backticks or dollars pass
@@ -142,6 +89,7 @@ const findInlineMathCloser = (text: string, from: number): number => {
  */
 export function protectInlineSpans(text: string): ProtectedText {
   const spans: InlineSpan[] = [];
+  if (!/[`$]|\\\(/.test(text)) return { text, spans };
   // Number generated placeholders past any literal ⟪n⟫ tokens already in the
   // input, keeping the generated and pre-existing token spaces disjoint.
   let nextIndex = 1;
@@ -177,36 +125,22 @@ export function protectInlineSpans(text: string): ProtectedText {
       index = run + 1;
       continue;
     }
-    if (char === "$") {
-      if (isEscapedAt(text, index)) {
-        result += "$";
-        index += 1;
-        continue;
-      }
-      if (text[index + 1] === "$") {
-        // A `$$` run is display-math material and stays literal. Emitting
-        // both dollars together stops the pair's second dollar from being
-        // read as an inline-math opener that would swallow the text between
-        // it and a later unrelated dollar.
-        result += "$$";
-        index += 2;
-        continue;
-      }
-      if (!isMathWhitespace(text[index + 1])) {
-        // A single dollar opens an inline-math pair closed by the next lone
-        // dollar; a `$$` run in between is display-math material, never a
-        // close.
-        const closer = findInlineMathCloser(text, index + 1);
-        const content = closer === -1 ? "" : text.slice(index + 1, closer);
-        if (closer !== -1 && !content.includes("\n")) {
-          spans.push({
-            index: nextIndex,
-            placeholder: placeholderFor(nextIndex),
-            original: text.slice(index, closer + 1),
-          });
-          nextIndex += 1;
-          result += spans[spans.length - 1].placeholder;
-          index = closer + 1;
+    if (char === "$" || (char === "\\" && text[index + 1] === "(")) {
+      const match = matchInlineMath(text, index);
+      if (match) {
+        let end = match.to;
+        // Keep a touching run of formulas together so the model cannot
+        // separate them or swap the order of their placeholders.
+        while (text[end] === "$") {
+          const adjacent = matchInlineMath(text, end, text.length, true);
+          if (!adjacent) break;
+          end = adjacent.to;
+        }
+        if (text[end] !== "$" || match.delimiter !== "$") {
+          const placeholder = placeholderFor(nextIndex);
+          spans.push({ index: nextIndex++, placeholder, original: text.slice(index, end) });
+          result += placeholder;
+          index = end;
           continue;
         }
       }

@@ -1,5 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { detectPathPlatform } from "../document/platform";
 
 export interface UpdateOffer {
   readonly version: string;
@@ -63,7 +65,17 @@ export const checkUpdate = async (): Promise<UpdateCheckResult> => {
         status: "update",
         offer: {
           version: update.version,
-          downloadAndInstall: () => update.downloadAndInstall(),
+          downloadAndInstall: async () => {
+            if (detectPathPlatform() === "macos") {
+              // Only a public build opts out. Never retry a failed local
+              // installation through the ordinary (identity-changing) path.
+              const installed = await invoke<boolean>("try_install_local_update", {
+                rid: update.rid,
+              });
+              if (installed) return;
+            }
+            await update.downloadAndInstall();
+          },
         },
       };
     } catch (error) {

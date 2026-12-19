@@ -66,6 +66,71 @@ const editorContent = (page: Page) => page.locator(".cm-content");
 const translationCallCount = (page: Page) =>
   page.evaluate(() => window.__E2E_PORT__?.translationCallCount ?? -1);
 
+test("previews the first streamed answer without rewriting the editor or committing after cancel", async ({ page }) => {
+  await seed(page, {
+    files: [{ path: "/docs/live.md", text: "The original sentence." }],
+    session: sessionWithTranslation("/docs/live.md"),
+  });
+  await seedTranslationKey(page);
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.translateSegments = async (_settings, _texts, options) => {
+      options?.onPreview?.("第一段正在生成");
+      return new Promise<string[]>((resolve) => {
+        options?.signal?.addEventListener("abort", () => {
+          options.onPreview?.("过期内容");
+          resolve(["旧翻译"]);
+        });
+      });
+    };
+  });
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await page.getByRole("button", { name: "翻译文档", exact: true }).click();
+  await expect(page.locator(".translation-banner")).toContainText("第一段正在生成");
+  await expect(editorContent(page)).toContainText("The original sentence.");
+  await page.locator(".translation-banner button").click();
+  await expect(page.locator(".translation-banner")).toHaveCount(0);
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
+  await expect(editorContent(page)).toContainText("The original sentence.");
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+test("keeps the same section onscreen as shorter translations replace the paragraphs above", async ({ page }) => {
+  const text = Array.from({ length: 90 }, (_, i) =>
+    "Section " + i + " " + "This paragraph is long enough to wrap on several lines. ".repeat(7),
+  ).join("\n\n");
+  await seed(page, {
+    files: [{ path: "/docs/long.md", text }],
+    session: sessionWithTranslation("/docs/long.md"),
+  });
+  await seedTranslationKey(page);
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await expect(page.locator(".outline-rail")).toHaveCSS("width", "300px");
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.translateSegments = async (_settings, texts) => {
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      return texts.map((s) => s.replace(/^Section (\d+)[^\n]*/, "Section $1 译文"));
+    };
+    const scroller = document.querySelector<HTMLElement>(".cm-scroller")!;
+    scroller.scrollTop = Math.round(scroller.scrollHeight / 2);
+  });
+  const section = () => page.locator(".cm-scroller").evaluate((scroller) => {
+    const top = scroller.getBoundingClientRect().top;
+    const row = [...scroller.querySelectorAll(".cm-line")].find((el) =>
+      el.getBoundingClientRect().bottom > top && el.textContent?.startsWith("Section "),
+    );
+    return Number(row?.textContent?.split(" ")[1]);
+  });
+  await expect.poll(section).toBeGreaterThan(25);
+  const start = await section();
+  await page.getByRole("button", { name: "翻译文档", exact: true }).click();
+  await expect(editorContent(page)).toContainText("译文");
+  await expect(page.locator(".translation-banner")).toHaveCount(0);
+  await expect.poll(async () => Math.abs(await section() - start)).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "显示原文", exact: true }).click();
+  await expect(editorContent(page)).not.toContainText("译文");
+  await expect.poll(async () => Math.abs(await section() - start)).toBeLessThanOrEqual(1);
+});
+
 /** Frontmatter, ordinary paragraphs, and a fenced code block. */
 const documentSource = [
   "---",

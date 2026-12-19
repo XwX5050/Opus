@@ -72,6 +72,12 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 # Pinned to the exact versions wry already locks so the types line up with
 # the webview handles tauri hands over in `with_webview`.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The personal updater stages Tauri's .app.tar.gz on the app's volume.
+flate2 = "1"
+libc = "0.2"
+plist = "1"
+semver = "1"
+tar = "0.4"
 # Login Keychain, through security-framework 3 (already locked in the tree by
 # tauri's own macOS dependencies).
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }

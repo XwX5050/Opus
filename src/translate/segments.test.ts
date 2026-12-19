@@ -510,14 +510,27 @@ describe("splitMarkdownSegments", () => {
     expect(segments.at(-1)).toEqual({ kind: "translatable", text: "text\n" });
   });
 
-  it("treats one-line $$...$$ as ordinary translatable text", () => {
+  it("protects standalone one-line display equations", () => {
     const doc = "$$ E = mc^2 $$\n\nmore\n";
     const segments = splitMarkdownSegments(doc);
     expect(segments[0]).toEqual({
-      kind: "translatable",
+      kind: "protected",
       text: "$$ E = mc^2 $$\n",
     });
     expect(segments.at(-1)).toEqual({ kind: "translatable", text: "more\n" });
+  });
+
+  it.each([
+    "\\[\n\\text{meaning} = x\n\\]",
+    "\\begin{align}\nx &= 1 % \\end{align}\n\\end{align}",
+    "> $$\n> \\text{value}\n> $$",
+    "$$x=y\n+\\text{value}$$",
+  ])("keeps the display block intact in translation and slides: %s", (math) => {
+    const doc = "Before\n" + math + "\nAfter\n";
+    const segments = splitMarkdownSegments(doc);
+    expect(joined(segments)).toBe(doc);
+    expect(texts(segments, "translatable")).toEqual(["Before\n", "After\n"]);
+    expect(splitNaturalBlocks(doc)).toEqual(["Before", math, "After"]);
   });
 
   it("does not treat prose such as `$$ 500 元/人` as a math block", () => {
@@ -626,6 +639,13 @@ describe("splitMarkdownSegments", () => {
 });
 
 describe("subdivideSegment", () => {
+  it("never splits a supplementary character at the request boundary", () => {
+    const text = "a".repeat(599) + "💡" + "b".repeat(50);
+    const chunks = subdivideSegment(text);
+    expect(chunks.join("")).toBe(text);
+    expect(chunks[0]).toBe("a".repeat(599));
+    expect(chunks[1].startsWith("💡")).toBe(true);
+  });
   it("returns the text unchanged when it fits the limit", () => {
     const text = "a\nb\n" + "c".repeat(100) + "\n";
     expect(subdivideSegment(text)).toEqual([text]);

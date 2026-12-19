@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ClipboardImageInput, DocumentPort } from "../document/DocumentPort";
 import { detectPathPlatform } from "../document/platform";
@@ -18,14 +17,10 @@ import FileQuickSwitcher from "./FileQuickSwitcher";
 import MarkdownEditor, {
   type EditorImageDrop,
   type MarkdownEditorHandle,
-  type OutlineNavigationRequest,
   type TableFocusRequest,
 } from "../editor/MarkdownEditor";
 import OutlinePanel from "../editor/OutlinePanel";
-import {
-  collectOutlineParentIds,
-  type OutlineHeading,
-} from "../editor/outline";
+import { useDocumentOutline } from "./useDocumentOutline";
 import { REDUCED_SYNTAX_MIN_LENGTH } from "../editor/performanceMode";
 import { useAutomaticPerformanceMode } from "./usePerformanceMode";
 import RecoveryDialog from "../recovery/RecoveryDialog";
@@ -49,6 +44,7 @@ import SettingsDialog from "./SettingsDialog";
 import TabList from "./TabList";
 import WelcomeScreen from "./WelcomeScreen";
 import WorkspaceSearch from "./WorkspaceSearch";
+import { useSearchNavigation } from "./useSearchNavigation";
 import WindowControls, {
   isWindowsNative,
   WindowResizeHandles,
@@ -146,7 +142,6 @@ export interface AppShellProps {
   onDismissExternalError?: () => void;
 }
 
-const EMPTY_OUTLINE_IDS: ReadonlySet<string> = new Set();
 const ACTIVITY_RAIL_WIDTH = SHELL_ACTIVITY_RAIL_WIDTH;
 /**
  * Message the controller writes when the configured provider has no API key
@@ -158,14 +153,6 @@ const TRANSLATION_KEY_MISSING_MESSAGE = "请先在设置中配置翻译 API";
 interface PendingTableFocus extends TableFocusRequest {
   readonly tabId: string;
 }
-
-const pruneTabMap = <T,>(
-  current: ReadonlyMap<string, T>,
-  openIds: ReadonlySet<string>,
-): ReadonlyMap<string, T> => {
-  if ([...current.keys()].every((id) => openIds.has(id))) return current;
-  return new Map([...current].filter(([id]) => openIds.has(id)));
-};
 
 /**
  * Computes the character range of an editor's visible viewport (offsets into
@@ -277,6 +264,7 @@ export default function AppShell({
   onDismissExternalError,
 }: AppShellProps) {
   const controller = useAppController(port, subscribeToEvents);
+  const search = useSearchNavigation(controller);
   // Latest controller for the native E2E runner: the runner reads through a
   // callback, so it always sees the current render's state instead of the
   // state captured when the runner effect started.
@@ -359,6 +347,7 @@ export default function AppShell({
   // still pending or downloading.
   const [updateOffer, setUpdateOffer] = useState<UpdateOffer | null>(null);
   const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   // Manual update-check state surfaced in the settings dialog; the startup
   // check does not touch it (a startup offer opens the update dialog).
   const [updateCheckState, setUpdateCheckState] =
@@ -961,21 +950,6 @@ export default function AppShell({
     controller.setTranslationViewportProvider(() => visibleTextRangeOf(view));
     return () => controller.setTranslationViewportProvider(null);
   }, [controller.setTranslationViewportProvider, activeEditorView, active?.id]);
-  const [outlinesByTab, setOutlinesByTab] = useState<
-    ReadonlyMap<string, ReadonlyArray<OutlineHeading>>
-  >(new Map());
-  // The doc revision each published outline was extracted from; navigation
-  // requests carry it so the editor can reject stale offsets.
-  const [outlineDocsByTab, setOutlineDocsByTab] = useState<
-    ReadonlyMap<string, Text>
-  >(new Map());
-  const [collapsedOutlineIdsByTab, setCollapsedOutlineIdsByTab] = useState<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(new Map());
-  const [outlineNavigation, setOutlineNavigation] = useState<
-    (OutlineNavigationRequest & { readonly tabId: string }) | null
-  >(null);
-  const outlineSequenceRef = useRef(0);
   const [tableFocusRequest, setTableFocusRequest] = useState<
     PendingTableFocus | null
   >(null);
@@ -994,23 +968,20 @@ export default function AppShell({
     };
     setForceFullTabs(prune);
     setDismissedPerfTabs(prune);
-    setOutlinesByTab((current) => pruneTabMap(current, open));
-    setOutlineDocsByTab((current) => pruneTabMap(current, open));
-    setCollapsedOutlineIdsByTab((current) => pruneTabMap(current, open));
     setTableFocusRequest((current) =>
       current && !open.has(current.tabId) ? null : current
     );
     // Keyed on the open tab ids; the reducer's tab list is the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabIdsKey]);
-  const activeOutline = active ? outlinesByTab.get(active.id) ?? null : null;
-  const activeCollapsedOutlineIds = active
-    ? collapsedOutlineIdsByTab.get(active.id) ?? EMPTY_OUTLINE_IDS
-    : EMPTY_OUTLINE_IDS;
+  const documentOutline = useDocumentOutline(active?.id, tabIdsKey);
   // Scroll-derived shell state: the title folds away once the document is
   // scrolled, and the outline highlights the section holding the viewport.
   // An open inline title editor pins the title expanded.
-  const editorScrollState = useEditorScrollState(activeEditorView, activeOutline);
+  const editorScrollState = useEditorScrollState(
+    activeEditorView,
+    outlineOpen ? documentOutline.headings : null,
+  );
   // The title must never be made inert/aria-hidden while it owns focus: a
   // wheel scroll with the title button focused would otherwise drop focus to
   // the body and strand the user. Focus inside the title keeps it expanded.
@@ -1027,83 +998,6 @@ export default function AppShell({
       setTitleHasFocus(false);
     }
   }, [titleEditing]);
-  const publishOutline = (
-    tabId: string,
-    headings: ReadonlyArray<OutlineHeading>,
-    doc: Text,
-  ) => {
-    setOutlinesByTab((current) => {
-      const next = new Map(current);
-      next.set(tabId, headings);
-      return next;
-    });
-    setOutlineDocsByTab((current) => {
-      const next = new Map(current);
-      next.set(tabId, doc);
-      return next;
-    });
-    // A collapse marker is only meaningful while the heading still owns
-    // children. Dropping leaf IDs prevents newly-added descendants from
-    // unexpectedly inheriting a stale collapsed state.
-    const validIds = collectOutlineParentIds(headings);
-    setCollapsedOutlineIdsByTab((current) => {
-      const existing = current.get(tabId) ?? EMPTY_OUTLINE_IDS;
-      const retained = new Set(
-        [...existing].filter((id) => validIds.has(id)),
-      );
-      if (
-        retained.size === existing.size &&
-        [...retained].every((id) => existing.has(id))
-      ) {
-        if (current.has(tabId)) return current;
-      }
-      const next = new Map(current);
-      next.set(tabId, retained);
-      return next;
-    });
-  };
-  const toggleOutlineBranch = (tabId: string, id: string) => {
-    setCollapsedOutlineIdsByTab((current) => {
-      const nextIds = new Set(current.get(tabId) ?? EMPTY_OUTLINE_IDS);
-      if (nextIds.has(id)) nextIds.delete(id);
-      else nextIds.add(id);
-      const next = new Map(current);
-      next.set(tabId, nextIds);
-      return next;
-    });
-  };
-  const collapseAllOutlineBranches = (
-    tabId: string,
-    headings: ReadonlyArray<OutlineHeading>,
-  ) => {
-    setCollapsedOutlineIdsByTab((current) => {
-      const next = new Map(current);
-      next.set(tabId, collectOutlineParentIds(headings));
-      return next;
-    });
-  };
-  const expandAllOutlineBranches = (tabId: string) => {
-    setCollapsedOutlineIdsByTab((current) => {
-      if (!current.has(tabId)) return current;
-      const next = new Map(current);
-      next.set(tabId, new Set<string>());
-      return next;
-    });
-  };
-  const navigateToOutlineHeading = (
-    tabId: string,
-    heading: OutlineHeading,
-  ) => {
-    outlineSequenceRef.current += 1;
-    setOutlineNavigation({
-      tabId,
-      sequence: outlineSequenceRef.current,
-      id: heading.id,
-      from: heading.from,
-      textFrom: heading.textFrom,
-      doc: outlineDocsByTab.get(tabId) ?? null,
-    });
-  };
   const requestTableEdit = (request: TableCellEditRequest) => {
     if (!active) return;
     const tabId = active.id;
@@ -1695,6 +1589,7 @@ export default function AppShell({
 
   const installUpdate = () => {
     if (updateOffer === null || updateDownloading) return;
+    setUpdateError(null);
     setUpdateDownloading(true);
     void updateOffer
       .downloadAndInstall()
@@ -1707,14 +1602,20 @@ export default function AppShell({
         await port.flushSession();
         return relaunchApp();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         // Keep the dialog open so the user can retry or dismiss.
+        setUpdateError(
+          error === "local-signing-failed"
+            ? "本机签名失败，已保留当前版本。请检查钥匙串中的 Opus Local Development 证书后重试。"
+            : "更新未完成，请稍后重试。",
+        );
         setUpdateDownloading(false);
       });
   };
 
   const dismissUpdate = () => {
     if (updateDownloading) return;
+    setUpdateError(null);
     setUpdateOffer(null);
   };
 
@@ -2246,7 +2147,7 @@ export default function AppShell({
                 workspace={controller.workspace}
                 dedicated
                 autoFocus
-                onOpenResult={(match) => void controller.openPath(match.path)}
+                onOpenResult={search.openResult}
               />
             ) : (
               <div className="sidebar-scroll">
@@ -2451,6 +2352,11 @@ export default function AppShell({
                 ? `正在翻译… (${activeTranslation.state.completedBatches}/${activeTranslation.state.totalBatches})`
                 : "正在翻译…"}
             </span>
+            {activeTranslation.state.preview && (
+              <span aria-hidden="true" className="translation-stream-preview">
+                {activeTranslation.state.preview}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => controller.toggleTranslation(active.id)}
@@ -2483,6 +2389,9 @@ export default function AppShell({
           <MarkdownEditor
             key={active.id}
             ref={editorRef}
+            translationVisible={translationShown}
+            searchNavigation={search.navigation}
+            onSearchNavigationConsumed={search.consume}
             value={
               translationReady
                 ? activeTranslation.state.translatedText
@@ -2510,14 +2419,8 @@ export default function AppShell({
             saveClipboardImage={withAssetScopeForSavedImage(port, active.id)}
             resolveImageUrl={tauriImagePreviewUrl}
             imageDrop={imageDrop}
-            onOutlineChange={(headings, doc) =>
-              publishOutline(active.id, headings, doc)
-            }
-            outlineNavigation={
-              outlineNavigation?.tabId === active.id
-                ? outlineNavigation
-                : null
-            }
+            onOutlineChange={outlineOpen ? documentOutline.publish : undefined}
+            outlineNavigation={documentOutline.navigation}
             onRequestTableEdit={requestTableEdit}
             tableFocusRequest={
               tableFocusRequest?.tabId === active.id
@@ -2653,17 +2556,14 @@ export default function AppShell({
                       </button>
                     </>
                   }
-                  headings={activeOutline}
+                  headings={documentOutline.headings}
+                  partial={documentOutline.partial}
                   activeId={editorScrollState.activeHeadingId}
-                  collapsedIds={activeCollapsedOutlineIds}
-                  onToggle={(id) => toggleOutlineBranch(active.id, id)}
-                  onCollapseAll={() =>
-                    collapseAllOutlineBranches(active.id, activeOutline ?? [])
-                  }
-                  onExpandAll={() => expandAllOutlineBranches(active.id)}
-                  onNavigate={(heading) =>
-                    navigateToOutlineHeading(active.id, heading)
-                  }
+                  collapsedIds={documentOutline.collapsedIds}
+                  onToggle={documentOutline.toggle}
+                  onCollapseAll={documentOutline.collapseAll}
+                  onExpandAll={documentOutline.expandAll}
+                  onNavigate={documentOutline.navigate}
                 />
               </aside>
             </div>
@@ -2842,7 +2742,8 @@ export default function AppShell({
           onKeyDown={onUpdateDialogKeyDown}
         >
           <h2 id="update-dialog-title">发现新版本 v{updateOffer.version}</h2>
-          <p>新版本已准备就绪，下载完成后应用将自动重启以完成更新。</p>
+          <p>下载并安装新版本后，应用将自动重启。</p>
+          {updateError && <p role="alert">{updateError}</p>}
           <div className="dialog-actions">
           <button
             ref={updateButtonRef}

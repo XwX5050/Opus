@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { availableMonitors, getCurrentWindow, PhysicalPosition, PhysicalSize } from "@tauri-apps/api/window";
@@ -26,7 +26,7 @@ type SaveDto = { path: string; modified_unix_ms: number; version: string };
 type WorkspaceRootDto = { path: string; title: string };
 type DirectoryEntryDto = { name: string; path: string; is_directory: boolean };
 type WorkspaceSearchDto = {
-  matches: { path: string; line: number; column: number; text: string; match_length: number }[];
+  matches: { path: string; line: number; column: number; preview_column?: number; text: string; match_length: number }[];
   truncated: boolean;
 };
 type DiskEventDto =
@@ -49,11 +49,13 @@ const opened = (dto: OpenDto): OpenedFile => ({ path: dto.path, text: dto.text, 
 const saved = (dto: SaveDto): SavedFile => ({ path: dto.path, modifiedUnixMs: dto.modified_unix_ms, version: dto.version });
 const workspaceRoot = (dto: WorkspaceRootDto): WorkspaceRoot => ({ path: dto.path, title: dto.title });
 const directoryEntry = (dto: DirectoryEntryDto): DirectoryEntry => ({ name: dto.name, path: dto.path, isDirectory: dto.is_directory });
+let searchSequence = 0;
 const workspaceSearch = (dto: WorkspaceSearchDto): WorkspaceSearchResult => ({
   matches: dto.matches.map((match) => ({
     path: match.path,
     line: match.line,
     column: match.column,
+    ...(match.preview_column === undefined ? {} : { previewColumn: match.preview_column }),
     text: match.text,
     matchLength: match.match_length,
   })),
@@ -449,8 +451,25 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     async listDirectory(root: string, relative: string): Promise<ReadonlyArray<DirectoryEntry>> {
       try { return (await invoke<DirectoryEntryDto[]>("list_directory", { root, relative })).map(directoryEntry); } catch (error) { throw failure(error); }
     },
-    async searchWorkspace(root: string, query: string): Promise<WorkspaceSearchResult> {
-      try { return workspaceSearch(await invoke<WorkspaceSearchDto>("search_workspace", { root, query })); } catch (error) { throw failure(error); }
+    async searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult> {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const searchId = signal ? `search-${Date.now()}-${++searchSequence}` : undefined;
+      const abort = () => {
+        void invoke("cancel_workspace_search", { searchId }).catch(() => {});
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        const result = await invoke<WorkspaceSearchDto>("search_workspace", {
+          root, query, ...(searchId ? { searchId } : {}),
+        });
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return workspaceSearch(result);
+      } catch (error) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        throw failure(error);
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
     },
     async createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry> {
       try { return directoryEntry(await invoke<DirectoryEntryDto>("create_markdown_file", { root, relative })); } catch (error) { throw failure(error); }
@@ -496,7 +515,16 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
       if (options?.runId !== undefined) {
         payload.runId = options.runId;
       }
-      const request = invoke<string[]>("translate_segments", payload);
+      const preview = options?.onPreview;
+      let listening = true;
+      if (preview && segments.length === 1) {
+        payload.onPreview = new Channel<string>((text) => {
+          if (listening && !signal?.aborted) preview(text);
+        });
+      }
+      const request = invoke<string[]>("translate_segments", payload).finally(() => {
+        listening = false;
+      });
       if (!signal) {
         try {
           return await request;

@@ -37,7 +37,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::Manager;
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
@@ -777,12 +777,14 @@ async fn read_sse_content(
     mut response: reqwest::Response,
     input_chars: usize,
     cancel: &mut CancellationToken,
+    preview: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<(String, Option<String>), TranslateError> {
     let max_output_bytes = input_chars.saturating_mul(12).max(24_576);
     let mut output = String::new();
     let mut finish_reason: Option<String> = None;
     let mut pending_bytes: Vec<u8> = Vec::new();
     let mut done = false;
+    let mut last_preview: Option<Instant> = None;
 
     while !done {
         tokio::select! {
@@ -791,15 +793,42 @@ async fn read_sse_content(
             chunk = response.chunk() => {
                 match chunk {
                     Ok(Some(data)) => {
+                        // Scan new bytes only. Keep a split UTF-8 scalar in the
+                        // pending buffer and compact just once per network chunk.
+                        let scanned = pending_bytes.len();
                         pending_bytes.extend_from_slice(&data);
-                        while let Some(newline_pos) = pending_bytes.iter().position(|&b| b == b'\n') {
-                            let line_bytes: Vec<u8> = pending_bytes.drain(..=newline_pos).collect();
-                            let line = String::from_utf8_lossy(&line_bytes[..line_bytes.len() - 1]);
+                        let mut start = 0;
+                        for end in scanned..pending_bytes.len() {
+                            if pending_bytes[end] != b'\n' {
+                                continue;
+                            }
+                            if end - start > 2 * 1024 * 1024 {
+                                return Err(TranslateError::BadResponse {
+                                    detail: "SSE event line exceeded size limit".into(),
+                                });
+                            }
+                            let line = String::from_utf8_lossy(&pending_bytes[start..end]);
+                            start = end + 1;
+                            let previous_len = output.len();
                             if process_sse_line(&line, &mut output, &mut finish_reason, max_output_bytes)? {
                                 done = true;
                                 break;
                             }
+                            if let Some(channel) = preview {
+                                if output.len() > previous_len
+                                    && !cancel.is_cancelled()
+                                    && last_preview.map_or(true, |at| at.elapsed() >= Duration::from_millis(80))
+                                    && !output.trim().is_empty()
+                                {
+                                    // Only delta.content reaches the indicator. Never
+                                    // forward raw SSE, reasoning, errors or headers.
+                                    let begin = output.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
+                                    let _ = channel.send(output[begin..].to_string());
+                                    last_preview = Some(Instant::now());
+                                }
+                            }
                         }
+                        pending_bytes.drain(..start);
                         if pending_bytes.len() > 2 * 1024 * 1024 {
                             return Err(TranslateError::BadResponse {
                                 detail: "SSE event line exceeded size limit".into(),
@@ -829,6 +858,7 @@ async fn chat_completion_content(
     response: reqwest::Response,
     input_chars: usize,
     cancel: &mut CancellationToken,
+    preview: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<String, TranslateError> {
     let status = response.status();
     if !status.is_success() {
@@ -846,7 +876,7 @@ async fn chat_completion_content(
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
     let (content, finish_reason) = if is_sse {
-        read_sse_content(response, input_chars, cancel).await?
+        read_sse_content(response, input_chars, cancel, preview).await?
     } else {
         let bytes = read_body_bytes(response, 2 * 1024 * 1024, cancel).await?;
         let payload: serde_json::Value =
@@ -888,6 +918,7 @@ async fn translate_segment(
     settings: &TranslationSettings,
     segment: &str,
     cancel: &mut CancellationToken,
+    preview: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<String, TranslateError> {
     let body = build_chat_body(
         &settings.endpoint,
@@ -897,7 +928,7 @@ async fn translate_segment(
     );
     let response = send_chat_request(client, api_key, settings, &body, cancel).await?;
     Ok(
-        chat_completion_content(response, segment.chars().count(), cancel)
+        chat_completion_content(response, segment.chars().count(), cancel, preview)
             .await?
             .trim()
             .to_string(),
@@ -1031,8 +1062,15 @@ async fn translate_segments_concurrent_fallback(
                     Err(_) => return (index, Err(TranslateError::Cancelled)),
                 }
             };
-            let res =
-                translate_segment(&client, &api_key, &settings, &segment, &mut task_cancel).await;
+            let res = translate_segment(
+                &client,
+                &api_key,
+                &settings,
+                &segment,
+                &mut task_cancel,
+                None,
+            )
+            .await;
             (index, res)
         });
     }
@@ -1101,7 +1139,7 @@ async fn translate_batch_segments(
     );
     let input_chars: usize = segments.iter().map(|s| s.chars().count()).sum();
     let response = send_chat_request(client, api_key, settings, &body, cancel).await?;
-    match chat_completion_content(response, input_chars, cancel).await {
+    match chat_completion_content(response, input_chars, cancel, None).await {
         Ok(content) => {
             if let Some(translations) = parse_batch_reply(&content, segments.len()) {
                 for (segment, value) in segments.iter().zip(&translations) {
@@ -1139,7 +1177,7 @@ fn store_translation(
         segment,
     );
     if let Err(error) = cache.store(&key, value) {
-        log::warn!("failed to cache translation for segment {segment:?}: {error}");
+        log::warn!("failed to cache translation: {error}");
     }
 }
 
@@ -1212,6 +1250,7 @@ impl TranslationPlan {
             settings,
             cache,
             CancellationToken::default(),
+            None,
         )
         .await
     }
@@ -1223,6 +1262,7 @@ impl TranslationPlan {
         settings: &TranslationSettings,
         cache: &TranslationCache,
         mut cancel: CancellationToken,
+        preview: Option<&tauri::ipc::Channel<String>>,
     ) -> Result<Vec<String>, TranslateError> {
         validate_endpoint(&settings.endpoint)?;
         if cancel.is_cancelled() {
@@ -1251,8 +1291,15 @@ impl TranslationPlan {
         }
 
         let values = if unique_texts.len() == 1 {
-            let value =
-                translate_segment(client, api_key, settings, &unique_texts[0], &mut cancel).await?;
+            let value = translate_segment(
+                client,
+                api_key,
+                settings,
+                &unique_texts[0],
+                &mut cancel,
+                preview,
+            )
+            .await?;
             store_translation(cache, settings, &unique_texts[0], &value);
             vec![value]
         } else {
@@ -1407,10 +1454,14 @@ pub fn cancel_translation(run_id: String) {
 #[tauri::command]
 pub async fn translate_segments(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
+    on_preview: Option<tauri::ipc::JavaScriptChannelId>,
     settings: TranslationSettings,
     segments: Vec<String>,
     run_id: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let preview = on_preview.map(|channel| channel.channel_on::<_, String>(webview));
+    let preview = preview.filter(|_| segments.len() == 1);
     let guard = RunGuard::acquire(run_id.as_deref()).map_err(|error| error.to_string())?;
     let data_dir = app
         .path()
@@ -1419,7 +1470,7 @@ pub async fn translate_segments(
     let cache = TranslationCache::new(data_dir.join("translation-cache"));
     let cache_for_plan = cache.clone();
     let settings_for_plan = settings.clone();
-    let segments_for_plan = segments.clone();
+    let segments_for_plan = segments;
     let plan = tauri::async_runtime::spawn_blocking(move || {
         TranslationPlan::from_cache(&cache_for_plan, &settings_for_plan, &segments_for_plan)
     })
@@ -1444,6 +1495,7 @@ pub async fn translate_segments(
         &settings,
         &cache,
         guard.token(),
+        preview.as_ref(),
     )
     .await
     .map_err(|error| error.to_string())
@@ -1473,6 +1525,52 @@ pub async fn list_translation_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stream_previews_arrive_before_the_final_chunk_and_exclude_reasoning() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let preview = tauri::ipc::Channel::<String>::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                tx.send(serde_json::from_str::<String>(&json).unwrap())
+                    .unwrap();
+            }
+            Ok(())
+        });
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            let start = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n";
+            let end = "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{start}", start.len() + end.len()).unwrap();
+            let first = rx.recv_timeout(Duration::from_secs(3));
+            stream.write_all(end.as_bytes()).unwrap();
+            first
+        });
+        let response = shared_client()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        let result = read_sse_content(
+            response,
+            8,
+            &mut CancellationToken::default(),
+            Some(&preview),
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.join().unwrap().unwrap(), "你好");
+        assert_eq!(result.0, "你好世界");
+        assert_eq!(result.1.as_deref(), Some("stop"));
+    }
 
     #[test]
     fn cache_key_is_stable_and_distinguishes_inputs() {

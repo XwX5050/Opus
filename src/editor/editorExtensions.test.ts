@@ -1,6 +1,7 @@
-import { syntaxTree } from "@codemirror/language";
+import { DocInput, language, syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { TreeFragment } from "@lezer/common";
 import { describe, expect, it, vi } from "vitest";
 import {
   codeBlockAutoCloseBackspace,
@@ -45,6 +46,31 @@ describe("editorExtensions", () => {
     expect(tree).not.toContain("Strikethrough");
     expect(tree).not.toContain("InlineMath");
     expect(tree).not.toContain("Highlight");
+  });
+
+  it("reports incremental core parse progress and preserves HTML when tags appear", () => {
+    const state = EditorState.create({
+      // Keep enough unchanged text for Lezer to reuse fragments after
+      // inserting and deleting the first HTML tag.
+      doc: "# Title\n\n" + "plain text\n\n".repeat(40) + "Paragraph\n\n# More",
+      extensions: [markdownLanguageExtension("core")],
+    });
+    const parser = state.facet(language)!.parser;
+    const partial = parser.startParse(
+      new DocInput(state.doc),
+      TreeFragment.addTree(syntaxTree(state)),
+    );
+    expect(partial.advance()).toBeNull();
+    // The mixed HTML parser cannot report progress until all outer blocks
+    // are done. Plain Markdown can report progress as it reuses blocks.
+    expect(partial.parsedPos).toBeGreaterThan(0);
+
+    const from = state.doc.line(state.doc.lines - 2).from;
+    const insert = "<b>hello</b> ";
+    const tagged = state.update({ changes: { from, insert } }).state;
+    expect(syntaxTree(tagged).resolveInner(from + 1, 1).name).toBe("TagName");
+    const plain = tagged.update({ changes: { from, to: from + insert.length } }).state;
+    expect(syntaxTree(plain).toString()).toBe(syntaxTree(state).toString());
   });
 
   it("wires the code-block typing assists with Backspace ahead of markdown/default keymaps", () => {

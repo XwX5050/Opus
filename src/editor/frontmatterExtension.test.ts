@@ -1,9 +1,10 @@
 import { markdown } from "@codemirror/lang-markdown";
-import { syntaxTree } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { DocInput, syntaxTree } from "@codemirror/language";
+import { EditorState, Text } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
-import { describe, expect, it } from "vitest";
+import { TreeCursor } from "@lezer/common";
+import { describe, expect, it, vi } from "vitest";
 import {
   frontmatterMarkdownExtension,
   maxFrontMatterLines,
@@ -52,6 +53,17 @@ describe("frontmatterMarkdownExtension", () => {
   it("parses empty frontmatter without crashing", () => {
     const state = createState("---\n---\nbody\n");
     expect(treeString(state)).toContain("FrontMatter");
+  });
+
+  it("looks ahead by chunk, even for a long metadata value and CRLF", () => {
+    const lines = ["---\r", "data: " + "x".repeat(16_384) + "\r", "...\r", "# Title"];
+    const input = new DocInput(Text.of(lines));
+    const read = vi.spyOn(input, "read");
+    const parser = markdown({ extensions: [frontmatterMarkdownExtension] }).language.parser;
+    const tree = parser.parse(input);
+    expect(tree.topNode.firstChild?.name).toBe("FrontMatter");
+    expect(tree.topNode.firstChild?.to).toBe(lines.join("\n").indexOf("...") + 3);
+    expect(read.mock.calls.length).toBeLessThan(20);
   });
 
   it("does not treat an unclosed opening delimiter as frontmatter", () => {
@@ -163,6 +175,13 @@ describe("frontmatter live preview", () => {
   it("plans no hidden range for a mid-document horizontal rule", () => {
     const state = createState("text\n\n---\n");
     expect(hiddenFrontmatterDecorations(state)).toBe(Decoration.none);
+  });
+
+  it("checks only the first block for hidden frontmatter in reading mode", () => {
+    const state = createState("# First\n\n" + "text\n\n".repeat(100));
+    const advance = vi.spyOn(TreeCursor.prototype, "nextSibling");
+    expect(hiddenFrontmatterDecorations(state)).toBe(Decoration.none);
+    expect(advance).not.toHaveBeenCalled();
   });
 
   const createView = (options?: { revealSelection: boolean }) => {

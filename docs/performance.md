@@ -30,13 +30,20 @@ documents, documents that only cross the 2 MiB / 50,000-line light threshold,
 and **继续完整渲染** (force-full) keep the full grammar.
 
 Core keeps frontmatter plus the base Markdown grammar behind the outline —
-headings, lists, quotes, indented/fenced code, emphasis, and links — and the
-outline is re-extracted whenever the grammar is reconfigured. It drops the
+headings, lists, quotes, indented/fenced code, emphasis, and links — and an
+open outline refreshes whenever the grammar is reconfigured. Core drops the
 GFM, highlight (`==`), and math syntax extensions, and it does not load
 nested fenced-code language grammars (`codeLanguages`): a fenced block still
 parses as code, without language-specific highlighting inside. Frontmatter
 stays because without it the closing delimiter can be read as a pseudo Setext
 heading and pollute the outline.
+
+The initial core parse uses CodeMirror's standard Markdown support with
+frontmatter. During incremental parsing, `coreMarkdown.ts` can skip the
+embedded HTML pass when the text contains no literal `<`. The first check
+visits the document's text branches. A weak cache lets subsequent edits
+reuse the result for unchanged branches. Even one `<` keeps the standard
+parser, including for tags added after opening a file.
 
 The switch uses `Compartment.reconfigure`, never a new `EditorView`: the
 mounted DOM, selection, and undo history survive. A reconfigure requested
@@ -66,6 +73,86 @@ the 8 MiB edge. The banner adds
 **使用精简 Markdown 语法** when the original text is at or above the 8 MiB
 enter threshold; below that it shows the shorter light-mode text while core
 finishes exiting by 7.5 MiB.
+
+## Editing and scrolling
+
+- `MarkdownEditor` emits a complete string synchronously on every document
+  change. It reuses the text of unchanged, immutable CodeMirror subtrees
+  through a weak cache. Joining siblings with LF follows `Text.toString()`,
+  including empty lines. The first edit can still read the whole document.
+  The file port retains responsibility for BOM and on-disk newline style.
+- Live preview, math and images share `previewRanges.ts`. They plan the
+  visible ranges and both selection edges. Selecting all text leaves the
+  offscreen interior for later viewport updates. The full selection still
+  determines which source markers appear. IME updates map frozen math and
+  preview decorations until composition ends.
+- A closed outline stops its pending parse and idle callbacks. CodeMirror
+  continues parsing for the editor viewport. Opening the panel requests
+  the latest outline if edits or grammar changes occurred while hidden.
+  Above 128 Ki UTF-16 code units the first publication can use headings
+  from up to 64 Ki already parsed units. The rest is parsed in idle slices
+  of up to 8 ms. Only a complete publication can remove stale collapse IDs.
+  Time the first usable headings and the complete tree separately. Rows render in
+  memoized sibling groups, and the scroll handler uses binary search over
+  heading offsets in document order.
+- KaTeX, mhchem and the KaTeX stylesheet load together on the first rendered
+  formula. The standard entry stays free of the typesetter. A pending formula
+  keeps readable text until it renders. The original DOM node has to remain
+  connected for an asynchronous completion to update it. The presentation
+  host remeasures after the renderer loads.
+
+The release benchmark below starts typing soon after the editable mark.
+For a sustained-edit comparison, also let each page settle, with the
+outline closed and then in a fresh page with the outline open. Wait for
+the active heading in the open case. Test typing at the beginning, end
+and middle, and check the actual document length after each burst. Test
+selection separately by selecting the whole document, scrolling into its
+middle, replacing the selection, saving, undoing and saving again. The
+browser suite checks the saved text in `tests/e2e/notepad.spec.ts`.
+
+## Translation feedback
+
+Interactive translation uses the normal concurrency limit, retry policy and
+cache. If the first visible batch has multiple units and exceeds 600 UTF-16
+units, the scheduler starts one visible unit separately. This can add a
+request. Short batches stay together. Repeated source units within the same
+document share a result, including their original code and formula spans.
+Large preparations periodically yield so cancellation can take effect.
+
+The first single-segment request without placeholders can deliver a preview
+through a Tauri channel. SSE previews contain up to 64 Unicode characters of
+assistant output and are spaced at least 80 ms apart. React displays them as
+plain text in the progress bar. Buffered JSON responses still work without
+previews. The editor receives verified results at most once per animation
+frame, followed by the complete result. The preview never enters the save,
+recovery or translation cache paths.
+
+Compare time to the first preview, first translated paragraph and completion
+separately. A local streaming server can test the order without a paid API.
+Provider speed and rate limits still determine end-to-end network latency.
+
+## Workspace search
+
+The 200-result cap alone cannot bound the cost of repeating a long line in
+every result. Both document ports keep lines up to 160 Unicode code points
+intact. Longer lines return the whole hit with up to 8 preceding and 96
+following code points, plus ellipses where context was removed. The source
+line number is one-based. The zero-based `column` and `matchLength` refer to
+the original text, even when lowercasing expands a character. A clipped
+prefix supplies `previewColumn` for the highlight within the excerpt.
+
+The native workspace search reuses the content and lowercased text of files
+up to 1 MiB, with a 16 MiB text budget per open workspace. Each scan still
+walks the canonical tree, checks root boundaries and opens each eligible file
+to verify access, identity, size and modification time. On Unix it also
+checks the change timestamp. Uncached large files use the line-by-line path.
+Changing the query, pressing Escape or leaving search cancels pending work.
+The result handler converts the matched Unicode column within the requested
+CodeMirror line and selects the hit only when it still matches the buffer.
+
+The Rust workspace suite checks serialized size and source coordinates for
+200 hits on the same line. The browser suite also verifies that the default
+sidebar keeps the highlight visible next to a long Unicode prefix.
 
 ## Budgets (M1 / 8 GB baseline)
 
@@ -114,6 +201,11 @@ and any packaged app spawned by the harness are released in `finally`;
 SIGINT/SIGTERM close the browser and server, quit a half-started app through
 the normal path (so recovery drafts flush), restore its session store, and
 exit without writing a report.
+
+The normal application guards both memory-port factories directly with
+`import.meta.env.DEV` so Vite can remove them at build time. The Node
+suite builds the standard entry in memory and rejects demo, browser-test,
+and performance markers in the emitted JavaScript.
 
 `--browser dev` is an explicit diagnostic channel: it measures the same
 browser metrics through the Vite dev server (`?demo=1`, React development

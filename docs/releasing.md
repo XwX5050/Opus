@@ -23,6 +23,46 @@ and staples instead — **without the App Sandbox** either way (design spec
   Tools (`xcode-select --install`) for `codesign`, `notarytool`, `stapler`,
   and `spctl`.
 
+## Personal macOS builds
+
+To keep the same signing identity across local rebuilds, create a code signing
+identity named `Opus Local Development` once in the login keychain. Keychain
+Access → Certificate Assistant → Create a Certificate supports the Self Signed
+Root identity type and Code Signing certificate type. Keep the private key in
+Keychain. No system-wide trust change is needed.
+
+```sh
+npm run build:mac:local
+```
+
+The command selects the exact identity by fingerprint, builds only
+`src-tauri/target/local-macos/release/bundle/macos/Opus.app`, and checks its
+signature, identifier and leaf certificate. It skips notarization and updater
+artifacts. If SDK 27.3 is the default and 26.5 is installed alongside it, this
+command uses 26.5 to avoid a Rust procedural macro loading failure. An explicit
+`SDKROOT` takes precedence.
+
+The script adds the public fingerprint to the signed app's Info.plist as
+`OpusLocalSigningIdentity`. The generated plist stays in the ignored target
+directory. The private key stays in the login keychain. Use this app only on
+the local Mac. The release verification script rejects personal signatures.
+Use the regular release workflow for distribution.
+
+When you choose **立即更新** in this build, Tauri verifies the downloaded
+archive with the regular release public key. Opus checks the staged bundle's
+identifier, executable, version and code signature, verifies the local
+identity against the installed app, and re-signs the new copy with that
+identity. It carries the marker forward and verifies the result before a
+same-volume atomic swap and restart. Checking for updates alone never signs
+anything. Public builds have no marker and use Tauri's normal installer.
+
+If the signing key is unavailable or the containing directory is not writable,
+the original app stays in place. Restore access and retry. Replacing the app
+manually from a public DMG removes the marker and can prompt for Keychain
+permission again. Rebuild with the same identity to opt back in. Keep the
+updater code in subsequent releases so each installed version can handle
+the next update.
+
 ## Environment variables
 
 Tauri's bundler picks up signing configuration from the environment:

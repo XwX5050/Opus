@@ -39,7 +39,7 @@ describe("WorkspaceSearch", () => {
     expect(search).not.toHaveBeenCalled();
     await finishDebounce();
 
-    expect(search).toHaveBeenCalledWith("/ws", "Hello");
+    expect(search).toHaveBeenCalledWith("/ws", "Hello", expect.any(AbortSignal));
     expect(screen.getAllByRole("option")).toHaveLength(2);
     expect(screen.getAllByText("Hello")).toHaveLength(2);
     expect(screen.getByRole("status")).toHaveTextContent("2 处匹配");
@@ -77,6 +77,48 @@ describe("WorkspaceSearch", () => {
 
     expect(screen.queryByText("Hello")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("没有找到匹配内容");
+  });
+
+  it("cancels scans immediately on query replacement, Escape and unmount", async () => {
+    const search = vi.fn(() => new Promise(() => {}));
+    const panel = render(<WorkspaceSearch port={portWith(search)} workspace={workspace} onOpenResult={vi.fn()} />);
+    setQuery("one");
+    await finishDebounce();
+    const signal = (i: number) => (search.mock.calls[i] as unknown as [string, string, AbortSignal])[2];
+    expect(signal(0)?.aborted).toBe(false);
+    setQuery("two");
+    expect(signal(0).aborted).toBe(true);
+    await finishDebounce();
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(signal(1).aborted).toBe(true);
+    setQuery("three");
+    await finishDebounce();
+    panel.unmount();
+    expect(signal(2).aborted).toBe(true);
+  });
+
+  it("does not open a previous match on Enter during the next debounce", async () => {
+    const search = vi.fn().mockResolvedValue(result);
+    const open = vi.fn();
+    render(<WorkspaceSearch port={portWith(search)} workspace={workspace} onOpenResult={open} />);
+    setQuery("Hello");
+    await finishDebounce();
+    setQuery("new");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("highlights a clipped result without losing its original file column", async () => {
+    const match = { ...result.matches[0], text: "…🌿Hello", column: 50_000, previewColumn: 2 };
+    const search = vi.fn().mockResolvedValue({ matches: [match], truncated: false });
+    const onOpenResult = vi.fn();
+    render(<WorkspaceSearch port={portWith(search)} workspace={workspace} onOpenResult={onOpenResult} />);
+    setQuery("Hello");
+    await finishDebounce();
+    const option = screen.getByRole("option");
+    expect(option.querySelector("mark")).toHaveTextContent("Hello");
+    fireEvent.click(option);
+    expect(onOpenResult).toHaveBeenCalledWith(match);
   });
 
   it("supports keyboard selection, opens a result, and closes with Escape", async () => {

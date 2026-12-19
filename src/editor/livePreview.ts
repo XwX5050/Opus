@@ -12,8 +12,10 @@ import type { SyntaxNode } from "@lezer/common";
 import gsap from "gsap";
 import { MOTION } from "../motion/motionConfig";
 import { prefersReducedMotion } from "../motion/motionRuntime";
+import { hasLinkTarget, inlineClass } from "./inlinePresentation";
 import { FrontMatter } from "./frontmatterExtension";
 import { Highlight, HighlightMark } from "./highlightExtension";
+import { normalizeRanges, planningRanges, selectionIntersects } from "./previewRanges";
 import "./livePreviewRefinements.css";
 
 export type PlannedDecorationKind =
@@ -45,6 +47,7 @@ export interface LivePreviewDiagnostics {
 
 interface Structure {
   node: SyntaxNode;
+  revealed: boolean;
 }
 
 interface MarkerNode {
@@ -62,15 +65,22 @@ const markerRangeForPreview = (
     return node;
   }
   const line = state.doc.lineAt(node.to);
+  let from = node.from;
+  if (node.from > owner.node.from) {
+    // The space separating a closing hash run belongs to the delimiter.
+    while (from > line.from && /[ \t]/.test(line.text[from - line.from - 1])) from -= 1;
+  }
   let to = node.to;
-  while (to < line.to && /[ \t]/.test(state.sliceDoc(to, to + 1))) to += 1;
-  return { from: node.from, to, name: node.name };
+  while (to < line.to && /[ \t]/.test(line.text[to - line.from])) to += 1;
+  return { from, to, name: node.name };
 };
 
 const structureNames = new Set([
   "Emphasis",
   "StrongEmphasis",
   "Strikethrough",
+  "Escape",
+  "HardBreak",
   "InlineCode",
   "Link",
   "Autolink",
@@ -79,6 +89,7 @@ const structureNames = new Set([
   "ListItem",
   "Task",
   "FencedCode",
+  "CodeBlock",
   "HorizontalRule",
   "FrontMatter",
   Highlight,
@@ -95,15 +106,6 @@ const isStructure = (node: SyntaxNode, ancestorNames: readonly string[]) =>
   (node.name === "URL" &&
     !ancestorNames.some((name) => linkContainerNames.has(name)));
 
-// Cursor ranges include node.to to keep delimiters visible at the editing edge.
-// Non-empty selections use normal half-open overlap semantics.
-const selectionIntersects = (state: EditorState, node: SyntaxNode) =>
-  state.selection.ranges.some((range) =>
-    range.empty
-      ? range.from >= node.from && range.from <= node.to
-      : range.from < node.to && range.to > node.from,
-  );
-
 const classNameFor = (node: SyntaxNode): string | undefined => {
   if (node.name.startsWith("ATXHeading")) {
     return `cm-live-preview-heading-${node.name.slice("ATXHeading".length)}`;
@@ -112,30 +114,17 @@ const classNameFor = (node: SyntaxNode): string | undefined => {
     return `cm-live-preview-heading-${node.name.slice("SetextHeading".length)}`;
   }
   switch (node.name) {
-    case "Emphasis":
-      return "cm-live-preview-emphasis";
-    case "StrongEmphasis":
-      return "cm-live-preview-strong";
-    case "Strikethrough":
-      return "cm-live-preview-strikethrough";
-    case Highlight:
-      return "cm-live-preview-highlight";
-    case "InlineCode":
-      return "cm-live-preview-inline-code";
-    case "Link":
-    case "Autolink":
-    case "URL":
-      return "cm-live-preview-link";
     case "LinkReference":
       return "cm-live-preview-reference-definition";
     case "Blockquote":
       return "cm-live-preview-quote";
+    case "CodeBlock":
     case "FencedCode":
       return "cm-live-preview-code-block";
     case "FrontMatter":
       return "cm-live-preview-frontmatter";
     default:
-      return undefined;
+      return inlineClass(node.name);
   }
 };
 
@@ -172,41 +161,6 @@ const shouldReplace = (owner: Structure, node: SyntaxNode) => {
     default:
       return isHeading(owner.node.name) && node.name === "HeaderMark";
   }
-};
-
-const rangesContainEachOther = (left: SyntaxNode, right: SyntaxNode) =>
-  (left.from <= right.from && left.to >= right.to) ||
-  (right.from <= left.from && right.to >= left.to);
-
-const normalizeRanges = (
-  docLength: number,
-  ranges: readonly LivePreviewRange[] | undefined,
-): LivePreviewRange[] => {
-  if (docLength === 0) return [];
-  const requested = ranges ?? [{ from: 0, to: docLength }];
-  const normalized = requested
-    .map((range) => {
-      let from = Math.max(0, Math.min(range.from, range.to, docLength));
-      let to = Math.max(0, Math.min(Math.max(range.from, range.to), docLength));
-      if (from === to) {
-        if (to < docLength) to += 1;
-        else from -= 1;
-      }
-      return { from, to };
-    })
-    .filter(({ from, to }) => from >= 0 && to > from)
-    .sort((left, right) => left.from - right.from || left.to - right.to);
-
-  const merged: LivePreviewRange[] = [];
-  for (const range of normalized) {
-    const previous = merged.at(-1);
-    if (previous && range.from <= previous.to) {
-      previous.to = Math.max(previous.to, range.to);
-    } else {
-      merged.push({ ...range });
-    }
-  }
-  return merged;
 };
 
 type BlockLinePosition = "single" | "first" | "middle" | "last";
@@ -310,11 +264,19 @@ export const planLivePreview = (
       enter(nodeRef) {
         if (diagnostics) diagnostics.visitedNodes += 1;
         const node = nodeRef.node;
-        const createsStructure = isStructure(node, nodeNames);
+        const createsStructure = isStructure(node, nodeNames) &&
+          (node.name !== "Link" || hasLinkTarget(node, state.sliceDoc(node.to - 1, node.to)));
         nodeNames.push(node.name);
         createdStructure.push(createsStructure);
         if (createsStructure) {
-          const structure = { node };
+          // A selected structure reveals all its descendants. A selection
+          // touching a child already intersects its enclosing structure, so
+          // we never need a second pass comparing every pair of nodes.
+          const structure: Structure = {
+            node,
+            revealed: structureStack.at(-1)?.revealed ??
+              (options?.revealSelection !== false && selectionIntersects(state, node)),
+          };
           structures.push(structure);
           structureStack.push(structure);
         }
@@ -330,14 +292,25 @@ export const planLivePreview = (
     });
   }
 
-  const directlySelected = (options?.revealSelection ?? true)
-    ? structures.filter(({ node }) => selectionIntersects(state, node))
-    : [];
-  const revealed = (structure: Structure) =>
-    directlySelected.some(({ node }) => rangesContainEachOther(structure.node, node));
-
   const planned: PlannedDecoration[] = [];
   for (const structure of structures) {
+    const { node, revealed } = structure;
+    if (node.name === "Escape" || node.name === "HardBreak") {
+      if (!revealed) {
+        // Lezer already distinguishes escaped punctuation from literal
+        // backslashes in code. Leave the actual line break in the editor.
+        const to = node.name === "Escape" ? node.from + 1 : state.doc.lineAt(node.from).to;
+        if (to > node.from) planned.push({ from: node.from, to, kind: "replace" });
+      }
+      continue;
+    }
+    if (node.name.startsWith("SetextHeading") && !revealed) {
+      const underline = state.doc.lineAt(node.to);
+      planned.push({
+        from: underline.from, to: underline.to,
+        kind: "line", className: "cm-setext-underline-hidden",
+      });
+    }
     if (structure.node.name === "Blockquote") {
       planned.push(...quoteLinePlans(state, structure, requestedRanges));
     }
@@ -350,7 +323,7 @@ export const planLivePreview = (
         from: firstLine.from,
         to: firstLine.to,
         kind: "line",
-        className: revealed(structure)
+        className: structure.revealed
           ? "cm-live-preview-heading-line cm-live-preview-heading-line-revealed"
           : "cm-live-preview-heading-line",
       });
@@ -364,7 +337,7 @@ export const planLivePreview = (
         className,
       });
     }
-    if (structure.node.name === "HorizontalRule" && !revealed(structure)) {
+    if (structure.node.name === "HorizontalRule" && !structure.revealed) {
       const ruleLine = state.doc.lineAt(structure.node.from);
       planned.push({
         from: ruleLine.from,
@@ -379,6 +352,9 @@ export const planLivePreview = (
         className: "cm-live-preview-horizontal-rule",
       });
     }
+    if (node.name === "CodeBlock") {
+      planned.push(...codeLinePlans(state, structure, requestedRanges));
+    }
     if (structure.node.name === "FencedCode") {
       // The fence lines carry the block's quiet surface while the language
       // label sits in the top-left corner. The label disappears once the
@@ -387,7 +363,7 @@ export const planLivePreview = (
       const language = info
         ? state.sliceDoc(info.from, info.to).trim()
         : "";
-      const showBadge = !revealed(structure) && language !== "";
+      const showBadge = !structure.revealed && language !== "";
       planned.push(...codeLinePlans(state, structure, requestedRanges));
       if (showBadge) {
         const firstLine = state.doc.lineAt(structure.node.from);
@@ -408,6 +384,20 @@ export const planLivePreview = (
   }
   const effectiveMarkerCandidates: { owner: Structure; node: MarkerNode }[] = [];
   for (const [owner, markers] of markersByOwner) {
+    if (owner.node.name === "InlineCode" && !owner.revealed && markers.length === 2) {
+      const [open, close] = markers;
+      if (
+        state.sliceDoc(open.to, open.to + 1) === " " &&
+        state.sliceDoc(close.from - 1, close.from) === " " &&
+        /[^ ]/.test(state.sliceDoc(open.to, close.from))
+      ) {
+        effectiveMarkerCandidates.push(
+          { owner, node: { name: open.name, from: open.from, to: open.to + 1 } },
+          { owner, node: { name: close.name, from: close.from - 1, to: close.to } },
+        );
+        continue;
+      }
+    }
     if (owner.node.name === "Link") {
       const opening = markers.find(
         (node) => node.name === "LinkMark" && state.sliceDoc(node.from, node.to) === "(",
@@ -432,7 +422,7 @@ export const planLivePreview = (
   }
 
   for (const { owner, node } of effectiveMarkerCandidates) {
-    if (!revealed(owner)) {
+    if (!owner.revealed) {
       const previewNode = markerRangeForPreview(state, owner, node);
       const source = state.sliceDoc(previewNode.from, previewNode.to);
       if (owner.node.name === "ListItem") {
@@ -728,11 +718,6 @@ class TaskCheckboxWidget extends WidgetType {
   }
 }
 
-const planningRanges = (view: EditorView): LivePreviewRange[] => [
-  ...view.visibleRanges,
-  ...view.state.selection.ranges.map(({ from, to }) => ({ from, to })),
-];
-
 const decorationSetsFor = (
   state: EditorState,
   ranges?: readonly LivePreviewRange[],
@@ -802,8 +787,10 @@ const refreshLivePreview = StateEffect.define<null>();
 // plugin, so the hiding lives in a state field (same mechanism as code
 // folding). The trailing newline is swallowed too, leaving no blank line.
 export const hiddenFrontmatterDecorations = (state: EditorState): DecorationSet => {
-  const node = syntaxTree(state).topNode.getChild(FrontMatter);
-  if (!node) return Decoration.none;
+  // Frontmatter can only start at offset zero. getChild would walk every
+  // sibling, including on each background parse of a long document.
+  const node = syntaxTree(state).topNode.firstChild;
+  if (node?.name !== FrontMatter) return Decoration.none;
   // Swallow the line break after the closing delimiter (LF, or CRLF one
   // unit at a time) so reading mode leaves no blank line behind.
   let to = node.to;
@@ -881,9 +868,6 @@ class LivePreviewPlugin {
 
   endComposition(view: EditorView) {
     this.composing = false;
-    const sets = decorationSetsFor(view.state, planningRanges(view), this.options);
-    this.decorations = sets.decorations;
-    this.atomicRanges = sets.atomicRanges;
     view.dispatch({ effects: refreshLivePreview.of(null) });
   }
 }
@@ -916,6 +900,13 @@ const livePreviewPlugin = (options?: LivePreviewOptions) =>
   );
 
 const livePreviewTheme = EditorView.baseTheme({
+  ".cm-line.cm-setext-underline-hidden": {
+    height: "0",
+    minHeight: "0",
+    lineHeight: "0",
+    overflow: "hidden",
+    padding: "0 !important",
+  },
   ".cm-live-preview-heading-1": { fontSize: "1.6em", fontWeight: "700" },
   ".cm-live-preview-heading-2": { fontSize: "1.4em", fontWeight: "700" },
   ".cm-live-preview-heading-3": { fontSize: "1.2em", fontWeight: "700" },

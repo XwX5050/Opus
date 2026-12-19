@@ -21,7 +21,9 @@
  * most three columns: a deeper `---` is an indented code block.
  */
 
-type ProtectedState = "fence" | "math" | "comment";
+import { displayMathEndLine } from "../editor/mathSyntax";
+
+type ProtectedState = "fence" | "comment";
 
 /**
  * The block prefix a fence line may carry, shared with FENCE_RE below: the
@@ -83,15 +85,6 @@ const FENCE_QUOTED_CLOSE_RE =
   /^[ \t]*(?:>[ \t]*)+(`{3,}|~{3,})[ \t]*\r?\n?$/;
 
 const COMMENT_OPEN_RE = /^[ \t]*<!--/;
-
-/**
- * Independent `$$` delimiter line, mirroring the editor's math extension
- * (mathExtension.ts matches `^\$\$[\t ]*\r?$` on the line's content). Nothing
- * but optional whitespace may follow the `$$`, so prose such as `$$ 500 元/人`
- * is not a delimiter. The `\r?\n?` absorbs the newline that `splitLines`
- * keeps attached to the line.
- */
-const MATH_DELIMITER_RE = /^[ \t]*\$\$[\t ]*\r?\n?$/;
 
 const isBlankLine = (line: string): boolean => line.trim().length === 0;
 
@@ -218,15 +211,6 @@ export function splitManualSlides(markdown: string): string[] | null {
         }
         break;
       }
-      case "math":
-        pending.push(line);
-        // Any independent `$$` delimiter line closes the block; the opening
-        // line was already consumed, so an unmatched block runs to EOF.
-        if (MATH_DELIMITER_RE.test(line)) {
-          state = "normal";
-          prevLine = "block-end";
-        }
-        break;
       case "comment":
         pending.push(line);
         if (line.includes("-->")) {
@@ -264,9 +248,11 @@ export function splitManualSlides(markdown: string): string[] | null {
           state = "fence";
           break;
         }
-        if (MATH_DELIMITER_RE.test(line)) {
-          pending.push(line);
-          state = "math";
+        const mathEnd = displayMathEndLine(lines, index);
+        if (mathEnd !== null) {
+          pending.push(lines.slice(index, mathEnd + 1).join(""));
+          index = mathEnd;
+          prevLine = "block-end";
           break;
         }
         if (COMMENT_OPEN_RE.test(line)) {
@@ -347,13 +333,6 @@ export function splitNaturalBlocks(markdown: string): string[] {
         }
         break;
       }
-      case "math":
-        pending.push(line);
-        if (MATH_DELIMITER_RE.test(line)) {
-          state = "normal";
-          pendingProtected = true;
-        }
-        break;
       case "comment":
         pending.push(line);
         if (line.includes("-->")) {
@@ -377,10 +356,12 @@ export function splitNaturalBlocks(markdown: string): string[] {
           state = "fence";
           break;
         }
-        if (MATH_DELIMITER_RE.test(line)) {
+        const mathEnd = displayMathEndLine(lines, index);
+        if (mathEnd !== null) {
           flush();
-          pending.push(line);
-          state = "math";
+          pending.push(lines.slice(index, mathEnd + 1).join(""));
+          index = mathEnd;
+          pendingProtected = true;
           break;
         }
         if (COMMENT_OPEN_RE.test(line)) {

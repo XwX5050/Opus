@@ -52,8 +52,12 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 - interactive Markdown tables: native cell typing, plain-text paste,
   Tab navigation/row append, isolated undo/redo, exact save fidelity, and
   reading-mode click-to-edit handoff;
-- LaTeX success renders KaTeX, invalid formula shows a non-blocking error
-  and never blocks editing;
+- the first formula loads KaTeX on demand. Pending widgets can disappear
+  safely, invalid math remains readable, and caret buffers do not add empty
+  lines around display equations
+- a long Unicode search result opens and selects the exact original hit
+- a streamed translation preview leaves the source untouched on cancel.
+  Shorter translation results above the viewport keep the same section onscreen
 - find/replace (⌘F panel, replace all) in the current document;
 - welcome page: single-column launch/recent layout at startup and after closing `欢迎.md`, five-item recent limit, native 更多… disclosure, accent section headings and recent names with compact parent paths, recent-file activation, the persistent 44 px activity rail while the explorer is collapsed, and 1280/1080/680 px layouts without horizontal overflow;
 - folder explorer: open folder, expand tree, open a file, collapse/expand;
@@ -207,6 +211,58 @@ build SHA, chip, and macOS version with the results.
    button with unsaved changes.
 9. **Recently closed**: close a tab, press ⌘⇧T; the tab reopens with its
    content.
+
+### Translation credentials
+
+- With a saved translation key and a current-format session, relaunch Opus.
+  Open a document, edit it and visit 设置 → 外观, 编辑器 and 关于. None of
+  these actions should request Keychain access for the translation key.
+- Open 翻译 using the keyboard or mouse. The saved provider shows 已保存
+  with an empty password field. A provider without a key has 清除 disabled.
+  The first access after a signing identity change may require authorization.
+  Confirm that switching categories and returning does not prompt again.
+  Starting a translation directly must still check the configured provider.
+
+### Personal macOS updates
+
+After `npm run build:mac:local`, run the optional signing test on the Mac
+that holds the local identity.
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --lib local_update::tests::personal_updates -- --ignored
+```
+
+The test uses temporary copies of the personal bundle. It stages two
+simulated ad-hoc releases, rejects a version mismatch, verifies both
+replacements with `codesign` and compares their designated requirements.
+It skips the network and release signing step. It never replaces the
+installed app or reads translation credentials.
+
+For a real in-app upgrade, confirm that **稍后** leaves the app unchanged
+and **立即更新** installs and relaunches the new version. Compare
+`codesign -dr - /Applications/Opus.app` before and after. A personal build
+should keep its requirement and marker. Public builds must have no
+`OpusLocalSigningIdentity` in Info.plist and require no local identity.
+
+### Markdown, formulas and translation
+
+1. Open plain text first. Insert a display formula, a `math` fence, a
+   `cases` environment and a table containing a formula. Check that the
+   first load also works offline. Verify escaped punctuation, code padding,
+   bare citations and both ATX and Setext headings in reading mode.
+2. Put a closing delimiter after a TeX `%` comment inside a multi-line
+   formula. The next real closer ends the formula. Quoted prose, code blocks
+   and following equations remain separate. Switch to presentation mode
+   and verify the formula is whole and the slide layout settles.
+3. With a test provider, edit a document and translate from the middle.
+   Verify the first visible text, scroll during translation, cancel, and
+   confirm the original selection, undo and redo still work. Change provider
+   settings while the request is pending and verify the old view stays gone.
+4. In a test folder, search for text after an emoji in a BOM/CRLF file.
+   Replace the query rapidly and press Enter. Check the highlighted source
+   range, then externally replace, edit and delete the file and search again.
+5. Expand a large outline, navigate before it finishes, then hide it,
+   edit the document and reopen. Check the final headings and branch state.
 
 ### Markdown tables
 

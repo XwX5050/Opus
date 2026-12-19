@@ -501,10 +501,8 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
 
   const activeHeadingRow = outline.locator(".outline-tree-row.outline-heading-active");
   await expect(activeHeadingRow).toBeVisible();
-  const headingBg = await activeHeadingRow.evaluate(
-    (el) => getComputedStyle(el).backgroundColor,
-  );
-  expect(headingBg).toBe("rgb(57, 59, 68)");
+  // The first active row now appears on demand and transitions to its color.
+  await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(57, 59, 68)");
 });
 
 test("resizes the reading column with hover-revealed edge handles, persists, and resets on double-click", async ({

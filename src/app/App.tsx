@@ -13,24 +13,22 @@ import { createE2ePort, isE2eMode } from "./e2e";
  */
 export default function App() {
   const [portError, setPortError] = useState<string | null>(null);
-  const e2e = useMemo(isE2eMode, []);
+  // Keep the static DEV guard next to each memory-port call. The bundler
+  // cannot infer the value returned by a React hook at build time.
+  const [e2ePort] = useState<DocumentPort | null>(() =>
+    import.meta.env.DEV && isE2eMode() ? createE2ePort() : null,
+  );
   const demo = useMemo(
     () =>
-      !e2e &&
       import.meta.env.DEV &&
+      !e2ePort &&
       new URLSearchParams(window.location.search).has("demo"),
-    [e2e],
+    [e2ePort],
   );
-  const browserShell = e2e || demo;
-  // The E2E port is synchronous (fixture already on window); the demo port
-  // may need to fetch a perf fixture first, so it arrives asynchronously;
-  // the production port is created synchronously.
-  const [e2ePort] = useState<DocumentPort | null>(() =>
-    e2e ? createE2ePort() : null,
-  );
+  const browserShell = e2ePort !== null || demo;
   const [demoPort, setDemoPort] = useState<DocumentPort | null>(null);
   useEffect(() => {
-    if (!demo) return;
+    if (!import.meta.env.DEV || !demo) return;
     let disposed = false;
     createDemoPort(new URLSearchParams(window.location.search))
       .then((port) => {

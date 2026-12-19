@@ -18,8 +18,7 @@ import {
   type MarkdownTable,
   type MarkdownTableCell,
 } from "./markdownTable";
-import { renderMathElement } from "./mathRender";
-import { type InlineMathMatch, matchInlineMath } from "./mathSyntax";
+import { renderCellInlineMarkdown } from "./tableInline";
 import {
   attachTableHorizontalScroll,
   type TableHorizontalScrollController,
@@ -553,270 +552,6 @@ const handleCompositionEnd = (root: HTMLElement, event: CompositionEvent) => {
     return;
   }
   commitCell(resolved);
-};
-
-const INLINE_STRONG_CLASS = "cm-live-preview-strong";
-const INLINE_HIGHLIGHT_CLASS = "cm-live-preview-highlight";
-const INLINE_CODE_CLASS = "cm-live-preview-inline-code";
-
-type InlineMarkerKind = "code" | "strong" | "highlight" | "math";
-
-interface InlineMarker {
-  readonly start: number;
-  readonly kind: InlineMarkerKind;
-  readonly runLength: number;
-  readonly mathMatch?: InlineMathMatch;
-}
-
-const isMarkerChar = (char: string | undefined) =>
-  char === "`" || char === "*" || char === "=" || char === "$";
-
-/**
- * Scans for the next inline marker, treating a backslash-escaped marker char
- * as literal (so `\*\*` never opens a strong span, matching the editor's
- * Lezer-based live preview), while recognizing `\\$` / `\\(` as an escaped
- * backslash followed by a valid math opener and `\(...\)` as math.
- */
-const findInlineMarker = (
-  text: string,
-  from: number,
-  to: number,
-  renderMath: boolean,
-  lastClosedMathEnd: number,
-): InlineMarker | null => {
-  for (let index = from; index < to; index += 1) {
-    const char = text[index];
-    if (char === "\\") {
-      const next = text[index + 1];
-      if (next === "\\") {
-        index += 1;
-        continue;
-      }
-      if (renderMath && next === "(") {
-        const mathMatch = matchInlineMath(text, index, to, false);
-        if (mathMatch) {
-          return {
-            start: index,
-            kind: "math",
-            runLength: 2,
-            mathMatch,
-          };
-        }
-      }
-      if (isMarkerChar(next)) {
-        index += 1;
-        continue;
-      }
-    }
-    if (char === "`") {
-      let runEnd = index + 1;
-      while (runEnd < to && text[runEnd] === "`") runEnd += 1;
-      return { start: index, kind: "code", runLength: runEnd - index };
-    }
-    if ((char === "*" || char === "=") && text[index + 1] === char) {
-      return {
-        start: index,
-        kind: char === "*" ? "strong" : "highlight",
-        runLength: 2,
-      };
-    }
-    if (renderMath && char === "$") {
-      const mathMatch = matchInlineMath(
-        text,
-        index,
-        to,
-        lastClosedMathEnd === index,
-      );
-      if (mathMatch) {
-        return {
-          start: index,
-          kind: "math",
-          runLength: mathMatch.delimiter.length,
-          mathMatch,
-        };
-      }
-    }
-  }
-  return null;
-};
-
-/**
- * Finds the closing backtick run of exactly `runLength`; runs of another
- * length are literal code content.
- */
-const findCodeClose = (
-  text: string,
-  from: number,
-  to: number,
-  runLength: number,
-): number | null => {
-  for (let index = from; index < to; index += 1) {
-    if (text[index] !== "`") continue;
-    let runEnd = index + 1;
-    while (runEnd < to && text[runEnd] === "`") runEnd += 1;
-    if (runEnd - index === runLength) return index;
-    index = runEnd - 1;
-  }
-  return null;
-};
-
-/**
- * Finds a non-empty closing run for a strong/highlight opener, skipping
- * escaped markers, code spans, and math spans (whose contents are literal).
- */
-const findInlineClose = (
-  text: string,
-  from: number,
-  to: number,
-  kind: "strong" | "highlight",
-  renderMath: boolean,
-): number | null => {
-  const marker = kind === "strong" ? "*" : "=";
-  let index = from;
-  let lastClosedMathEnd = -1;
-  while (index < to) {
-    const char = text[index];
-    if (char === "\\") {
-      const next = text[index + 1];
-      if (next === "\\") {
-        index += 2;
-        continue;
-      }
-      if (renderMath && next === "(") {
-        const mathMatch = matchInlineMath(text, index, to, false);
-        if (mathMatch) {
-          lastClosedMathEnd = mathMatch.to;
-          index = mathMatch.to;
-          continue;
-        }
-      }
-      if (isMarkerChar(next)) {
-        index += 2;
-        continue;
-      }
-    }
-    if (char === "`") {
-      let runEnd = index + 1;
-      while (runEnd < to && text[runEnd] === "`") runEnd += 1;
-      const codeClose = findCodeClose(text, runEnd, to, runEnd - index);
-      index = codeClose === null ? runEnd : codeClose + (runEnd - index);
-      continue;
-    }
-    if (renderMath && char === "$") {
-      const mathMatch = matchInlineMath(
-        text,
-        index,
-        to,
-        lastClosedMathEnd === index,
-      );
-      if (mathMatch) {
-        lastClosedMathEnd = mathMatch.to;
-        index = mathMatch.to;
-        continue;
-      }
-    }
-    if (char === marker && text[index + 1] === marker) {
-      return index;
-    }
-    index += 1;
-  }
-  return null;
-};
-
-/**
- * Turns a Markdown cell's display text into DOM built from text nodes,
- * styled spans, and KaTeX math widgets (with `trust: false` and `textContent`
- * error fallback, so cell content cannot inject HTML). Code spans win over
- * math/`**`/`==`; unclosed or escaped markers stay literal.
- */
-const buildInlineNodes = (
-  text: string,
-  renderMath = true,
-): (Text | HTMLElement)[] => {
-  const nodes: (Text | HTMLElement)[] = [];
-  let cursor = 0;
-  let lastClosedMathEnd = -1;
-  while (cursor < text.length) {
-    const marker = findInlineMarker(
-      text,
-      cursor,
-      text.length,
-      renderMath,
-      lastClosedMathEnd,
-    );
-    if (!marker) {
-      nodes.push(document.createTextNode(text.slice(cursor)));
-      break;
-    }
-    if (marker.start > cursor) {
-      nodes.push(document.createTextNode(text.slice(cursor, marker.start)));
-    }
-    if (marker.kind === "math" && marker.mathMatch) {
-      nodes.push(
-        renderMathElement(
-          marker.mathMatch.source,
-          marker.mathMatch.displayMode,
-        ),
-      );
-      lastClosedMathEnd = marker.mathMatch.to;
-      cursor = marker.mathMatch.to;
-      continue;
-    }
-    if (marker.kind === "code") {
-      const close = findCodeClose(
-        text,
-        marker.start + marker.runLength,
-        text.length,
-        marker.runLength,
-      );
-      if (close === null) {
-        nodes.push(document.createTextNode(
-          text.slice(marker.start, marker.start + marker.runLength),
-        ));
-        cursor = marker.start + marker.runLength;
-        continue;
-      }
-      const code = document.createElement("span");
-      code.className = INLINE_CODE_CLASS;
-      code.append(document.createTextNode(
-        text.slice(marker.start + marker.runLength, close),
-      ));
-      nodes.push(code);
-      cursor = close + marker.runLength;
-      continue;
-    }
-    const contentFrom = marker.start + marker.runLength;
-    const close = findInlineClose(
-      text,
-      contentFrom,
-      text.length,
-      marker.kind === "strong" ? "strong" : "highlight",
-      renderMath,
-    );
-    if (close === null || close === contentFrom) {
-      nodes.push(document.createTextNode(
-        text.slice(marker.start, marker.start + marker.runLength),
-      ));
-      cursor = marker.start + marker.runLength;
-      continue;
-    }
-    const span = document.createElement("span");
-    span.className = marker.kind === "strong"
-      ? INLINE_STRONG_CLASS
-      : INLINE_HIGHLIGHT_CLASS;
-    span.append(...buildInlineNodes(text.slice(contentFrom, close), renderMath));
-    nodes.push(span);
-    cursor = close + marker.runLength;
-  }
-  return nodes;
-};
-
-const renderCellInlineMarkdown = (
-  element: HTMLElement,
-  text: string,
-  renderMath = true,
-) => {
-  element.replaceChildren(...buildInlineNodes(text, renderMath));
 };
 
 /**
@@ -1589,6 +1324,50 @@ class TableWidgetsPlugin {
   }
 }
 
+// CodeMirror registers style modules per document by object identity.
+// Share the static rules across all tabs, preview modes and slides.
+const continuationTheme = EditorView.baseTheme({
+  ".cm-table-continuation": {
+    height: "0",
+    minHeight: "0",
+    lineHeight: "0",
+    overflow: "hidden",
+    padding: "0",
+  },
+  ".cm-table-continuation.cm-live-preview-quote-line-last": {
+    height: "auto",
+    minHeight: "0",
+    lineHeight: "0",
+    overflow: "hidden",
+    paddingTop: "0 !important",
+    paddingRight: "var(--space-quote-inline) !important",
+    paddingBottom: "var(--space-quote-block) !important",
+    paddingLeft: "var(--space-quote-inline) !important",
+    borderRadius: "0 0 var(--radius-medium) var(--radius-medium)",
+  },
+  ".md-table-no-body thead tr:last-child > *": {
+    borderBottom: "0",
+  },
+  ".md-table .md-math-inline": {
+    display: "inline-block",
+    overflowWrap: "normal",
+  },
+  ".md-table .md-math-block": {
+    display: "block",
+    maxWidth: "100%",
+    overflowX: "auto",
+    overflowY: "hidden",
+  },
+  ".md-table .md-math-block .katex-display": {
+    margin: "0.1em 0",
+  },
+  ".md-table .md-math-error": {
+    color: "var(--danger)",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, \"Noto Sans Mono\", Consolas, monospace",
+    textDecoration: "underline wavy",
+  },
+});
+
 export const tableWidgetsExtension = (
   options: TableWidgetsOptions,
 ): Extension => {
@@ -1606,46 +1385,5 @@ export const tableWidgetsExtension = (
         ),
     },
   );
-  const continuationTheme = EditorView.baseTheme({
-    ".cm-table-continuation": {
-      height: "0",
-      minHeight: "0",
-      lineHeight: "0",
-      overflow: "hidden",
-      padding: "0",
-    },
-    ".cm-table-continuation.cm-live-preview-quote-line-last": {
-      height: "auto",
-      minHeight: "0",
-      lineHeight: "0",
-      overflow: "hidden",
-      paddingTop: "0 !important",
-      paddingRight: "var(--space-quote-inline) !important",
-      paddingBottom: "var(--space-quote-block) !important",
-      paddingLeft: "var(--space-quote-inline) !important",
-      borderRadius: "0 0 var(--radius-medium) var(--radius-medium)",
-    },
-    ".md-table-no-body thead tr:last-child > *": {
-      borderBottom: "0",
-    },
-    ".md-table .md-math-inline": {
-      display: "inline-block",
-      overflowWrap: "normal",
-    },
-    ".md-table .md-math-block": {
-      display: "block",
-      maxWidth: "100%",
-      overflowX: "auto",
-      overflowY: "hidden",
-    },
-    ".md-table .md-math-block .katex-display": {
-      margin: "0.1em 0",
-    },
-    ".md-table .md-math-error": {
-      color: "var(--danger)",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, \"Noto Sans Mono\", Consolas, monospace",
-      textDecoration: "underline wavy",
-    },
-  });
   return [plugin, continuationTheme];
 };

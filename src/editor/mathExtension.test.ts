@@ -199,6 +199,43 @@ describe("mathMarkdownExtension", () => {
     ]);
   });
 
+  it.each([
+    ["$$", "$$"],
+    ["\\[", "\\]"],
+    ["\\begin{align}", "\\end{align}"],
+  ])("ignores % comments containing a %s closer without swallowing the next block", (open, close) => {
+    const first = [open, "x = 1 % comment " + close, "+2", close].join("\n");
+    const next = "> $$\n> y^2\n> $$";
+    const state = parse(first + "\n\n" + next);
+    expect(nodesNamed(state, BlockMath).map((node) => node.source)).toEqual([
+      first, next.slice(2),
+    ]);
+    expect(nodesNamed(parse("$$50\\%$$"), BlockMath)).toHaveLength(1);
+  });
+
+  it("does not close across a fenced code example or a different quote", () => {
+    const doc = "$$\nunfinished\n\n```text\n$$\n```\n\n> $$\n> y\n> $$";
+    expect(nodesNamed(parse(doc), BlockMath).map((node) => node.source)).toEqual([
+      "$$\n> y\n> $$",
+    ]);
+  });
+
+  it.each(["cases", "pmatrix", "bmatrix", "matrix", "split", "alignedat"])(
+    "recognizes a complete raw %s environment",
+    (name) => {
+      const source = `\\begin{${name}}\na & b \\\\\nc & d\n\\end{${name}}`;
+      expect(nodesNamed(parse(source), BlockMath).map((n) => n.source)).toEqual([source]);
+    },
+  );
+
+  it("recognizes closed math fences but never treats ordinary LaTeX examples as math", () => {
+    const math = "```math\nx^2 + y^2\n```";
+    expect(nodesNamed(parse(math), BlockMath).map((n) => n.source)).toEqual([math]);
+    expect(nodesNamed(parse("~~~math\nx^2\n~~~"), BlockMath)).toHaveLength(1);
+    expect(nodesNamed(parse("```math\nx^2"), BlockMath)).toEqual([]);
+    expect(nodesNamed(parse("```latex\n$x$\n```"), BlockMath)).toEqual([]);
+  });
+
   it("parses LaTeX \\[...\\] and raw display math environments as BlockMath", () => {
     const bracketMulti = "\\[\nE = mc^2\n\\]";
     const bracketSingle = "\\[E = mc^2\\]";

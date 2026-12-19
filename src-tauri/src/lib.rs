@@ -9,6 +9,8 @@ pub mod document_io;
 pub mod fonts;
 #[cfg(target_os = "linux")]
 pub mod linux_env;
+#[cfg(target_os = "macos")]
+mod local_update;
 // Native menu bar is macOS-only: Linux runs with no native chrome at all
 // (no CSD header bar, no menu bar), so no menu is built or installed there.
 #[cfg(target_os = "macos")]
@@ -76,6 +78,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(document_commands::SharedAssetScopes::default())
         .manage(document_commands::SharedWorkspaceAnchor::default())
+        .manage(workspace::WorkspaceSearch::default())
         .invoke_handler(tauri::generate_handler![
             document_commands::open_document,
             document_commands::save_document,
@@ -87,6 +90,7 @@ pub fn run() {
             document_commands::close_workspace,
             document_commands::list_directory,
             document_commands::search_workspace,
+            document_commands::cancel_workspace_search,
             document_commands::create_markdown_file,
             document_commands::rename_entry,
             document_commands::rename_document,
@@ -106,6 +110,8 @@ pub fn run() {
             api_keys::has_translation_key,
             api_keys::translation_key_protection,
             perf_mark::perf_mark_editor_editable,
+            #[cfg(target_os = "macos")]
+            local_update::try_install_local_update,
             // Native E2E commands exist only in the dedicated test build; the
             // feature is never enabled for normal dev or release builds.
             #[cfg(feature = "native-e2e")]

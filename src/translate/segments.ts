@@ -14,6 +14,7 @@
  * `reassembleTranslation` can swap translations back in losslessly.
  */
 
+import { displayMathEndLine } from "../editor/mathSyntax";
 import { PLACEHOLDER_CLOSE, PLACEHOLDER_OPEN } from "./placeholders";
 
 export interface Segment {
@@ -21,7 +22,7 @@ export interface Segment {
   readonly text: string;
 }
 
-type ScanState = "normal" | "frontmatter" | "fence" | "math" | "comment";
+type ScanState = "normal" | "frontmatter" | "fence" | "comment";
 
 /**
  * The block prefix a fence line may carry, shared with FENCE_RE below: the
@@ -81,16 +82,6 @@ const FENCE_QUOTED_CLOSE_RE =
   /^[ \t]*(?:>[ \t]*)+(`{3,}|~{3,})[ \t]*\r?\n?$/;
 
 const COMMENT_OPEN_RE = /^[ \t]*<!--/;
-
-/**
- * Independent `$$` delimiter line, mirroring the editor's math extension
- * (mathExtension.ts matches `^\$\$[\t ]*\r?$` on the line's content; blocks
- * that never close fall back to a plain paragraph there). Nothing but
- * optional whitespace may follow the `$$`, so prose such as `$$ 500 元/人`
- * is not a delimiter and stays translatable. The `\r?\n?` absorbs the
- * newline that `splitLines` keeps attached to the line.
- */
-const MATH_DELIMITER_RE = /^[ \t]*\$\$[\t ]*\r?\n?$/;
 
 const isBlankLine = (line: string): boolean => line.trim().length === 0;
 
@@ -159,15 +150,6 @@ export function splitMarkdownSegments(text: string): Segment[] {
         }
         break;
       }
-      case "math":
-        pending.push(line);
-        // Any independent `$$` delimiter line closes the block; the opening
-        // line was already consumed, so an unmatched block runs to EOF.
-        if (MATH_DELIMITER_RE.test(line)) {
-          flush();
-          state = "normal";
-        }
-        break;
       case "comment":
         pending.push(line);
         if (line.includes("-->")) {
@@ -203,9 +185,11 @@ export function splitMarkdownSegments(text: string): Segment[] {
           state = "fence";
           break;
         }
-        if (MATH_DELIMITER_RE.test(line)) {
-          startProtectedBlock(line);
-          state = "math";
+        const mathEnd = displayMathEndLine(lines, index);
+        if (mathEnd !== null) {
+          startProtectedBlock(lines.slice(index, mathEnd + 1).join(""));
+          index = mathEnd;
+          flush();
           break;
         }
         if (COMMENT_OPEN_RE.test(line)) {
@@ -261,7 +245,12 @@ const SENTENCE_BOUNDARY_RE =
  * before the token so placeholders always reach the provider intact.
  */
 const safeHardCut = (text: string, maxLength: number): number => {
-  const naive = Math.min(maxLength, text.length);
+  let naive = Math.min(maxLength, text.length);
+  // Keep both halves of a Unicode scalar in the same provider request.
+  if (naive < text.length && /[\uD800-\uDBFF]/.test(text[naive - 1]) &&
+      /[\uDC00-\uDFFF]/.test(text[naive])) {
+    naive = naive === 1 ? 2 : naive - 1;
+  }
   // Walk back from the cut to the nearest ⟪ or ⟫; an opening ⟪ before the cut
   // with no ⟫ in between means the cut falls inside a placeholder token.
   for (let index = naive - 1; index >= 0; index--) {

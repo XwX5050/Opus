@@ -2167,7 +2167,10 @@ describe("useAppController translations", () => {
   it("surfaces partial translations and per-unit progress while translating", async () => {
     // Each 701-char paragraph subdivides into two chunk requests (600 + 101);
     // 16 chunks pack into two batched requests of 8 units each.
-    const paras = Array.from({ length: 8 }, () => "x".repeat(700) + "\n");
+    // Vary both chunks so the interactive duplicate filter keeps all 16.
+    const paras = Array.from({ length: 8 }, (_, i) =>
+      String(i) + "x".repeat(599) + String(i) + "x".repeat(99) + "\n",
+    );
     const doc = paras.join("\n");
     class SteppedTranslatePort extends InspectableControllerPort {
       readonly pending: {
@@ -3170,6 +3173,25 @@ describe("useAppController translation settings binding", () => {
       expect(hook.result.current.translationOf(id)?.state.phase).toBe("ready"),
     );
     expect(hook.result.current.error).toBeNull();
+    hook.unmount();
+  });
+
+  it("shows progress and allows cancellation while the credential lookup is pending", async () => {
+    const port = new MemoryDocumentPort(
+      new Map([["/notes/a.md", openDoc("/notes/a.md", "hello world")]]),
+      keyedOptions,
+    );
+    let resolveKey!: (present: boolean) => void;
+    port.hasTranslationKey = () => new Promise((resolve) => { resolveKey = resolve; });
+    const hook = renderHook(() => useAppController(port));
+    await act(() => hook.result.current.openPath("/notes/a.md"));
+    const id = hook.result.current.state.activeId!;
+    act(() => hook.result.current.toggleTranslation(id));
+    expect(hook.result.current.translationOf(id)?.state.phase).toBe("translating");
+    act(() => hook.result.current.toggleTranslation(id));
+    expect(hook.result.current.translationOf(id)).toBeUndefined();
+    await act(async () => resolveKey(true));
+    expect(port.translationCallCount).toBe(0);
     hook.unmount();
   });
 

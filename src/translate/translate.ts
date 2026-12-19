@@ -11,9 +11,8 @@
  * pending batch nearest the units it overlaps, so the visible screen
  * translates first, nearby chunks prefetch, and the rest drains in the
  * background. Failed requests are retried with a short backoff and aborts
- * never retry. Every completed unit is surfaced through `onPartial` so callers
- * can render the translation as it builds instead of waiting for the whole
- * document.
+ * never retry. Interactive runs publish the latest validated text once per
+ * frame. Other callers can observe each completed unit.
  */
 import type { DocumentPort, TranslateSegmentsOptions } from "../document/DocumentPort";
 import { hasTranslatableLetters, isLikelyTargetLanguage } from "./languageGuess";
@@ -25,6 +24,7 @@ import {
   type InlineSpan,
 } from "./placeholders";
 import {
+  MAX_TRANSLATABLE_CHUNK_LENGTH,
   reassembleTranslation,
   splitMarkdownSegments,
   subdivideSegment,
@@ -183,7 +183,11 @@ export interface TranslationPriority {
 
 export interface TranslateDocumentOptions {
   readonly signal?: AbortSignal;
-  /** Called after each chunk completes with the partial translation. */
+  /** Interactive runs coalesce paints, share duplicate work and prioritize a short first reply. */
+  readonly interactive?: boolean;
+  /** Plain text for a progress indicator, never a replacement for a validated result. */
+  readonly onPreview?: (text: string) => void;
+  /** Per unit by default. Interactive callers get snapshots at most once per frame. */
   readonly onPartial?: (partial: TranslationPartial) => void;
   /** Maximum concurrent translateSegments calls; defaults to 10. */
   readonly concurrency?: number;
@@ -213,9 +217,8 @@ interface TranslationUnit {
 }
 
 /**
- * A static run of translation units sent to the provider as one request.
- * Workers mark a batch in-flight when they pick it so no two workers ever
- * send the same units.
+ * A pending provider request. Workers remove their units synchronously
+ * before waiting for a network slot.
  */
 interface TranslationBatch {
   readonly units: TranslationUnit[];
@@ -226,7 +229,6 @@ interface TranslationBatch {
    * identity, never by `first + offset`.
    */
   readonly unitIndices: number[];
-  status: "pending" | "in-flight" | "done";
 }
 
 const trailingLineBreak = (text: string): string => {
@@ -251,14 +253,29 @@ const normalizeTranslatedBlock = (
   return body + trailingLineBreak(original);
 };
 
+/** First index satisfying a monotonic predicate, or the end of the array. */
+function lowerBound<T>(items: readonly T[], test: (item: T) => boolean): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (test(items[mid])) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 export async function translateDocument(
   port: Pick<DocumentPort, "translateSegments" | "cancelTranslation">,
   settings: TranslationSettings,
   text: string,
   options: TranslateDocumentOptions = {},
 ): Promise<string> {
-  const { signal, onPartial } = options;
+  const { signal, onPartial, interactive = false } = options;
+  let cancelFrame: (() => void) | undefined;
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
+  const large = interactive && text.length >= 256 * 1024;
+  let yieldAt = large ? performance.now() + 8 : Infinity;
 
   const segments = splitMarkdownSegments(text);
   const translatable = segments.filter(
@@ -290,19 +307,24 @@ export async function translateDocument(
     // a chunk boundary can never land inside a span. Each chunk then becomes
     // its own translation unit; a segment's chunks are contiguous in `units`,
     // so their translations join back in order.
-    const protectedSegments = translatable.map((segment) =>
-      protectInlineSpans(segment.text),
-    );
-    const chunksBySegment = protectedSegments.map((protectedSegment) =>
-      subdivideSegment(protectedSegment.text),
-    );
+    const shouldPause = (index: number) =>
+      large && index % 64 === 0 && performance.now() >= yieldAt;
+    const pause = async () => {
+      await delay(0, runController.signal);
+      yieldAt = performance.now() + 8;
+    };
     const units: TranslationUnit[] = [];
     const unitStartBySegment: number[] = [];
+    const unitCountBySegment: number[] = [];
     const unitSegmentIndex: number[] = [];
     for (let index = 0; index < translatable.length; index++) {
+      if (shouldPause(index)) await pause();
       unitStartBySegment.push(units.length);
-      const spans = protectedSegments[index].spans;
-      for (const chunk of chunksBySegment[index]) {
+      const protectedSegment = protectInlineSpans(translatable[index].text);
+      const spans = protectedSegment.spans;
+      const chunks = subdivideSegment(protectedSegment.text);
+      unitCountBySegment.push(chunks.length);
+      for (const chunk of chunks) {
         const chunkSpans = spansForChunk(chunk, spans);
         units.push({
           text: chunk,
@@ -325,7 +347,7 @@ export async function translateDocument(
 
     const joinSegmentText = (segmentIndex: number): string => {
       const start = unitStartBySegment[segmentIndex];
-      const count = chunksBySegment[segmentIndex].length;
+      const count = unitCountBySegment[segmentIndex];
       let result = "";
       for (let offset = 0; offset < count; offset++) {
         result +=
@@ -334,32 +356,56 @@ export async function translateDocument(
       return result;
     };
 
+    const duplicates = new Map<number, number[]>();
+    const changedSegments = new Set<number>();
+    let offsetsDirty = true;
     const setUnitResult = (unitIndex: number, value: string): void => {
       unitResults[unitIndex] = value;
-      const segIdx = unitSegmentIndex[unitIndex];
-      segmentTexts[segIdx] = joinSegmentText(segIdx);
+      changedSegments.add(unitSegmentIndex[unitIndex]);
+      for (const duplicate of duplicates.get(unitIndex) ?? []) {
+        unitResults[duplicate] = value;
+        changedSegments.add(unitSegmentIndex[duplicate]);
+        completedBatches++;
+      }
+      if (!interactive) offsetsDirty = true;
+    };
+
+    // Build text only for snapshots the UI can display. Joining the entire
+    // document for every unit in a burst used to dominate cached runs.
+    const assemble = (): string => {
+      for (const index of changedSegments) segmentTexts[index] = joinSegmentText(index);
+      changedSegments.clear();
+      offsetsDirty = true;
+      return reassembleTranslation(segments, segmentTexts);
     };
 
     const emitPartial = (): void => {
-      if (!onPartial) return;
-      onPartial({
-        text: reassembleTranslation(segments, segmentTexts),
-        completedBatches,
-        totalBatches,
-      });
+      cancelFrame = undefined;
+      if (!onPartial || runController.signal.aborted) return;
+      onPartial({ text: assemble(), completedBatches, totalBatches });
     };
 
-    /** Marks a unit done and surfaces the new partial immediately. */
     const completeUnit = (): void => {
-      completedBatches += 1;
-      emitPartial();
+      completedBatches++;
+      if (!onPartial) return;
+      if (!interactive) return emitPartial();
+      if (cancelFrame || completedBatches === totalBatches) return;
+      if (typeof requestAnimationFrame === "function") {
+        const frame = requestAnimationFrame(emitPartial);
+        cancelFrame = () => cancelAnimationFrame(frame);
+      } else {
+        const timer = setTimeout(emitPartial, 16);
+        cancelFrame = () => clearTimeout(timer);
+      }
     };
 
     /** Packs the untranslated units into static batches in document order. */
     const batches: TranslationBatch[] = [];
     let openBatch: TranslationBatch | null = null;
     let openBatchChars = 0;
+    const firstOccurrence = new Map<string, number>();
     for (let index = 0; index < units.length; index++) {
+      if (shouldPause(index)) await pause();
       const unit = units[index];
       if (
         !hasTranslatableLetters(unit.text) ||
@@ -368,9 +414,21 @@ export async function translateDocument(
         // Already in the target language or contains no translatable letters
         // (e.g. horizontal rules, pure numbers, standalone code spans): keep
         // verbatim and never send to the provider.
-        setUnitResult(index, unit.originalText);
-        completeUnit();
+        if (interactive) completedBatches++;
+        else completeUnit();
         continue;
+      }
+      if (interactive) {
+        // Compare the original text: the same placeholder token may stand
+        // for different formulas or code in different paragraphs.
+        const previous = firstOccurrence.get(unit.originalText);
+        if (previous !== undefined) {
+          const copies = duplicates.get(previous) ?? [];
+          copies.push(index);
+          duplicates.set(previous, copies);
+          continue;
+        }
+        firstOccurrence.set(unit.originalText, index);
       }
       const unitChars = unit.text.length;
       if (
@@ -378,7 +436,7 @@ export async function translateDocument(
         openBatch.units.length >= TRANSLATION_BATCH_MAX_UNITS ||
         openBatchChars + unitChars > TRANSLATION_BATCH_MAX_CHARS
       ) {
-        openBatch = { units: [], unitIndices: [], status: "pending" };
+        openBatch = { units: [], unitIndices: [] };
         batches.push(openBatch);
         openBatchChars = 0;
       }
@@ -387,16 +445,14 @@ export async function translateDocument(
       openBatchChars += unitChars;
     }
 
-    /**
-     * Each unit's current [start, end) character offset in the displayed text.
-     */
-    const computeUnitOffsets = (): {
-      starts: number[];
-      ends: number[];
-      total: number;
-    } => {
-      const starts: number[] = new Array(units.length);
-      const ends: number[] = new Array(units.length);
+    // A single offset index per displayed snapshot. Other workers may
+    // complete before the next paint, but the visible range still refers
+    // to what was published, not the buffered results.
+    const starts = new Array<number>(units.length);
+    const ends = new Array<number>(units.length);
+    let total = 0;
+    const refreshOffsets = () => {
+      if (!offsetsDirty) return;
       let cursor = 0;
       let segmentIndex = 0;
       for (const segment of segments) {
@@ -405,7 +461,7 @@ export async function translateDocument(
           continue;
         }
         const firstUnit = unitStartBySegment[segmentIndex];
-        const count = chunksBySegment[segmentIndex].length;
+        const count = unitCountBySegment[segmentIndex];
         for (let offset = 0; offset < count; offset++) {
           const unitIndex = firstUnit + offset;
           starts[unitIndex] = cursor;
@@ -415,7 +471,8 @@ export async function translateDocument(
         }
         segmentIndex += 1;
       }
-      return { starts, ends, total: cursor };
+      total = cursor;
+      offsetsDirty = false;
     };
 
     const visibleUnitInterval = (): { lo: number; hi: number } | null => {
@@ -432,50 +489,45 @@ export async function translateDocument(
       ) {
         return null;
       }
-      const { starts, ends, total } = computeUnitOffsets();
+      refreshOffsets();
       from = Math.min(from, total);
       to = Math.min(to, total);
-      let lo = -1;
-      let hi = -1;
-      for (let index = 0; index < units.length; index++) {
-        if (starts[index] < to && ends[index] > from) {
-          if (lo === -1) lo = index;
-          hi = index;
-        }
-      }
-      if (lo !== -1) return { lo, hi };
-      for (let index = 0; index < units.length; index++) {
-        if (starts[index] >= from) return { lo: index, hi: index };
-      }
-      return { lo: units.length - 1, hi: units.length - 1 };
+      const lo = lowerBound(ends, (end) => end > from);
+      const hi = lowerBound(starts, (start) => start >= to) - 1;
+      if (lo <= hi) return { lo, hi };
+      const nearest = Math.min(units.length - 1, lowerBound(starts, (start) => start >= from));
+      return { lo: nearest, hi: nearest };
     };
 
+    let firstPick = true;
     const pickBatch = (): TranslationBatch | undefined => {
+      if (batches.length === 0) return undefined;
       const visible = visibleUnitInterval();
-      let best: TranslationBatch | undefined;
-      let bestDistance = Infinity;
-      for (const batch of batches) {
-        if (batch.status !== "pending") continue;
-        const firstUnitIndex = batch.unitIndices[0];
-        const lastUnitIndex = batch.unitIndices[batch.unitIndices.length - 1];
-        const distance =
-          visible === null
-            ? firstUnitIndex
-            : lastUnitIndex < visible.lo
-              ? visible.lo - lastUnitIndex
-              : firstUnitIndex > visible.hi
-                ? firstUnitIndex - visible.hi
-                : 0;
-        if (
-          best === undefined ||
-          distance < bestDistance ||
-          (distance === bestDistance && firstUnitIndex < best.unitIndices[0])
-        ) {
-          best = batch;
-          bestDistance = distance;
-        }
+      let index = 0;
+      if (visible) {
+        // Pending batches are sorted by document position. The closest
+        // candidate is the first reaching the viewport or its predecessor.
+        index = lowerBound(batches, (batch) => batch.unitIndices.at(-1)! >= visible.lo);
+        if (index === batches.length) index--;
+        else if (index > 0 && visible.lo - batches[index - 1].unitIndices.at(-1)! <=
+            batches[index].unitIndices[0] - visible.hi) index--;
       }
-      return best;
+      const batch = batches[index];
+      if (firstPick && interactive && visible && batch.units.length > 1 &&
+          batch.units.reduce((sum, unit) => sum + unit.text.length, 0) > MAX_TRANSLATABLE_CHUNK_LENGTH) {
+        firstPick = false;
+        // A long batch has to finish generating every segment before it
+        // can be verified. Isolate a visible unit, keeping the same cap on
+        // total concurrent calls and the rest of the batch in the queue.
+        const target = Math.min(batch.units.length - 1,
+          lowerBound(batch.unitIndices, (unit) => unit >= visible.lo));
+        return {
+          units: batch.units.splice(target, 1),
+          unitIndices: batch.unitIndices.splice(target, 1),
+        };
+      }
+      firstPick = false;
+      return batches.splice(index, 1)[0];
     };
 
     // Adaptive rate-limit governor (AIMD): shared across workers so a 429
@@ -527,11 +579,20 @@ export async function translateDocument(
       wakeWaiters();
     };
 
+    let firstRequest = true;
     const callPort = (texts: string[]): Promise<string[]> => {
+      const preview = firstRequest && texts.length === 1 && !texts[0].includes(PLACEHOLDER_OPEN)
+        ? options.onPreview
+        : undefined;
+      firstRequest = false;
       if (supportsCancel) {
         const opts: TranslateSegmentsOptions = {
           signal: runController.signal,
           runId,
+          ...(preview ? { onPreview: (value: string) => {
+            if (runController.signal.aborted || /[⟪⟫]|<<<SEG/.test(value)) return;
+            preview(value);
+          } } : {}),
         };
         return port.translateSegments(settings, texts, opts);
       }
@@ -702,14 +763,12 @@ export async function translateDocument(
           if (signal?.aborted || runController.signal.aborted) throw abortError();
           const batch = pickBatch();
           if (batch === undefined) return;
-          batch.status = "in-flight";
           const results = await translateBatchWithBisect(
             batch.units.map((unit) => unit.text),
           );
           if (failed) return;
           if (signal?.aborted || runController.signal.aborted) throw abortError();
           await applyBatchResults(batch, results);
-          batch.status = "done";
         }
       } catch (caught) {
         if (!failed) {
@@ -722,7 +781,7 @@ export async function translateDocument(
     };
 
     const workers = Array.from(
-      { length: Math.min(concurrency, batches.length) },
+      { length: Math.min(concurrency, batches.length + (interactive ? 1 : 0)) },
       work,
     );
     await raceAbort(Promise.allSettled(workers), runController.signal).catch(
@@ -735,8 +794,9 @@ export async function translateDocument(
     );
     if (failed) throw firstError;
     if (signal?.aborted) throw abortError();
-    return reassembleTranslation(segments, segmentTexts);
+    return assemble();
   } finally {
+    cancelFrame?.();
     signal?.removeEventListener("abort", onExternalAbort);
   }
 }

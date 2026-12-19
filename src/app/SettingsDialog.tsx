@@ -537,13 +537,19 @@ export default function SettingsDialog({
   // Whether the credential store holds a key for the slot the current
   // endpoint+model address. The key itself is never readable from here: the
   // field is write-only and this flag is all the dialog gets back.
-  const [keyPresent, setKeyPresent] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<{
+    port: DocumentPort;
+    slot: string;
+    present: boolean;
+  } | null>(null);
   const [keyHint, setKeyHint] = useState<string | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
   // Protection level of the credential store; null while unknown (no
   // warning is shown before the backend has answered).
-  const [keyProtection, setKeyProtection] =
-    useState<TranslationKeyProtection | null>(null);
+  const [protectionStatus, setProtectionStatus] = useState<{
+    port: DocumentPort;
+    level: TranslationKeyProtection | null;
+  } | null>(null);
 
   // Preset the current endpoint+model correspond to; undefined means custom.
   const matchedPreset = matchPreset(translationSettings);
@@ -554,6 +560,10 @@ export default function SettingsDialog({
   // switching preset (or editing endpoint/model) immediately addresses the
   // other slot, whose own key in the credential store is what counts.
   const currentKeySlot = translationKeySlot(translationSettings);
+  const keyPresent =
+    keyStatus?.slot === currentKeySlot && keyStatus.port === port && keyStatus.present;
+  const keyProtection =
+    protectionStatus?.port === port ? protectionStatus?.level : null;
 
   useEffect(() => {
     firstControlRef.current?.focus();
@@ -576,24 +586,24 @@ export default function SettingsDialog({
     };
   }, []);
 
-  // Re-check the key of whichever slot is now addressed. A failed lookup
-  // counts as "no key": the dialog never claims a key it could not confirm.
+  // Even a presence check can prompt for Keychain access. Remember the
+  // request across category changes, including while the prompt is open.
+  // A provider switch, save or delete supersedes the pending result.
   useEffect(() => {
-    if (!port) return;
-    let cancelled = false;
+    if (!port || activeSection !== "translation") return;
+    if (keyStatus?.port === port && keyStatus.slot === currentKeySlot) return;
+    const request = { port, slot: currentKeySlot, present: false };
+    setKeyStatus(request);
     setKeyHint(null);
     void port
       .hasTranslationKey(currentKeySlot)
+      .catch(() => false)
       .then((present) => {
-        if (!cancelled) setKeyPresent(present);
-      })
-      .catch(() => {
-        if (!cancelled) setKeyPresent(false);
+        setKeyStatus((current) =>
+          current === request ? { ...request, present } : current,
+        );
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [port, currentKeySlot]);
+  }, [port, activeSection, currentKeySlot, keyStatus]);
 
   // Clear stale fetched model list and hints when the endpoint changes.
   const prevEndpointRef = useRef(translationSettings.endpoint);
@@ -607,20 +617,19 @@ export default function SettingsDialog({
 
   // Protection level of the credential store, for the weak-protection note.
   useEffect(() => {
-    if (!port) return;
-    let cancelled = false;
+    if (!port || activeSection !== "translation") return;
+    if (protectionStatus?.port === port) return;
+    const request = { port, level: null };
+    setProtectionStatus(request);
     void port
       .translationKeyProtection()
-      .then((protection) => {
-        if (!cancelled) setKeyProtection(protection);
-      })
-      .catch(() => {
-        // Unknown protection: the note stays hidden rather than guessing.
+      .catch(() => null)
+      .then((level) => {
+        setProtectionStatus((current) =>
+          current === request ? { port, level } : current,
+        );
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [port]);
+  }, [port, activeSection, protectionStatus]);
 
   // Rows stagger in when the dialog opens (the overlay's own dialog intro is
   // handled by AppShell). Skipped under prefers-reduced-motion.
@@ -796,7 +805,7 @@ export default function SettingsDialog({
     setKeyBusy(true);
     try {
       await port.storeTranslationKey(currentKeySlot, key);
-      setKeyPresent(true);
+      setKeyStatus({ port, slot: currentKeySlot, present: true });
       setKeyHint("已保存");
     } catch (error) {
       setKeyHint(`保存失败：${translationFailureReason(error)}`);
@@ -810,7 +819,7 @@ export default function SettingsDialog({
     setKeyBusy(true);
     try {
       await port.deleteTranslationKey(currentKeySlot);
-      setKeyPresent(false);
+      setKeyStatus({ port, slot: currentKeySlot, present: false });
       setKeyHint("已清除");
     } catch (error) {
       setKeyHint(`清除失败：${translationFailureReason(error)}`);

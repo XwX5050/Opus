@@ -79,7 +79,9 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "app"
 version = "0.2.9"
 dependencies = [
+ "flate2",
  "keyring",
+ "libc",
  "log",
  "notify",
  "objc2-app-kit",
@@ -87,11 +89,14 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation",
  "objc2-web-kit",
+ "plist",
  "reqwest",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

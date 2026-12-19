@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --port 1420",
     "build": "tsc -b && vite build",
+    "build:mac:local": "bash scripts/build-macos-local.sh",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:node": "node --test scripts/native-e2e.node-test.mjs scripts/measure-editor.node-test.mjs scripts/measure-startup.node-test.mjs scripts/generate-perf-fixtures.node-test.mjs",

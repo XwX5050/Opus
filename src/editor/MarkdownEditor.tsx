@@ -1,8 +1,7 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { redo, undo } from "@codemirror/commands";
 import { forceParsing } from "@codemirror/language";
 import {
-  Annotation,
   Compartment,
   EditorState,
   type Text,
@@ -19,6 +18,12 @@ import {
   editorExtensions,
   markdownLanguageExtension,
 } from "./editorExtensions";
+import {
+  afterComposition,
+  externalValueSync,
+  syncExternalText,
+  translationScrollAnchor,
+} from "./editorSync";
 import { imagePasteExtension, insertDroppedImages } from "./imagePaste";
 import { imageWidgetsExtension } from "./imageWidgets";
 import { livePreviewExtension } from "./livePreview";
@@ -47,7 +52,25 @@ import {
 } from "./tableWidgets";
 import type { EditorViewMode } from "./viewMode";
 
-const externalValueSync = Annotation.define<boolean>();
+// CodeMirror shares immutable Text subtrees between revisions. Reuse their
+// strings when emitting the next value, without retaining discarded branches.
+// As in Text.toString(), siblings have exactly one LF between them, even
+// when a child starts or ends with an empty line.
+const textByBranch = new WeakMap<Text, string>();
+const editorText = (doc: Text): string => {
+  if (!doc.children) return doc.toString();
+  let result = "";
+  for (const [index, child] of doc.children.entries()) {
+    let text = textByBranch.get(child);
+    if (text === undefined) {
+      text = editorText(child);
+      textByBranch.set(child, text);
+    }
+    if (index > 0) result += "\n";
+    result += text;
+  }
+  return result;
+};
 
 // Light mode bounds semantic table DOM per table. Oversized tables stay as
 // editable raw Markdown until the user opts back into full rendering.
@@ -104,6 +127,7 @@ export interface SearchNavigationRequest {
   readonly sequence: number;
   readonly line: number;
   readonly column: number;
+  readonly text?: string;
 }
 
 export interface TableFocusRequest extends TableCellEditRequest {
@@ -135,6 +159,7 @@ export interface MarkdownEditorHandle {
 
 export interface MarkdownEditorProps {
   value: string;
+  translationVisible?: boolean;
   onChange(value: string): void;
   onSave(): void;
   onReopenClosed(): void;
@@ -147,6 +172,7 @@ export interface MarkdownEditorProps {
   onOutlineChange?(
     headings: ReadonlyArray<OutlineHeading>,
     doc: Text,
+    complete: boolean,
   ): void;
   outlineNavigation?: OutlineNavigationRequest | null;
   searchNavigation?: SearchNavigationRequest | null;
@@ -174,6 +200,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor(props, ref) {
     const {
       value,
+      translationVisible = false,
       onChange,
       onSave,
       onReopenClosed,
@@ -196,13 +223,18 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   const markdownSyntaxRef = useRef<MarkdownSyntaxMode>(
     markdownSyntaxFor(performanceMode, value.length),
   );
-  const pendingMarkdownSyntaxRef = useRef<MarkdownSyntaxMode | null>(null);
-  const compositionWaitCleanupRef = useRef<(() => void) | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const previewCompartmentRef = useRef(new Compartment());
   const markdownCompartmentRef = useRef(new Compartment());
   const previousPreviewRef = useRef({ viewMode, performanceMode });
+  const showingTranslation = useRef(translationVisible);
+  const originalEditor = useRef<{
+    state: EditorState;
+    value: string;
+    syntax: MarkdownSyntaxMode;
+    preview: { viewMode: EditorViewMode; performanceMode: PerformanceMode };
+  } | null>(null);
   const documentPathRef = useRef(documentPath);
   documentPathRef.current = documentPath;
   const callbacksRef = useRef({
@@ -235,10 +267,17 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   // copying the document — a doc.toString() per keystroke is fine for notes
   // but costs tens of milliseconds on pressure-sized documents.
   const lastSyncedValueRef = useRef(value);
+  const previousValueProp = useRef(value);
   // The live view is reported from the mount effect, which runs once; the ref
   // keeps the callback current across renders without re-creating the view.
   const onEditorViewRef = useRef(onEditorView);
   onEditorViewRef.current = onEditorView;
+  const [outlinePlugin] = useState(() =>
+    outlinePublisherExtension((headings, doc, complete) =>
+      callbacksRef.current.onOutlineChange?.(headings, doc, complete),
+    ),
+  );
+  const outlineEnabled = onOutlineChange !== undefined;
 
   const previewExtensionsFor = (mode: EditorViewMode, perf: PerformanceMode) => {
     const readOnly =
@@ -299,9 +338,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
               imageSupportRef.current.saveClipboardImage(input),
             getDocumentPath: () => documentPathRef.current,
           }),
-          outlinePublisherExtension((headings, doc) =>
-            callbacksRef.current.onOutlineChange?.(headings, doc),
-          ),
+          outlinePlugin,
           EditorView.contentAttributes.of({
             "aria-label": "Markdown 编辑器",
           }),
@@ -310,7 +347,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
               (transaction) => transaction.annotation(externalValueSync),
             );
             if (update.docChanged && !isExternal) {
-              const text = update.state.doc.toString();
+              const text = editorText(update.state.doc);
               lastSyncedValueRef.current = text;
               callbacksRef.current.onChange(text);
             }
@@ -338,8 +375,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     });
     return () => {
       viewRef.current = null;
-      clearCompositionWait();
-      pendingMarkdownSyntaxRef.current = null;
+      originalEditor.current = null;
       onEditorViewRef.current?.(null);
       if (import.meta.env.DEV || import.meta.env.MODE === "perf") {
         const perfWindow = window as Window & {
@@ -356,155 +392,67 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   }, []);
 
   useEffect(() => {
-    const view = viewRef.current;
-    const previous = lastSyncedValueRef.current;
-    if (!view || value === previous) return;
-    lastSyncedValueRef.current = value;
-    const docLength = view.state.doc.length;
-    const head = Math.min(view.state.selection.main.head, value.length);
-    const anchor = Math.min(view.state.selection.main.anchor, value.length);
-    let from = 0;
-    let to = docLength;
-    let insert = value;
-    if (previous.length === docLength) {
-      let prefix = 0;
-      const minLength = Math.min(previous.length, value.length);
-      while (prefix < minLength && previous[prefix] === value[prefix]) {
-        prefix += 1;
-      }
-      let suffix = 0;
-      while (
-        suffix < minLength - prefix &&
-        previous[previous.length - 1 - suffix] ===
-          value[value.length - 1 - suffix]
-      ) {
-        suffix += 1;
-      }
-      from = prefix;
-      to = previous.length - suffix;
-      insert = value.slice(prefix, value.length - suffix);
-    }
-    view.dispatch({
-      changes: { from, to, insert },
-      selection: { anchor, head },
-      annotations: [
-        Transaction.addToHistory.of(false),
-        externalValueSync.of(true),
-      ],
-    });
-  }, [value]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    const previous = previousPreviewRef.current;
-    if (
-      !view ||
-      (previous.viewMode === viewMode &&
-        previous.performanceMode === performanceMode)
-    ) {
-      return;
-    }
-    previousPreviewRef.current = { viewMode, performanceMode };
-    view.dispatch({
-      effects: previewCompartmentRef.current.reconfigure(
-        previewExtensionsFor(viewMode, performanceMode),
-      ),
-    });
-    // Preview extensions read live refs; rebuilding them on toggle is enough.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, performanceMode]);
-
-  const clearCompositionWait = () => {
-    compositionWaitCleanupRef.current?.();
-    compositionWaitCleanupRef.current = null;
-  };
-
-  const dispatchMarkdownSyntax = (
-    view: EditorView,
-    mode: MarkdownSyntaxMode,
-  ) => {
-    view.dispatch({
-      effects: markdownCompartmentRef.current.reconfigure(
-        markdownLanguageExtension(mode),
-      ),
-    });
-  };
-
-  /**
-   * A language reconfigure must never dispatch while CodeMirror is composing:
-   * WebKitGTK's fcitx5 composition pins the preedit caret if a transaction
-   * rewrites the DOM selection mid-composition. Keep the latest requested
-   * grammar, wait for compositionend, and poll as a fallback for missed end
-   * events. The actual dispatch happens only after `view.composing` is false.
-   */
-  const deferMarkdownSyntax = (
-    view: EditorView,
-    mode: MarkdownSyntaxMode,
-  ) => {
-    pendingMarkdownSyntaxRef.current = mode;
-    if (compositionWaitCleanupRef.current) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let done = false;
-    const cleanup = () => {
-      if (done) return;
-      done = true;
-      window.removeEventListener("compositionend", handleCompositionEnd, true);
-      if (timer !== null) clearTimeout(timer);
-      compositionWaitCleanupRef.current = null;
-    };
-    const applyPending = () => {
-      if (done) return;
-      if (viewRef.current !== view) {
-        cleanup();
-        return;
-      }
-      if (view.composing) {
-        timer = setTimeout(applyPending, 50);
-        return;
-      }
-      const next = pendingMarkdownSyntaxRef.current;
-      pendingMarkdownSyntaxRef.current = null;
-      cleanup();
-      if (next !== null) dispatchMarkdownSyntax(view, next);
-    };
-    const handleCompositionEnd = () => {
-      // CodeMirror clears `composing` in its own compositionend handler;
-      // a microtask runs after the event's listeners have all completed.
-      queueMicrotask(applyPending);
-    };
-    window.addEventListener("compositionend", handleCompositionEnd, true);
-    timer = setTimeout(applyPending, 50);
-    compositionWaitCleanupRef.current = cleanup;
-  };
-
-  const requestMarkdownSyntax = (
-    view: EditorView,
-    mode: MarkdownSyntaxMode,
-  ) => {
-    if (view.composing) {
-      deferMarkdownSyntax(view, mode);
-      return;
-    }
-    pendingMarkdownSyntaxRef.current = null;
-    clearCompositionWait();
-    dispatchMarkdownSyntax(view, mode);
-  };
+    viewRef.current?.plugin(outlinePlugin)?.setEnabled(outlineEnabled);
+  }, [outlinePlugin, outlineEnabled]);
 
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const next = markdownSyntaxFor(
-      performanceMode,
-      value.length,
-      markdownSyntaxRef.current,
-    );
-    if (next === markdownSyntaxRef.current) return;
-    markdownSyntaxRef.current = next;
-    requestMarkdownSyntax(view, next);
-    // The ref is the current grammar; value.length only participates in the
-    // enter/exit hysteresis decision.
+    return afterComposition(view, () => {
+      if (viewRef.current !== view) return;
+      const switching = translationVisible !== showingTranslation.current;
+      const changing = value !== previousValueProp.current;
+      previousValueProp.current = value;
+      const restoreScroll = switching || (translationVisible && changing)
+        ? translationScrollAnchor(view)
+        : null;
+      if (switching) {
+        showingTranslation.current = translationVisible;
+        if (translationVisible) {
+          // Applying a shorter translation maps undo ranges through its
+          // replacements even with addToHistory=false. Retain the original
+          // immutable state until the overlay is dismissed or cancelled.
+          originalEditor.current = {
+            state: view.state,
+            value: lastSyncedValueRef.current,
+            syntax: markdownSyntaxRef.current,
+            preview: previousPreviewRef.current,
+          };
+        } else if (originalEditor.current) {
+          const saved = originalEditor.current;
+          originalEditor.current = null;
+          lastSyncedValueRef.current = saved.value;
+          previousPreviewRef.current = saved.preview;
+          markdownSyntaxRef.current = saved.syntax;
+          view.setState(saved.state);
+          view.plugin(outlinePlugin)?.setEnabled(outlineEnabled);
+        }
+      }
+      const previous = lastSyncedValueRef.current;
+      if ((changing || switching) && value !== previous) {
+        lastSyncedValueRef.current = value;
+        syncExternalText(view, previous, value);
+      }
+
+      const effects = [];
+      const preview = previousPreviewRef.current;
+      if (preview.viewMode !== viewMode || preview.performanceMode !== performanceMode) {
+        previousPreviewRef.current = { viewMode, performanceMode };
+        effects.push(previewCompartmentRef.current.reconfigure(
+          previewExtensionsFor(viewMode, performanceMode),
+        ));
+      }
+      const syntax = markdownSyntaxFor(performanceMode, value.length, markdownSyntaxRef.current);
+      if (syntax !== markdownSyntaxRef.current) {
+        markdownSyntaxRef.current = syntax;
+        effects.push(markdownCompartmentRef.current.reconfigure(markdownLanguageExtension(syntax)));
+      }
+      if (restoreScroll) effects.push(restoreScroll(view.state.doc));
+      if (effects.length) view.dispatch({ effects });
+    });
+    // Preview extensions read live refs. A new effect cancels obsolete IME work.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [performanceMode, value.length]);
+  }, [value, viewMode, performanceMode, translationVisible, outlineEnabled, outlinePlugin]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -584,20 +532,25 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     ) {
       return;
     }
-    consumedSearchNavigationRef.current = searchNavigation.sequence;
-    const position = searchMatchOffset(
-      view.state.doc.toString(),
-      searchNavigation.line,
-      searchNavigation.column,
-    );
-    if (position === null) return;
-    view.dispatch({
-      selection: { anchor: position },
-      annotations: [Transaction.addToHistory.of(false)],
-      effects: EditorView.scrollIntoView(position, { y: "center" }),
+    return afterComposition(view, () => {
+      consumedSearchNavigationRef.current = searchNavigation.sequence;
+      const { line, column, text } = searchNavigation;
+      const position = searchMatchOffset(view.state.doc, line, column);
+      if (position !== null) {
+        // Search uses the saved text. Never select unrelated characters
+        // if the currently open buffer has since been edited.
+        const head = text && view.state.sliceDoc(position, position + text.length) === text
+          ? position + text.length
+          : position;
+        view.dispatch({
+          selection: { anchor: position, head },
+          annotations: [Transaction.addToHistory.of(false)],
+          effects: EditorView.scrollIntoView(position, { y: "center" }),
+        });
+        view.focus();
+      }
+      callbacksRef.current.onSearchNavigationConsumed?.(searchNavigation.sequence);
     });
-    view.focus();
-    callbacksRef.current.onSearchNavigationConsumed?.(searchNavigation.sequence);
   }, [searchNavigation]);
 
   // A drop delivered before this editor mounted is stale: only drops with a

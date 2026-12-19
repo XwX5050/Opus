@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   CollapseAllIcon,
   DisclosureChevronIcon,
@@ -14,6 +14,7 @@ import "./outlinePanel.css";
 
 export interface OutlinePanelProps {
   readonly headings: ReadonlyArray<OutlineHeading> | null;
+  readonly partial?: boolean;
   readonly collapsedIds: ReadonlySet<string>;
   /** Id of the heading holding the current editor location, when known. */
   readonly activeId?: string | null;
@@ -27,33 +28,67 @@ export interface OutlinePanelProps {
 interface OutlineRowsProps {
   readonly headings: ReadonlyArray<OutlineHeading>;
   readonly collapsedIds: ReadonlySet<string>;
-  readonly activeId?: string | null;
-  readonly collapsedAncestorId?: string | null;
+  readonly activePath: ReadonlyArray<string> | null;
   onToggle(id: string): void;
   onNavigate(heading: OutlineHeading): void;
   readonly root?: boolean;
 }
 
-function OutlineRows({
+// Keep the full semantic tree mounted for focus, keyboard navigation and
+// accessibility. Split long sibling lists into memoized React fragments so
+// a scroll only rerenders the groups on the old and new active paths.
+const ROWS_PER_GROUP = 64;
+
+const OutlineRows = memo(function OutlineList({
   headings,
-  collapsedIds,
-  activeId = null,
-  collapsedAncestorId = null,
-  onToggle,
-  onNavigate,
+  activePath,
   root = false,
+  ...props
 }: OutlineRowsProps) {
+  const groups = useMemo(() => {
+    const result: OutlineHeading[][] = [];
+    for (let i = 0; i < headings.length; i += ROWS_PER_GROUP) {
+      result.push(headings.slice(i, i + ROWS_PER_GROUP));
+    }
+    return result;
+  }, [headings]);
   return (
     <ul
       className={root ? "outline-tree" : "outline-tree-group"}
       role={root ? "tree" : "group"}
       aria-label={root ? "文档大纲" : undefined}
     >
+      {groups.map((group, index) => (
+        <OutlineGroup
+          key={index}
+          {...props}
+          headings={group}
+          activePath={
+            activePath && group.some((heading) => heading.id === activePath[0])
+              ? activePath
+              : null
+          }
+        />
+      ))}
+    </ul>
+  );
+});
+
+const OutlineGroup = memo(function OutlineGroup({
+  headings,
+  collapsedIds,
+  activePath,
+  onToggle,
+  onNavigate,
+}: OutlineRowsProps) {
+  return (
+    <>
       {headings.map((heading) => {
         const expandable = heading.children.length > 0;
         const expanded = expandable && !collapsedIds.has(heading.id);
-        const active = heading.id === activeId;
-        const collapsedAncestor = heading.id === collapsedAncestorId;
+        const onPath = activePath?.[0] === heading.id;
+        const active = onPath && activePath.length === 1;
+        const collapsedAncestor = onPath && !active && !expanded;
         return (
           <li key={heading.id} role="none" className="outline-tree-node">
             <div
@@ -102,8 +137,7 @@ function OutlineRows({
               <OutlineRows
                 headings={heading.children}
                 collapsedIds={collapsedIds}
-                activeId={activeId}
-                collapsedAncestorId={collapsedAncestorId}
+                activePath={onPath && !active ? activePath.slice(1) : null}
                 onToggle={onToggle}
                 onNavigate={onNavigate}
               />
@@ -111,9 +145,9 @@ function OutlineRows({
           </li>
         );
       })}
-    </ul>
+    </>
   );
-}
+});
 
 /** Root-to-heading id path, or null when the id is not in this outline. */
 const findOutlinePath = (
@@ -148,6 +182,7 @@ const revealRowInContainer = (content: HTMLElement, rowElement: HTMLElement) => 
 
 export default function OutlinePanel({
   headings,
+  partial = false,
   collapsedIds,
   onToggle,
   onCollapseAll,
@@ -156,11 +191,11 @@ export default function OutlinePanel({
   activeId = null,
   actions,
 }: OutlinePanelProps) {
-  const parentIds =
-    headings === null ? new Set<string>() : collectOutlineParentIds(headings);
-  const allCollapsed =
-    parentIds.size > 0 &&
-    [...parentIds].every((id) => collapsedIds.has(id));
+  const parentIds = useMemo(() => collectOutlineParentIds(headings ?? []), [headings]);
+  const allCollapsed = useMemo(
+    () => parentIds.size > 0 && [...parentIds].every((id) => collapsedIds.has(id)),
+    [parentIds, collapsedIds],
+  );
   const toggleAllLabel = allCollapsed ? "全部展开" : "全部折叠";
 
   const activePath = useMemo(
@@ -248,7 +283,7 @@ export default function OutlinePanel({
           aria-label={toggleAllLabel}
           aria-pressed={allCollapsed}
           title={toggleAllLabel}
-          disabled={parentIds.size === 0}
+          disabled={partial || parentIds.size === 0}
           onClick={allCollapsed ? onExpandAll : onCollapseAll}
         >
           {allCollapsed ? <ExpandAllIcon /> : <CollapseAllIcon />}
@@ -258,6 +293,7 @@ export default function OutlinePanel({
         ref={contentRef}
         className="outline-content"
         data-motion-list="outline"
+        aria-busy={partial || undefined}
       >
         {headings === null ? (
           <p className="outline-message" role="status">正在生成大纲…</p>
@@ -267,13 +303,13 @@ export default function OutlinePanel({
           <OutlineRows
             headings={headings}
             collapsedIds={collapsedIds}
-            activeId={resolvedActiveId}
-            collapsedAncestorId={collapsedAncestorId}
+            activePath={activePath}
             onToggle={onToggle}
             onNavigate={onNavigate}
             root
           />
         )}
+        {partial && <p className="outline-message" role="status">正在生成其余大纲…</p>}
       </div>
     </>
   );

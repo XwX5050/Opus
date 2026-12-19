@@ -24,6 +24,57 @@ import type {
   TranslationSettings,
 } from "../translate/types";
 
+// Mirror workspace.rs without building an array of every character in a
+// very long line. At most two UTF-16 units are needed per code point.
+function searchPreview(text: string, start: number, end: number, column: number) {
+  const before = 8;
+  const after = 96;
+  const left = [...text.slice(Math.max(0, start - 2 * before), start)].slice(-before).join("");
+  const right = [...text.slice(end, end + 2 * after)].slice(0, after).join("");
+  return {
+    text: (column > before ? "…" : "") + left + text.slice(start, end) + right +
+      (end + right.length < text.length ? "…" : ""),
+    ...(column > before ? { previewColumn: before + 1 } : {}),
+  };
+}
+
+function* matchingLineSpans(text: string, query: string) {
+  const folded = text.toLowerCase();
+  let hit = folded.indexOf(query);
+  if (hit < 0) return;
+  const fullLineLimit = 160;
+  const needsPreview = text.length > fullLineLimit &&
+    [...text.slice(0, 2 * fullLineLimit + 1)].length > fullLineLimit;
+  // Walk source characters once, mapping UTF-16 offsets in the folded
+  // string back to original code points even when lowercase expands.
+  const source = text[Symbol.iterator]();
+  let column = -1;
+  let start = 0;
+  let end = 0;
+  let foldedEnd = 0;
+  const locate = (offset: number) => {
+    while (foldedEnd <= offset) {
+      const next = source.next();
+      if (next.done) throw new Error("Invalid lowercase match offset");
+      column += 1;
+      start = end;
+      end += next.value.length;
+      foldedEnd += next.value.toLowerCase().length;
+    }
+    return { column, start, end };
+  };
+  while (hit >= 0) {
+    const first = locate(hit);
+    const last = locate(hit + query.length - 1);
+    yield {
+      column: first.column,
+      matchLength: last.column - first.column + 1,
+      ...(needsPreview ? searchPreview(text, first.start, last.end, first.column) : { text }),
+    };
+    hit = folded.indexOf(query, hit + query.length);
+  }
+}
+
 export interface MemoryDocumentPortOptions {
   readonly savePath?: string | null;
   readonly chosenPaths?: ReadonlyArray<string>;
@@ -443,7 +494,8 @@ export class MemoryDocumentPort implements DocumentPort {
     return [...directoryEntries, ...files.sort(byName)];
   }
 
-  async searchWorkspace(root: string, query: string) {
+  async searchWorkspace(root: string, query: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const directory = this.#resolveDirectory(root, "");
     const rootKey = this.#key(directory);
     const foldedQuery = query.trim().toLowerCase();
@@ -454,29 +506,23 @@ export class MemoryDocumentPort implements DocumentPort {
       a.path.localeCompare(b.path),
     );
     for (const file of files) {
+      signal?.throwIfAborted();
       const pathKey = this.#key(file.path);
       if (!pathKey.startsWith(`${rootKey}/`)) continue;
       const relative = file.path.slice(directory.length + 1);
       if (relative.split("/").some((segment) => segment.startsWith("."))) continue;
       if (!/\.(md|markdown)$/i.test(file.path)) continue;
-      for (const [lineIndex, text] of file.text.split(/\r?\n/).entries()) {
-        const foldedLine = text.toLowerCase();
-        let from = 0;
-        while (from < foldedLine.length) {
-          const found = foldedLine.indexOf(foldedQuery, from);
-          if (found < 0) break;
+      for (const [lineIndex, text] of file.text.split(/\r\n?|\n/).entries()) {
+        for (const match of matchingLineSpans(text, foldedQuery)) {
           matches.push({
             path: file.path,
             line: lineIndex + 1,
-            column: [...foldedLine.slice(0, found)].length,
-            text,
-            matchLength: [...foldedQuery].length,
+            ...match,
           });
           if (matches.length === 200) {
             truncated = true;
             return { matches, truncated };
           }
-          from = found + foldedQuery.length;
         }
       }
     }

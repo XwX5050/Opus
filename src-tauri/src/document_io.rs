@@ -122,7 +122,7 @@ fn version_for_bytes_and_file(
 }
 
 #[cfg(unix)]
-fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
+pub(crate) fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata().map_err(|error| map_io_error(path, error))?;
     Ok(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
@@ -132,7 +132,7 @@ fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoErro
 /// unstable (`windows_by_handle`), so read the same fields through the
 /// Win32 API from the already-open file handle.
 #[cfg(windows)]
-fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
+pub(crate) fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
     let info = by_handle_file_information(file, path)?;
     Ok(format!(
         "windows:{}:{}:{}:{}",
@@ -145,7 +145,7 @@ fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoErro
 }
 
 #[cfg(not(any(unix, windows)))]
-fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
+pub(crate) fn identity_token(file: &fs::File, path: &Path) -> Result<String, DocumentIoError> {
     let metadata = file.metadata().map_err(|error| map_io_error(path, error))?;
     let created = metadata
         .created()

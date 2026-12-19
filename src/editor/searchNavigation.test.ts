@@ -12,6 +12,12 @@ describe("searchMatchOffset", () => {
     expect(searchMatchOffset("short\nnext", 1, 99)).toBe(5);
   });
 
+  it("converts Unicode columns to UTF-16 offsets without splitting emoji", () => {
+    const text = "heading\n🌿中文🌍 match";
+    expect(searchMatchOffset(text, 2, 5)).toBe(text.indexOf("match"));
+    expect(searchMatchOffset(text, 2, 99)).toBe(text.length);
+  });
+
   it("rejects invalid or vanished targets", () => {
     expect(searchMatchOffset("one", 0, 0)).toBeNull();
     expect(searchMatchOffset("one", 2, 0)).toBeNull();

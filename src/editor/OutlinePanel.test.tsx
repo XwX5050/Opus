@@ -67,6 +67,32 @@ const rect = (top: number, bottom: number): DOMRect => ({
 });
 
 describe("OutlinePanel", () => {
+  it("skips unchanged headings when the toolbar updates", () => {
+    const heading = leaf("stable", "Stable", 1);
+    const readChildren = vi.fn(() => heading.children);
+    const headings = [{ ...heading, get children() { return readChildren(); } }];
+    const { props, rerender } = renderPanel({ headings });
+    expect(screen.getByRole("treeitem", { name: "Stable" })).toBeVisible();
+    readChildren.mockClear();
+    rerender(<OutlinePanel {...props} actions={<button>操作</button>} />);
+    expect(screen.getByRole("button", { name: "操作" })).toBeVisible();
+    expect(readChildren).not.toHaveBeenCalled();
+  });
+
+  it("moves the current location across long sibling lists without rerendering unrelated rows", () => {
+    const readTitle = vi.fn(() => "Unrelated");
+    const siblings = Array.from({ length: 300 }, (_, index) => leaf(String(index), String(index), 2));
+    siblings[150] = { ...siblings[150], get text() { return readTitle(); } };
+    const headings = [{ ...leaf("parent", "Parent", 1), children: siblings }];
+    const { props, rerender, container } = renderPanel({ headings, activeId: "0" });
+    expect(container.querySelector('[aria-current="location"]')).toHaveTextContent("0");
+    readTitle.mockClear();
+    rerender(<OutlinePanel {...props} activeId="299" />);
+    expect(container.querySelectorAll('[aria-current="location"]')).toHaveLength(1);
+    expect(container.querySelector('[aria-current="location"]')).toHaveTextContent("299");
+    expect(readTitle).not.toHaveBeenCalled();
+  });
+
   it("shows loading and empty states", () => {
     const loading = renderPanel({ headings: null });
     expect(screen.getByText("正在生成大纲…")).toBeVisible();
@@ -74,6 +100,15 @@ describe("OutlinePanel", () => {
 
     renderPanel({ headings: [] });
     expect(screen.getByText("当前文档没有标题")).toBeVisible();
+  });
+
+  it("keeps headings navigable while the rest of the outline is being generated", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ partial: true });
+    expect(screen.getByRole("status")).toHaveTextContent("正在生成其余大纲");
+    expect(screen.getByRole("button", { name: "全部折叠" })).toBeDisabled();
+    await user.click(screen.getByRole("treeitem", { name: "Child" }));
+    expect(props.onNavigate).toHaveBeenCalledWith(tree[0].children[0]);
   });
 
   it("renders an accessible nested document tree", () => {

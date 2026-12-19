@@ -311,6 +311,16 @@ describe("outline scroll helpers", () => {
     expect(activeHeadingIdAt(flat, 500)).toBe("b");
   });
 
+  it("finds a distant heading without scanning every preceding section", () => {
+    let reads = 0;
+    const headings = Array.from({ length: 16_384 }, (_, index) => ({
+      ...heading(String(index), index),
+      get from() { reads += 1; return index * 10; },
+    }));
+    expect(activeHeadingIdAt(headings, 150_001)).toBe("15000");
+    expect(reads).toBeLessThan(20);
+  });
+
   it("reports no active heading above the first one", () => {
     const flat = flattenOutline([heading("a", 10)]);
     expect(activeHeadingIdAt(flat, 5)).toBeNull();

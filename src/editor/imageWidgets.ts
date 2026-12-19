@@ -9,6 +9,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { normalizeRanges, planningRanges, selectionIntersects } from "./previewRanges";
 
 export interface ImageWidgetRange {
   from: number;
@@ -91,44 +92,6 @@ export const resolveImageSrc = (
   const directory = documentPath === null ? null : parentDirectoryOf(documentPath);
   if (!directory) return null;
   return local(directory === "/" ? `/${url}` : `${directory}/${url}`);
-};
-
-const selectionIntersects = (state: EditorState, range: ImageWidgetRange) =>
-  state.selection.ranges.some((selection) =>
-    selection.empty
-      ? selection.from >= range.from && selection.from <= range.to
-      : selection.from < range.to && selection.to > range.from,
-  );
-
-const normalizeRanges = (
-  docLength: number,
-  ranges: readonly ImageWidgetRange[] | undefined,
-): ImageWidgetRange[] => {
-  if (docLength === 0) return [];
-  const requested = ranges ?? [{ from: 0, to: docLength }];
-  const normalized = requested
-    .map((range) => {
-      let from = Math.max(0, Math.min(range.from, range.to, docLength));
-      let to = Math.max(0, Math.min(Math.max(range.from, range.to), docLength));
-      if (from === to) {
-        if (to < docLength) to += 1;
-        else from -= 1;
-      }
-      return { from, to };
-    })
-    .filter(({ from, to }) => from >= 0 && to > from)
-    .sort((left, right) => left.from - right.from || left.to - right.to);
-
-  const merged: ImageWidgetRange[] = [];
-  for (const range of normalized) {
-    const previous = merged.at(-1);
-    if (previous && range.from <= previous.to) {
-      previous.to = Math.max(previous.to, range.to);
-    } else {
-      merged.push({ ...range });
-    }
-  }
-  return merged;
 };
 
 // Backslash escapes of ASCII punctuation are literal in Markdown destinations.
@@ -238,11 +201,6 @@ export class ImageWidget extends WidgetType {
     return false;
   }
 }
-
-const planningRanges = (view: EditorView): ImageWidgetRange[] => [
-  ...view.visibleRanges,
-  ...view.state.selection.ranges.map(({ from, to }) => ({ from, to })),
-];
 
 const decorationsFor = (
   state: EditorState,

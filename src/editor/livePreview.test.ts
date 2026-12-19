@@ -658,6 +658,45 @@ describe("livePreviewExtension", () => {
     view.destroy();
   });
 
+  it("renders escaped punctuation and hard breaks without touching code or the document", () => {
+    const doc = "\\*literal\\* \\$5 \\\\ \\| **x\\_y**\\\nnext `\\*code`";
+    const view = createView(doc, true);
+    expect(view.contentDOM.querySelector(".cm-line")?.textContent).toBe("*literal* $5 \\ | x_y");
+    expect(view.contentDOM.querySelector(".cm-live-preview-inline-code")?.textContent).toBe("\\*code");
+    expect(view.state.doc.toString()).toBe(doc);
+    view.destroy();
+
+    const editing = createView("\\*literal\\* end");
+    editing.dispatch({ selection: { anchor: 1 } });
+    expect(editing.contentDOM.textContent).toBe("\\*literal* end");
+    editing.destroy();
+  });
+
+  it("hides one balancing space on each side of code spans except space-only spans", () => {
+    const view = createView("`` `foo` `` / `  x  ` / `   ` / ` a`", true);
+    expect(view.contentDOM.textContent).toBe("`foo` /  x  /     /  a");
+    view.destroy();
+  });
+
+  it("collapses the Setext underline until the heading source is revealed", () => {
+    const view = createView("Title\n=====\n\n## Next ##\n\nend");
+    const underline = () => view.contentDOM.querySelectorAll(".cm-line")[1];
+    expect(underline()).toHaveClass("cm-setext-underline-hidden");
+    expect(view.contentDOM.querySelectorAll(".cm-line")[3]?.textContent).toBe("Next");
+    view.dispatch({ selection: { anchor: 7 } });
+    expect(underline()).not.toHaveClass("cm-setext-underline-hidden");
+    expect(underline()?.textContent).toBe("=====");
+    view.destroy();
+  });
+
+  it("styles indented code as a code block without creating a language badge", () => {
+    const view = createView("    **literal**\n    $x$\n\nend", true);
+    expect(view.dom.querySelectorAll(".cm-live-preview-code-line")).toHaveLength(2);
+    expect(view.dom.querySelector(".cm-live-preview-code-lang-badge")).toBeNull();
+    expect(view.contentDOM.textContent).toContain("**literal**");
+    view.destroy();
+  });
+
   it.each(["#", "##", "###", "####", "#####", "######"])(
     "aligns rendered %s headings with paragraph text",
     (marker) => {
@@ -697,6 +736,12 @@ describe("livePreviewExtension", () => {
   it("renders a titled inline link as only its readable label", () => {
     const view = createView("[label](url \"title\") outside");
     expect(view.contentDOM.textContent).toBe("label outside");
+    view.destroy();
+  });
+
+  it("leaves standalone brackets and citations visible next to actual links", () => {
+    const view = createView("参见 [12] 和 [x, y] 或 [资料](url)", true);
+    expect(view.contentDOM.textContent).toBe("参见 [12] 和 [x, y] 或 资料");
     view.destroy();
   });
 

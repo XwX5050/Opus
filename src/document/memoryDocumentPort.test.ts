@@ -572,6 +572,22 @@ describe("MemoryDocumentPort workspace search", () => {
     });
   });
 
+  it("bounds long previews and keeps source columns across emoji and expanded lowercase", async () => {
+    const text = "İ🌿Hello İHELLO\n" + "x".repeat(65_536) + "🌿Hello".repeat(200);
+    const port = new MemoryDocumentPort(new Map([["/ws/long.md", opened("/ws/long.md", text)]]));
+    const { matches } = await port.searchWorkspace("/ws", "hello");
+    expect(matches).toHaveLength(200);
+    expect(matches[0].column).toBe(2);
+    expect(matches[1].column).toBe(9);
+    expect(matches[2].column).toBe(65_537);
+    expect(matches[199].column).toBe(65_537 + 197 * 6);
+    expect(matches[2].text.length).toBeLessThan(200);
+    expect(matches[2].text.startsWith("…")).toBe(true);
+    const dotted = await port.searchWorkspace("/ws", "İ");
+    expect(dotted.matches[0].matchLength).toBe(1);
+    expect(dotted.matches[1].column).toBe(8);
+  });
+
   it("caps result counts and reports truncation", async () => {
     const port = new MemoryDocumentPort(new Map([
       ["/ws/many.md", opened("/ws/many.md", "needle\n".repeat(201))],

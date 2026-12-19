@@ -43,18 +43,11 @@ import {
 } from "../theme/preferences";
 import type { OpenPathSubscriptions } from "../document/tauriDocumentPort";
 import type { EditorViewMode } from "../editor/viewMode";
-import {
-  translateDocument,
-  type TranslationPartial,
-  type TranslationTextRange,
-} from "../translate/translate";
+import { useTabTranslations } from "./useTabTranslations";
 import {
   DEFAULT_TRANSLATION_SETTINGS,
   normalizeTranslationSettings,
-  translationKeySlot,
-  translationSettingsSignature,
   type TranslationSettings,
-  type TranslationViewState,
 } from "../translate/types";
 
 export type EventSubscriber = (
@@ -67,10 +60,7 @@ export type EventSubscriber = (
 
 export type CloseChoice = "save" | "discard" | "cancel";
 
-export interface TabTranslation {
-  readonly state: TranslationViewState;
-  readonly visible: boolean;
-}
+export type { TabTranslation } from "./useTabTranslations";
 
 /**
  * Re-exported from the save flow: the controller's retry surface consumes this
@@ -80,21 +70,6 @@ export type { SaveFailure } from "../document/saveFlow";
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-const isLoopbackEndpoint = (endpoint: string): boolean => {
-  try {
-    const url = new URL(endpoint.trim());
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    return (
-      url.hostname === "localhost" ||
-      url.hostname === "127.0.0.1" ||
-      url.hostname === "::1" ||
-      url.hostname === "[::1]"
-    );
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Reported when a restore is refused because the draft's document is already
@@ -186,14 +161,10 @@ export function useAppController(
     useState<ReadonlySet<string>>(new Set());
   const [translationSettings, setTranslationSettingsState] =
     useState<TranslationSettings>(DEFAULT_TRANSLATION_SETTINGS);
-  // Per-tab translation view memory: an entry exists only once the user has
-  // translated this tab in this session. `visible` says whether the editor
-  // is currently showing the translation; the cached result is kept while
-  // hidden so re-showing costs no API calls. Entries are pruned with their
-  // tab and dropped whenever the tab's text changes.
-  const [translations, setTranslations] = useState<
-    ReadonlyMap<string, TabTranslation>
-  >(new Map());
+  const {
+    translations, translationsRef, translationOf, toggleTranslation,
+    setTranslationViewportProvider, dropTranslation,
+  } = useTabTranslations(port, state, stateRef, translationSettings, setError);
   const [recoveryDrafts, setRecoveryDrafts] =
     useState<ReadonlyArray<RecoveryDraftInfo> | null>(null);
   const workspacePathRef = useRef<string | null>(null);
@@ -221,36 +192,12 @@ export function useAppController(
   // release (or a re-acquire after close→reopen with the same tab ID) can
   // never overtake a still-pending acquire and leak a registry reference.
   const scopeOperationChains = useRef(new Map<string, Promise<void>>());
-  // Abort controllers for in-flight per-tab translations. The entry in the
-  // map also serves as a run token: a completion that no longer matches it
-  // (cancelled, superseded by a newer run, or dropped on text change) must
-  // not write its result.
-  const translationControllers = useRef(new Map<string, AbortController>());
-  // Viewport-range provider of the active tab's editor (character offsets
-  // into the displayed text), fed by AppShell for viewport-priority
-  // translation scheduling; null means no preference (document order). The
-  // shell owns the registration: it re-points the provider whenever the
-  // active tab changes and clears it when that editor's view goes away, so
-  // translation runs only read it (and must never clear it — that would
-  // starve every later run until the next tab change). A plain ref on
-  // purpose: view/scroll changes must never re-render the shell.
-  const translationViewportProviderRef = useRef<
-    (() => TranslationTextRange | null) | null
-  >(null);
-
   useEffect(() => {
     mountedRef.current = true;
     lifecycleGenerationRef.current += 1;
-    const controllers = translationControllers.current;
-    const startTokens = translationStartTokensRef.current;
     return () => {
       mountedRef.current = false;
       lifecycleGenerationRef.current += 1;
-      for (const controller of controllers.values()) {
-        controller.abort();
-      }
-      controllers.clear();
-      startTokens.clear();
     };
   }, []);
 
@@ -419,13 +366,6 @@ export function useAppController(
     viewModesRef.current = viewModes;
   }, [viewModes]);
 
-  // Same mirror for the per-tab translation state, read by the save /
-  // changeText guards and the tab-close prune.
-  const translationsRef = useRef(translations);
-  useEffect(() => {
-    translationsRef.current = translations;
-  }, [translations]);
-
   const setViewMode = useCallback((id: string, mode: EditorViewMode) => {
     setViewModes((current) => withViewMode(current, id, mode));
   }, []);
@@ -457,203 +397,6 @@ export function useAppController(
     });
   }, []);
 
-  const translationOf = useCallback(
-    (id: string | null | undefined): TabTranslation | undefined =>
-      id ? translations.get(id) : undefined,
-    [translations],
-  );
-
-  // Drops a tab's translation state: aborts any in-flight request, invalidates
-  // pending credential-lookup starts, and removes the entry. Idempotent.
-  const dropTranslation = useCallback((id: string) => {
-    translationStartTokensRef.current.delete(id);
-    translationControllers.current.get(id)?.abort();
-    translationControllers.current.delete(id);
-    setTranslations((current) => {
-      if (!current.has(id)) return current;
-      const next = new Map(current);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-
-  const setTranslationViewportProvider = useCallback((
-    provider: (() => TranslationTextRange | null) | null,
-  ) => {
-    translationViewportProviderRef.current = provider;
-  }, []);
-
-  /**
-   * Starts a translation run whose credentials are already confirmed. Split
-   * from startTranslation so the credential-store lookup — which is
-   * asynchronous, and so can never be a synchronous guard — gates the run
-   * without nesting the whole pipeline inside its callback.
-   */
-  const beginTranslation = useCallback((id: string, settings: TranslationSettings, generation: number) => {
-    const tab = stateRef.current.tabs.find((candidate) => candidate.id === id);
-    if (!tab) return;
-    translationControllers.current.get(id)?.abort();
-    const controller = new AbortController();
-    translationControllers.current.set(id, controller);
-    setTranslations((current) => {
-      const next = new Map(current);
-      next.set(id, { state: { phase: "translating" }, visible: true });
-      return next;
-    });
-    const text = tab.text;
-    // Coalesce bursty per-unit partial callbacks (e.g. an 8-unit batch or
-    // skipped target-language chunks) into a single microtask flush so React
-    // and CodeMirror update at most once per batch landing.
-    let pendingPartial: TranslationPartial | null = null;
-    let partialScheduled = false;
-    const flushPartial = () => {
-      partialScheduled = false;
-      const partial = pendingPartial;
-      pendingPartial = null;
-      if (partial === null) return;
-      if (!isCurrent(generation)) return;
-      if (translationControllers.current.get(id) !== controller) return;
-      const latest = stateRef.current.tabs.find(
-        (candidate) => candidate.id === id,
-      );
-      if (!latest || latest.text !== text) return;
-      setTranslations((current) => {
-        const next = new Map(current);
-        next.set(id, {
-          state: {
-            phase: "translating",
-            translatedText: partial.text,
-            completedBatches: partial.completedBatches,
-            totalBatches: partial.totalBatches,
-          },
-          visible: true,
-        });
-        return next;
-      });
-    };
-    const applyPartial = (partial: TranslationPartial) => {
-      pendingPartial = partial;
-      if (partialScheduled) return;
-      partialScheduled = true;
-      queueMicrotask(flushPartial);
-    };
-    void translateDocument(port, settings, text, {
-      signal: controller.signal,
-      concurrency: settings.concurrency,
-      onPartial: applyPartial,
-      // Viewport priority: only consult the active tab's editor view so a
-      // background tab falls back to document order instead of using another
-      // tab's scroll offsets.
-      priority: {
-        visibleRange: () =>
-          stateRef.current.activeId === id
-            ? translationViewportProviderRef.current?.() ?? null
-            : null,
-      },
-    })
-      .then((translatedText) => {
-        pendingPartial = null;
-        if (!isCurrent(generation)) return;
-        // The controller map entry is the run token; a cancelled or dropped
-        // run fails the identity check and never writes its result. The text
-        // check closes the frame between a text replacement committing and
-        // the invalidating effect running.
-        if (translationControllers.current.get(id) !== controller) return;
-        const latest = stateRef.current.tabs.find(
-          (candidate) => candidate.id === id,
-        );
-        if (!latest || latest.text !== text) {
-          translationControllers.current.delete(id);
-          return;
-        }
-        translationControllers.current.delete(id);
-        setTranslations((current) => {
-          const next = new Map(current);
-          next.set(id, {
-            state: { phase: "ready", translatedText },
-            visible: true,
-          });
-          return next;
-        });
-      })
-      .catch((caught) => {
-        pendingPartial = null;
-        if (!isCurrent(generation)) return;
-        if (translationControllers.current.get(id) !== controller) return;
-        translationControllers.current.delete(id);
-        // An errored run never leaves the translation on screen: the error
-        // banner surfaces through the entry's phase while `visible: false`
-        // keeps the editor and the save path live, so a failed request can
-        // never lock the user out of editing or saving the original text.
-        setTranslations((current) => {
-          const next = new Map(current);
-          next.set(id, {
-            state: { phase: "error", error: errorMessage(caught) },
-            visible: false,
-          });
-          return next;
-        });
-      });
-  }, [isCurrent, port]);
-
-  /** Runs whose credential-store lookup has not answered yet. */
-  const translationStartsRef = useRef(new Set<string>());
-  const translationStartTokensRef = useRef(new Map<string, number>());
-  const translationStartSeqRef = useRef(0);
-
-  const startTranslation = useCallback((id: string) => {
-    const settings = translationSettings;
-    if (translationStartsRef.current.has(id)) return;
-    translationStartsRef.current.add(id);
-    const token = ++translationStartSeqRef.current;
-    translationStartTokensRef.current.set(id, token);
-    const generation = lifecycleGenerationRef.current;
-    const expectedSignature = translationSettingsSignature(settings);
-    const keyCheck = isLoopbackEndpoint(settings.endpoint)
-      ? Promise.resolve(true)
-      : port
-          .hasTranslationKey(translationKeySlot(settings))
-          .catch(() => false);
-    void keyCheck.then((keyPresent) => {
-      translationStartsRef.current.delete(id);
-      if (translationStartTokensRef.current.get(id) !== token) return;
-      translationStartTokensRef.current.delete(id);
-      if (!isCurrent(generation)) return;
-      if (lastTranslationSignatureRef.current !== expectedSignature) return;
-      if (!keyPresent) {
-        setError("请先在设置中配置翻译 API");
-        return;
-      }
-      beginTranslation(id, settings, generation);
-    });
-  }, [beginTranslation, isCurrent, port, translationSettings]);
-
-  const toggleTranslation = useCallback((id: string) => {
-    const current = translationsRef.current.get(id);
-    if (!current) {
-      startTranslation(id);
-      return;
-    }
-    if (current.state.phase === "translating") {
-      // Second click cancels the in-flight request and forgets it.
-      dropTranslation(id);
-      return;
-    }
-    if (current.state.phase === "ready") {
-      // Hide/show the in-memory result; entries are bound to the settings
-      // signature they ran under (see the signature effect), so a result that
-      // still exists is always current and re-showing never re-calls the API.
-      setTranslations((entries) => {
-        const next = new Map(entries);
-        next.set(id, { state: current.state, visible: !current.visible });
-        return next;
-      });
-      return;
-    }
-    // Error state: the toggle retries the failed run from scratch.
-    startTranslation(id);
-  }, [dropTranslation, startTranslation]);
-
   // Prune view-mode and presentation memory for tabs that no longer exist.
   const viewModeTabIdsKey = state.tabs.map((tab) => tab.id).join("\n");
   useEffect(() => {
@@ -677,61 +420,6 @@ export function useAppController(
     // Keyed on the open tab ids; the reducer's tab list is the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewModeTabIdsKey]);
-
-  // Per-tab translation memory is pruned with its tab, mirroring viewModes:
-  // a closed-and-reopened document starts untranslated (the disk-level
-  // segment cache still makes retranslation cheap).
-  const translationTabIdsKey = state.tabs.map((tab) => tab.id).join("\n");
-  useEffect(() => {
-    const open = new Set(state.tabs.map((tab) => tab.id));
-    for (const id of [...translationsRef.current.keys()]) {
-      if (!open.has(id)) dropTranslation(id);
-    }
-    // Keyed on the open tab ids; the reducer's tab list is the source of truth.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [translationTabIdsKey]);
-
-  // A translation is bound to the exact text it was produced from. Only tabs
-  // with a live translation entry need the comparison: a tab without one has
-  // nothing to drop, and skipping it keeps the keystroke path O(1) even for a
-  // pressure-sized document. A hidden translation's first live edit still
-  // drops its entry, which then removes it from the compared set.
-  const translationTextsRef = useRef(new Map<string, string>());
-  useEffect(() => {
-    const seen = translationTextsRef.current;
-    for (const tab of state.tabs) {
-      const previous = seen.get(tab.id);
-      if (
-        previous !== undefined &&
-        translationsRef.current.has(tab.id) &&
-        previous !== tab.text
-      ) {
-        dropTranslation(tab.id);
-      }
-      seen.set(tab.id, tab.text);
-    }
-    for (const id of [...seen.keys()]) {
-      if (!state.tabs.some((tab) => tab.id === id)) seen.delete(id);
-    }
-  }, [state.tabs, dropTranslation]);
-
-  // A per-tab translation is bound to the settings signature it ran under
-  // (endpoint, model, target language, concurrency — the API key never
-  // changes output, so it is not part of the signature). When the signature
-  // changes, every cached result and in-flight run is dropped: re-showing can
-  // never surface a stale translation produced under different settings, and
-  // the next toggle translates under the new ones.
-  const lastTranslationSignatureRef = useRef(
-    translationSettingsSignature(DEFAULT_TRANSLATION_SETTINGS),
-  );
-  const translationSettingsKey = translationSettingsSignature(translationSettings);
-  useEffect(() => {
-    if (translationSettingsKey === lastTranslationSignatureRef.current) return;
-    lastTranslationSignatureRef.current = translationSettingsKey;
-    for (const id of [...translationsRef.current.keys()]) dropTranslation(id);
-    // The signature is the only input; dropTranslation is stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [translationSettingsKey, dropTranslation]);
 
   const addOpenedFiles = useCallback((
     files: ReadonlyArray<OpenedFile>,
@@ -775,14 +463,17 @@ export function useAppController(
     }
   }, [addOpenedFiles, isCurrent, port]);
 
-  const openPath = useCallback(async (path: string) => {
+  const openPath = useCallback(async (path: string, stillWanted?: () => boolean) => {
     const generation = lifecycleGenerationRef.current;
+    const activeId = stateRef.current.activeId;
+    const accept = () => isCurrent(generation) &&
+      (!stillWanted || (stillWanted() && stateRef.current.activeId === activeId));
     setError(null);
     try {
       const file = await port.openPath(path);
-      if (isCurrent(generation)) return addOpenedFiles([file]);
+      if (accept()) return addOpenedFiles([file]);
     } catch (caught) {
-      if (isCurrent(generation)) setError(errorMessage(caught));
+      if (accept()) setError(errorMessage(caught));
     }
     return null;
   }, [addOpenedFiles, isCurrent, port]);

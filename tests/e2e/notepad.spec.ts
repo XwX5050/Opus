@@ -733,6 +733,38 @@ test("checks task boxes and shows done text in the first click frame", async ({ 
   await expect(page.locator(".cm-live-preview-task-done")).toHaveCount(0);
 });
 
+test("keeps a whole-document selection intact across scrolling, replacement and undo", async ({
+  page,
+}) => {
+  const path = "/docs/long.md";
+  const text = "# First\n\n" + Array.from(
+    { length: 1500 },
+    (_, index) => `**中文🌿** and $x$ line ${index}\n\n`,
+  ).join("") + "## Last";
+  await seed(page, { files: [{ path, text }], session: sessionWith(path) });
+  const content = editorContent(page);
+  await expect(content.locator(".md-math").first()).toBeVisible();
+  await content.focus();
+  await page.keyboard.press(modShortcut("a"));
+  await expect(content.locator(".md-math")).toHaveCount(0);
+  await page.locator(".cm-scroller").evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2;
+  });
+  // CodeMirror may keep both selection edges mounted offscreen.
+  await expect(content).toContainText(/\*\*中文🌿\*\* and \$x\$ line 7\d\d/);
+  await page.keyboard.insertText("# New");
+  await page.keyboard.press(modShortcut("s"));
+  await page.waitForFunction(() => window.__E2E_PORT__?.writes.length === 1);
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes[0].text)).toBe("# New");
+
+  await page.keyboard.press(modShortcut("z"));
+  await page.keyboard.press(modShortcut("s"));
+  await page.waitForFunction(() => window.__E2E_PORT__?.writes.length === 2);
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes[1].text)).toBe(text);
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await expect(page.getByRole("treeitem", { name: "Last" })).toHaveCount(1);
+});
+
 test("opens, navigates, collapses, and resizes the document outline", async ({
   page,
 }) => {
