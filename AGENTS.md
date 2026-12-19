@@ -16,7 +16,7 @@ menus, window integration, installed-font enumeration, translation HTTP
 requests, credential storage, and updates.
 
 - Product name: **Opus**
-- Version: **0.2.91**, kept in sync in `package.json`, `package-lock.json`,
+- Version: **1.0.0**, kept in sync in `package.json`, `package-lock.json`,
   `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and
   `src-tauri/tauri.conf.json`
 - Bundle identifier: `com.xiongweini.markdown-edit`

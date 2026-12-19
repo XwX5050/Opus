@@ -2,6 +2,40 @@
 
 All notable changes to Opus are documented in this file.
 
+## [1.0.0] - 2026-12-20
+
+Opus 1.0 is the first stable release. Write, read, translate and present
+the same Markdown file without importing it or converting it to slides.
+Existing notes stay in place. The writing assistant is optional.
+
+### Added
+
+- Open focused reading at the current passage with Cmd/Ctrl+Shift+E.
+  Use Cmd/Ctrl+Shift+Enter to present, or present only selected text.
+  Switch between reading and presenting with M without losing your place.
+- Reveal lists one step at a time, search the outline, zoom in on tables,
+  formulas, images and code, and highlight a line of code. Use a laser
+  pointer or pen while speaking. Share the audience window to keep speaker
+  notes and unrevealed steps off the shared screen.
+- Reuse a completed translation in both views. Switch languages with V
+  or compare the current passage with B.
+- Open side chat from the left rail or Cmd/Ctrl+K. Choose Codex, Claude Code,
+  Antigravity, Kimi Code, Gemini CLI or OpenCode in 设置 → 侧边聊天.
+  Pick a model and adjust supported reasoning levels with the slider.
+- Ask about an unsaved selection or the current note, reference other
+  Markdown files with @, and review the original and revised text together.
+  An accepted edit takes one undo step. If the document changed since the
+  request, Opus prevents a stale replacement.
+
+### Fixed
+
+- Kept dragged selections visible in quotes and code comments, including
+  lines with hidden Markdown delimiters.
+- Resumed parsing interrupted presentation code blocks so syntax styling
+  appears on first display.
+- Kept the editor, tabs and side panels aligned while resizing with reduced
+  motion enabled.
+
 ## [0.2.91] - 2026-12-19
 
 ### Added

@@ -2,6 +2,8 @@
 
 Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for direct file editing, fast live preview, and distraction-free reading. It opens ordinary Markdown files in place—there is no library import, proprietary format, or cloud account.
 
+[Download the latest stable release](https://github.com/XwX5050/Opus/releases/latest) · [What changed in 1.0](CHANGELOG.md#100---2026-12-20)
+
 ## Features
 
 - Horizontal document tabs with unsaved-change protection and session restore
@@ -127,7 +129,10 @@ Linux bundles are written under `src-tauri/target/release/bundle/`.
 
 ## Project Status
 
-Opus is under active development and targets macOS (Apple Silicon), Windows, and Linux. Automated coverage includes frontend, Rust, and browser-shell E2E tests on all three platforms; native acceptance remains a separate release gate.
+Opus 1.0 is the first stable release for macOS (Apple Silicon), Windows x64
+and Linux x86_64. If you already have Opus installed, use **设置 → 关于 →
+检查更新**. Existing Markdown files require no migration. Offline writing
+and reading work without configuring an AI provider.
 
 ## License
 
