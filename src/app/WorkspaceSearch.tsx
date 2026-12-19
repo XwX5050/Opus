@@ -75,8 +75,15 @@ export default function WorkspaceSearch({
   const pendingRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const resultsId = useId();
+
+  // Collapsing keeps the search and its query mounted. Focus it again once
+  // the sidebar is visible and no longer inert.
+  useEffect(() => {
+    if (autoFocus) inputRef.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
 
   const execute = async (workspaceRoot: string, text: string, sequence: number) => {
     pendingRef.current?.abort();
@@ -196,6 +203,7 @@ export default function WorkspaceSearch({
       <form onSubmit={onSubmit} className="workspace-search-form">
         <label className="visually-hidden" htmlFor={inputId}>工作区全文搜索</label>
         <input
+          ref={inputRef}
           id={inputId}
           name="workspace-query"
           type="search"
@@ -204,7 +212,6 @@ export default function WorkspaceSearch({
           autoCapitalize="none"
           spellCheck={false}
           enterKeyHint="search"
-          autoFocus={autoFocus}
           disabled={!root}
           placeholder={root ? (dedicated ? "搜索 Markdown 文件…" : "搜索文件夹中的 Markdown…") : "打开文件夹后搜索全文"}
           value={query}

@@ -18,6 +18,7 @@ interface TranslationRun {
   readonly controller: AbortController;
   readonly source: string;
   readonly signature: string;
+  readPartial?: () => string;
 }
 
 const isLoopbackEndpoint = (endpoint: string): boolean => {
@@ -70,6 +71,15 @@ export function useTabTranslations(
     publish(id, null);
   }, [publish]);
 
+  const minimizeTranslation = useCallback((id: string) => {
+    const run = runs.current.get(id);
+    const active = translationsRef.current.get(id)?.state;
+    if (!run || active?.phase !== "translating" || active.compact) return;
+    const translatedText = run.readPartial?.();
+    run.readPartial = undefined;
+    publish(id, { state: { ...active, compact: true, translatedText }, visible: true });
+  }, [publish]);
+
   useLayoutEffect(() => {
     const current = runs.current;
     return () => {
@@ -115,13 +125,19 @@ export function useTabTranslations(
         onPreview: (preview) => {
           const active = translationsRef.current.get(id)?.state;
           if (!current() || active?.phase !== "translating" ||
-              active.translatedText !== undefined || active.preview === preview) return;
+              active.completedBatches !== undefined || active.preview === preview) return;
           publish(id, { state: { ...active, preview }, visible: true });
         },
-        onPartial: ({ text, completedBatches, totalBatches }) => {
+        onProgress: (counts, readText) => {
           if (!current()) return;
+          const active = translationsRef.current.get(id)?.state;
+          if (active?.phase !== "translating") return;
+          if (!active.compact) run.readPartial = readText;
           publish(id, {
-            state: { phase: "translating", translatedText: text, completedBatches, totalBatches },
+            state: {
+              phase: "translating", ...counts,
+              ...(active.compact && { compact: true, translatedText: readText() }),
+            },
             visible: true,
           });
         },
@@ -138,6 +154,9 @@ export function useTabTranslations(
         state: { phase: "error", error: error instanceof Error ? error.message : String(error) },
         visible: false,
       });
+    } finally {
+      // Completed tabs keep their source binding, never the batch buffers.
+      run.readPartial = undefined;
     }
   }, [dropTranslation, port, publish, setError, settings, signature, stateRef]);
 
@@ -153,7 +172,7 @@ export function useTabTranslations(
   }, [dropTranslation, publish, startTranslation]);
 
   return {
-    translations, translationsRef, translationOf, toggleTranslation,
+    translations, translationsRef, translationOf, toggleTranslation, minimizeTranslation,
     setTranslationViewportProvider, dropTranslation,
   };
 }

@@ -120,6 +120,27 @@ describe("translateDocument", () => {
     await expect(running).resolves.toBe(doc.toUpperCase());
   });
 
+  it("reports progress without requiring a document snapshot until live reading starts", async () => {
+    const paragraphs = Array.from({ length: 17 }, (_, i) => paraText(i));
+    const { port, pending } = deferredPort();
+    const onProgress = vi.fn();
+    const running = translateDocument(port, settings, paragraphs.join("\n"), {
+      interactive: true,
+      onProgress,
+    });
+    pending[0].resolve(pending[0].segments.map((text) => text.toUpperCase()));
+    await vi.waitFor(() => expect(onProgress).toHaveBeenCalledOnce());
+    const [counts, readText] = onProgress.mock.calls[0];
+    expect(counts).toEqual({ completedBatches: 8, totalBatches: 17 });
+    pending[1].resolve(pending[1].segments.map((text) => text.toUpperCase()));
+    await vi.waitFor(() => expect(onProgress).toHaveBeenCalledTimes(2));
+    // The first reader still gets the latest validated units, including
+    // those that arrived while the user was looking at the progress UI.
+    expect(readText()).toBe(paragraphs.map((p, i) => i < 16 ? p.toUpperCase() : p).join("\n"));
+    pending[2].resolve(pending[2].segments.map((text) => text.toUpperCase()));
+    await expect(running).resolves.toBe(paragraphs.join("\n").toUpperCase());
+  });
+
   it("coalesces repeated work across batches and preserves all original spans", async () => {
     const unique = Array.from({ length: 20 }, (_, i) => "Read `name" + i + "` here.\n");
     const doc = [...unique, ...unique, ...unique].join("\n");

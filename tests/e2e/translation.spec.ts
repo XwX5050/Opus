@@ -87,11 +87,132 @@ test("previews the first streamed answer without rewriting the editor or committ
   await page.getByRole("button", { name: "翻译文档", exact: true }).click();
   await expect(page.locator(".translation-banner")).toContainText("第一段正在生成");
   await expect(editorContent(page)).toContainText("The original sentence.");
-  await page.locator(".translation-banner button").click();
+  await page.locator(".translation-banner").getByRole("button", { name: "取消" }).click();
   await expect(page.locator(".translation-banner")).toHaveCount(0);
   await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
   await expect(editorContent(page)).toContainText("The original sentence.");
   expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+const startSlowTranslation = async (page: Page) => {
+  // Eight units in the first batch and one held back until the test releases it.
+  const text = Array.from({ length: 9 }, (_, i) => "Small paragraph " + i).join("\n\n");
+  await seed(page, {
+    files: [
+      { path: "/docs/other.md", text: "A second document." },
+      { path: "/docs/slow.md", text },
+    ],
+    session: sessionWithTranslation("/docs/other.md", "/docs/slow.md"),
+  });
+  await seedTranslationKey(page);
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.translateSegments = async (_settings, texts, options) => {
+      if (texts.includes("Small paragraph 8")) {
+        await new Promise<void>((resolve, reject) => {
+          window.addEventListener("finish-translation", () => resolve(), { once: true });
+          window.addEventListener("fail-translation", () => reject(new Error("HTTP 401")), { once: true });
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return texts.map((text) => text.replace("Small paragraph", "小段落"));
+    };
+  });
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await expect(page.locator(".outline-rail")).toHaveCSS("width", "300px");
+  const translate = page.getByRole("button", { name: "翻译文档", exact: true });
+  await translate.focus();
+  await translate.press("Enter");
+  const progress = page.getByRole("dialog", { name: "翻译进度" });
+  await expect(progress).toBeVisible();
+  await expect(progress.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "8");
+  await expect(progress.getByRole("progressbar")).toHaveAttribute("aria-valuemax", "9");
+  await expect(progress).toContainText("89%");
+  return progress;
+};
+
+test("blurs one viewport and reveals the completed translation top to bottom once", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const progress = await startSlowTranslation(page);
+  const veil = page.locator(".translation-veil");
+  await expect(veil).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveCSS("filter", /blur\(/);
+  await expect(progress).toHaveCSS("filter", "none");
+  await expect(editorContent(page)).toContainText("Small paragraph 0");
+  await expect(veil).toHaveCSS("opacity", "1");
+  const cover = await veil.boundingBox();
+  expect(cover?.width).toBe(page.viewportSize()!.width);
+  expect(cover?.height).toBeGreaterThanOrEqual(page.viewportSize()!.height);
+  // Sample a paused animation so a slow CI frame cannot skip its midpoint.
+  await page.addStyleTag({
+    content: ".translation-veil[data-revealing] { animation-play-state: paused; }",
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-translation")));
+  await expect(progress).toHaveCount(0);
+  await expect(page.locator(".app-shell")).toHaveCSS("filter", "none");
+  await expect(editorContent(page)).toContainText("小段落 8");
+  await expect(veil).toHaveCSS("animation-name", "translation-reveal");
+  await veil.evaluate((el) => {
+    const animation = el.getAnimations()[0];
+    animation.currentTime = Number(animation.effect!.getTiming().duration) / 2;
+  });
+  const partial = await veil.boundingBox();
+  expect(partial!.y).toBeGreaterThan(0);
+  expect(partial!.y).toBeLessThan(page.viewportSize()!.height);
+  await expect(veil).toHaveCSS("pointer-events", "none");
+  await veil.evaluate((el) => el.getAnimations().forEach((animation) => animation.finish()));
+  await expect(veil).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "显示原文", exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "显示原文", exact: true }).click();
+  await expect(editorContent(page)).toContainText("Small paragraph 8");
+  await page.getByRole("button", { name: "显示译文", exact: true }).click();
+  await expect(veil).toHaveCount(0);
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+test("dismisses the blur on Escape, ignores late results and restores editing", async ({ page }) => {
+  await startSlowTranslation(page);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-translation")));
+  await expect(page.locator(".translation-veil, .translation-banner")).toHaveCount(0);
+  await expect(page.locator(".app-shell")).toHaveCSS("filter", "none");
+  await expect(editorContent(page)).toContainText("Small paragraph 0");
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
+  await expect(page.getByRole("button", { name: "翻译文档" })).toBeFocused();
+});
+
+test("keeps partial reading available across tab switches without another blur", async ({ page }) => {
+  const progress = await startSlowTranslation(page);
+  await progress.getByRole("button", { name: "边译边读" }).click();
+  await expect(page.locator(".translation-veil")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "取消翻译", exact: true })).toBeFocused();
+  await expect(editorContent(page)).toContainText("小段落 0");
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "false");
+  await page.getByRole("tab", { name: "other.md" }).click();
+  await expect(page.locator(".translation-banner")).toHaveCount(0);
+  await page.getByRole("tab", { name: "slow.md" }).click();
+  await expect(page.locator(".translation-banner")).toContainText("8/9");
+  await expect(page.locator(".translation-veil")).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-translation")));
+  await expect(editorContent(page)).toContainText("小段落 8");
+  await expect(page.locator(".translation-veil, .translation-banner")).toHaveCount(0);
+});
+
+test("clears the translation layer on failure and leaves retry accessible", async ({ page }) => {
+  await startSlowTranslation(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("fail-translation")));
+  await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+  await expect(page.locator(".translation-veil, .translation-progress")).toHaveCount(0);
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
+  await expect(editorContent(page)).toContainText("Small paragraph 0");
+});
+
+test("skips the animated reveal with reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await startSlowTranslation(page);
+  await expect(page.locator(".translation-veil")).toHaveCSS("animation-name", "none");
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-translation")));
+  await expect(editorContent(page)).toContainText("小段落 8");
+  await expect(page.locator(".translation-veil")).toHaveCount(0);
 });
 
 test("keeps the same section onscreen as shorter translations replace the paragraphs above", async ({ page }) => {

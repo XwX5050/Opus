@@ -23,9 +23,20 @@
   outline-offset: -2px;
 }
 
-/* The workspace title shares the explorer section header's 8px text inset;
- * tree rows then step in through the component's existing 24px depth
- * rhythm, so heading, title, and rows read as one hierarchy. */
+/* Start each level one chevron farther in. Reserve room for the name and
+ * inline editor even in a narrow sidebar with deeply nested folders. */
+.file-sidebar .file-tree-row {
+  padding-left: min(
+    calc(var(--space-3) + var(--tree-depth, 0) * var(--space-4)),
+    max(var(--space-3), 100% - 96px)
+  );
+}
+
+.file-sidebar .file-tree-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 .file-sidebar .sidebar-title {
   padding-left: var(--space-2);
 }

@@ -456,7 +456,9 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    // Translation has a single window-level reveal. Starting per-line
+    // motion here would compete with it and animate every partial widget.
+    if (!host || translationVisible) return;
     let intro: { kill(): void } | null = null;
     let stopObserving: () => void = () => undefined;
     const frame = requestAnimationFrame(() => {
@@ -471,7 +473,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       intro?.kill();
       stopObserving();
     };
-  }, [performanceMode, viewMode]);
+  }, [performanceMode, viewMode, translationVisible]);
 
   const consumedOutlineNavigationRef = useRef(0);
 

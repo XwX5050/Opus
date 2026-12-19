@@ -404,9 +404,9 @@ describe("AppShell", () => {
     await waitFor(() => expect(outline).toHaveStyle({ width: "350px" }));
     fireEvent.pointerMove(resizer, { pointerId: 2, clientX: 0, buttons: 1 });
     // The layout cap reserves the activity rail, the explorer (260px) and the
-    // 320px editor floor: 1024 - 36 - 260 - 320 = 408px, below the 512px
+    // 320px editor floor: 1024 - 44 - 260 - 320 = 400px, below the 512px
     // window-fraction cap.
-    await waitFor(() => expect(outline).toHaveStyle({ width: "408px" }));
+    await waitFor(() => expect(outline).toHaveStyle({ width: "400px" }));
     fireEvent.pointerMove(resizer, { pointerId: 2, clientX: 2000, buttons: 1 });
     await waitFor(() => expect(outline).toHaveStyle({ width: "120px" }));
     fireEvent.pointerUp(resizer, { pointerId: 2 });
@@ -1247,7 +1247,7 @@ describe("AppShell workspace drawer", () => {
     expect(screen.getAllByRole("button", { name: "展开侧栏" })).toHaveLength(1);
   });
 
-  it("opens settings from the activity rail and restores focus on close", async () => {
+  it("opens settings from the expanded sidebar and restores focus on close", async () => {
     const user = userEvent.setup();
     render(<AppShell port={new InspectablePort()} />);
     const settings = within(
@@ -1368,7 +1368,7 @@ describe("AppShell workspace drawer", () => {
     fireEvent.pointerMove(resizer, { pointerId: 1, clientX: 340, buttons: 1 });
     await waitFor(() => expect(sidebar).toHaveStyle({ width: "300px" }));
     expect(screen.getByRole("banner", { name: "应用标题栏" })).toHaveStyle({
-      "--header-leading-width": "336px",
+      "--header-leading-width": "344px",
     });
 
     // Out-of-range deltas clamp to [120, window-aware cap (1024px → 512px)].
@@ -2117,7 +2117,7 @@ describe("AppShell conflict and save-failure dialogs", () => {
       expect(within(screen.getByRole("complementary", { name: "侧栏" })).getByRole("button", { name: "设置" })).toBeVisible();
       expect(within(rail).getByRole("button", { name: "文件" })).toBeVisible();
       expect(within(rail).getByRole("button", { name: "搜索" })).toBeVisible();
-      // The view-mode/translation toggles still live in the header and only
+      // The view-mode/translation toggles live in the outline and only
       // render while the outline panel is open.
       await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
       expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
@@ -2233,14 +2233,17 @@ describe("AppShell document translation", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在翻译…");
     expect(screen.getByRole("status")).not.toHaveTextContent("(");
 
-    // The first batch lands: the editor switches to the partial (8 of 16
-    // units) and freezes read-only, the banner reports per-unit progress.
+    // With progress covering the window, the editor stays on the original
+    // instead of repainting an invisible partial for every batch.
     await act(async () => {
       pending[0].resolve(pending[0].segments.map(pseudoTranslate));
     });
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("正在翻译… (8/16)"),
     );
+    expect(editor()).not.toHaveTextContent("ｘ");
+    expect(editor()).toHaveAttribute("contenteditable", "false");
+    await user.click(screen.getByRole("button", { name: "边译边读" }));
     expect(editor()).toHaveTextContent("ｘ");
     expect(EditorView.findFromDOM(editor())?.state.doc.toString()).toContain(
       "x",
@@ -3082,7 +3085,7 @@ describe("AppShell window layout and scrolling title", () => {
     expect(screen.getByRole("button", { name: "收起右侧栏" })).toBeInTheDocument();
 
     // 680px with both panels open: the outline folds away, the explorer and
-    // an editor column of 384px remain.
+    // an editor column of 376px remain.
     resizeWindow(680);
     await waitFor(() =>
       expect(
@@ -3116,11 +3119,13 @@ describe("AppShell window layout and scrolling title", () => {
     const user = userEvent.setup();
     await openDocument(user);
     resizeWindow(680);
+    // Wait for the resize frame. The toggle is already visible at 1024px.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "收起侧栏" })).toBeInTheDocument(),
+      expect(screen.getByRole("slider", { name: "调整侧栏宽度" }))
+        .toHaveAttribute("aria-valuemax", "316"),
     );
 
-    // Opening the outline here would leave an 84px editor; the explorer gives
+    // Opening the outline here would leave a 76px editor; the explorer gives
     // way instead, and the outline still opens.
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     await waitFor(() =>
@@ -3229,8 +3234,8 @@ describe("AppShell window layout and scrolling title", () => {
     const rail = document.querySelector(".sidebar-rail");
     if (!rail) throw new Error("sidebar rail not found");
 
-    // 680 - 36 (activity rail) - 320 (editor floor) = 324px of panel room.
-    await waitFor(() => expect(rail).toHaveStyle({ width: "324px" }));
+    // 680 - 44 (activity rail) - 320 (editor floor) = 316px of panel room.
+    await waitFor(() => expect(rail).toHaveStyle({ width: "316px" }));
     expect(screen.getByRole("button", { name: "收起侧栏" })).toBeInTheDocument();
     expect(port.session?.sidebar).toMatchObject({
       collapsed: false,
@@ -3270,7 +3275,7 @@ describe("AppShell window layout and scrolling title", () => {
 
     // The late 600px preference is clamped to the room, not persisted back
     // and never reduces the editor below its floor.
-    await waitFor(() => expect(rail).toHaveStyle({ width: "324px" }));
+    await waitFor(() => expect(rail).toHaveStyle({ width: "316px" }));
     expect(screen.getByRole("button", { name: "收起侧栏" })).toBeInTheDocument();
     expect(port.sessionToLoad).not.toBeNull();
   });
@@ -3304,7 +3309,7 @@ describe("AppShell window layout and scrolling title", () => {
     await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     const rail = document.querySelector(".sidebar-rail");
     if (!rail) throw new Error("sidebar rail not found");
-    await waitFor(() => expect(rail).toHaveStyle({ width: "324px" }));
+    await waitFor(() => expect(rail).toHaveStyle({ width: "316px" }));
     expect(port.session?.sidebar).toMatchObject({
       collapsed: false,
       width: 600,
@@ -3337,8 +3342,8 @@ describe("AppShell window layout and scrolling title", () => {
 
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     // 600px cannot fit beside the explorer; the explorer yields and the
-    // outline displays at the 324px room limit, leaving the 320px floor.
-    await waitFor(() => expect(outline).toHaveStyle({ width: "324px" }));
+    // outline displays at the 316px room limit, leaving the 320px floor.
+    await waitFor(() => expect(outline).toHaveStyle({ width: "316px" }));
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "收起右侧栏" })).toBeInTheDocument();
   });
@@ -3363,19 +3368,19 @@ describe("AppShell window layout and scrolling title", () => {
 
     const sidebar = screen.getByRole("complementary", { name: "侧栏" });
     const resizer = screen.getByRole("slider", { name: "调整侧栏宽度" });
-    // 1024 - 36 - 320 (editor) - 300 (outline) = 368px.
-    expect(resizer).toHaveAttribute("aria-valuemax", "368");
+    // 1024 - 44 - 320 (editor) - 300 (outline) = 360px.
+    expect(resizer).toHaveAttribute("aria-valuemax", "360");
     fireEvent.pointerDown(resizer, { pointerId: 12, button: 0, clientX: 300 });
     fireEvent.pointerMove(resizer, { pointerId: 12, clientX: 3000, buttons: 1 });
-    await waitFor(() => expect(sidebar).toHaveStyle({ width: "368px" }));
+    await waitFor(() => expect(sidebar).toHaveStyle({ width: "360px" }));
     fireEvent.pointerUp(resizer, { pointerId: 12 });
-    await waitFor(() => expect(port.session?.sidebar?.width).toBe(368));
-    expect(1024 - 36 - 368 - 300).toBe(320);
+    await waitFor(() => expect(port.session?.sidebar?.width).toBe(360));
+    expect(1024 - 44 - 360 - 300).toBe(320);
 
     // At the cap the keyboard cannot grow the panel any further, and the
     // outline cannot widen past the room the sidebar leaves it.
     fireEvent.keyDown(resizer, { key: "ArrowRight" });
-    expect(sidebar).toHaveStyle({ width: "368px" });
+    expect(sidebar).toHaveStyle({ width: "360px" });
     const outline = screen.getByRole("complementary", { name: "大纲侧栏" });
     const outlineResizer = screen.getByRole("slider", { name: "调整大纲宽度" });
     expect(outlineResizer).toHaveAttribute("aria-valuemax", "300");
@@ -3411,7 +3416,7 @@ describe("AppShell window layout and scrolling title", () => {
     if (!rail) throw new Error("sidebar rail not found");
     await waitFor(() => expect(rail).toHaveStyle({ width: "600px" }));
 
-    // 470 leaves 114px of panel room, below the 120px explorer minimum.
+    // 470 leaves 106px of panel room, below the 120px explorer minimum.
     resizeWindow(470);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument(),
@@ -3554,7 +3559,7 @@ describe("AppShell window layout and scrolling title", () => {
     expect(left).toHaveAttribute("aria-orientation", "vertical");
     expect(right).toHaveAttribute("aria-orientation", "vertical");
 
-    // 440px leaves 440 - 36 (rail) - 260 (sidebar) - 48 (margins) = 96px < 400px min.
+    // 440px leaves 440 - 44 (rail) - 260 (sidebar) - 48 (margins) = 88px < 400px min.
     resizeWindow(440);
     await waitFor(() =>
       expect(

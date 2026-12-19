@@ -973,11 +973,11 @@ test("opens the folder drawer and opens a file from the tree", async ({
 
   await expect(sidebar.getByRole("button", { name: "筛选文件" })).toHaveCount(0);
   await expect(fileRow.locator(".file-tree-file-icon")).toHaveCount(0);
-  await expect(fileRow).toHaveCSS("padding-left", "48px");
+  await expect(fileRow).toHaveCSS("padding-left", "28px");
   await expect(fileRow).toHaveCSS("padding-top", "6px");
   await expect(fileRow).toHaveCSS("padding-bottom", "6px");
   await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "260px");
-  await expect(page.locator(".app-header-leading")).toHaveCSS("width", "296px");
+  await expect(page.locator(".app-header-leading")).toHaveCSS("width", "304px");
   await expect(page.locator(".app-header")).toHaveCSS("transform", "none");
 
   const layout = await page.evaluate(() => {

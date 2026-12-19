@@ -7,8 +7,8 @@
  * useTheme; the editor-preference variables (`--editor-*`) are also set
  * there from the validated preferences.
  *
- * Palette: restrained, low-contrast surfaces with a single violet accent
- * (Obsidian purple). Every themed token is defined for both dark and light.
+ * Neutral chrome keeps the document prominent. Muted blue-grey distinguishes
+ * links and actions, while semantic colors identify warnings and code.
  */
 :root {
   /* Typography */
@@ -22,7 +22,7 @@
   --font-ui-size-large: 14px;
 
   /* Density: one spacing scale for the whole shell. */
-  --activity-rail-width: 36px;
+  --activity-rail-width: 44px;
   --space-0-5: 2px;
   --space-1: 4px;
   --space-2: 8px;
@@ -56,6 +56,7 @@
   --anim-fast: 160ms;
   --anim-moderate: 320ms;
   --anim-slow: 480ms;
+  --anim-translation-reveal: 720ms;
 }
 
 /* Dark (default) */
@@ -91,13 +92,11 @@
   --resize-indicator-glow:
     0 0 6px rgba(208, 208, 212, 0.45),
     0 0 16px rgba(208, 208, 212, 0.18);
-  --accent: #7f6df2;
-  --accent-soft: rgba(127, 109, 242, 0.18);
-  /* Filled primary controls: deep enough for white text (>= 4.5:1) while
-     keeping the accent hue. Hover lightens, press deepens. */
-  --accent-strong: #6f5de6;
-  --accent-strong-hover: #7361e8;
-  --accent-strong-active: #6653d8;
+  --accent: #adc6d6;
+  --accent-soft: rgba(151, 181, 200, 0.18);
+  --accent-strong: #526574;
+  --accent-strong-hover: #5b6e7d;
+  --accent-strong-active: #445461;
   --text-on-accent: #ffffff;
   --danger: #e5534b;
   /* Danger text/actions need one step more luminance than the status dot. */
@@ -108,13 +107,14 @@
   --shadow-popover: 0 4px 14px rgba(0, 0, 0, 0.45);
   --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.6);
   --backdrop: rgba(0, 0, 0, 0.6);
+  --translation-veil: rgba(20, 21, 24, 0.55);
   --focus-ring: #838696;
-  --selection: rgba(127, 109, 242, 0.3);
+  --selection: rgba(151, 181, 200, 0.28);
   --search-match: rgba(224, 175, 104, 0.4);
   --highlight: #796a32;
   --scrollbar: rgba(255, 255, 255, 0.2);
   --scrollbar-hover: rgba(255, 255, 255, 0.38);
-  --syntax-keyword: #b3a1ff;
+  --syntax-keyword: #9fbfdb;
   --syntax-string: #a3d9a5;
   --syntax-comment: #787983;
   --syntax-number: #e0a06a;
@@ -149,11 +149,11 @@
   --resize-indicator-glow:
     0 0 6px rgba(184, 184, 190, 0.5),
     0 0 16px rgba(184, 184, 190, 0.2);
-  --accent: #6c56d9;
-  --accent-soft: rgba(108, 86, 217, 0.12);
-  --accent-strong: #6c56d9;
-  --accent-strong-hover: #5f4acb;
-  --accent-strong-active: #5540bd;
+  --accent: #38576b;
+  --accent-soft: rgba(58, 91, 112, 0.12);
+  --accent-strong: #394955;
+  --accent-strong-hover: #2f3c47;
+  --accent-strong-active: #222d36;
   --text-on-accent: #ffffff;
   --danger: #cf3f38;
   /* Darker than the status-dot red so small danger text stays legible. */
@@ -163,13 +163,14 @@
   --shadow-popover: 0 4px 14px rgba(0, 0, 0, 0.1);
   --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.18);
   --backdrop: rgba(0, 0, 0, 0.3);
+  --translation-veil: rgba(247, 247, 249, 0.58);
   --focus-ring: #6b6e78;
-  --selection: rgba(108, 86, 217, 0.15);
+  --selection: rgba(72, 112, 138, 0.19);
   --search-match: rgba(230, 180, 80, 0.45);
   --highlight: #ffec99;
   --scrollbar: rgba(0, 0, 0, 0.22);
   --scrollbar-hover: rgba(0, 0, 0, 0.38);
-  --syntax-keyword: #6c56d9;
+  --syntax-keyword: #345e84;
   --syntax-string: #2f7d32;
   --syntax-comment: #8a8c94;
   --syntax-number: #b45309;

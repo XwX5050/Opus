@@ -294,12 +294,12 @@ describe("FileSidebar", () => {
     expect(drafts.querySelector(".file-tree-file-icon")).not.toBeInTheDocument();
     expect(alpha.querySelector(".file-tree-file-icon")).not.toBeInTheDocument();
     expect(alpha.querySelector(".file-tree-chevron")).not.toBeInTheDocument();
-    expect(alpha).toHaveStyle({ paddingLeft: "24px" });
+    expect(alpha.style.getPropertyValue("--tree-depth")).toBe("0");
+    expect(alpha.querySelector(".file-tree-name")).toHaveAttribute("title", "alpha.md");
 
     await user.click(drafts);
-    expect(await screen.findByRole("treeitem", { name: "gamma.md" })).toHaveStyle({
-      paddingLeft: "48px",
-    });
+    const child = await screen.findByRole("treeitem", { name: "gamma.md" });
+    expect(child.style.getPropertyValue("--tree-depth")).toBe("1");
   });
 
   it("opens a file through onOpenFile when clicked", async () => {
@@ -487,6 +487,21 @@ describe("FileSidebar", () => {
       "aria-expanded",
       "true",
     );
+  });
+
+  it("offers an aligned name field even when the parent is the last folder in the tree", async () => {
+    const user = userEvent.setup();
+    renderSidebar(new MemoryDocumentPort(new Map(), {
+      workspace: root, directories: ["/notes/last"],
+    }));
+    const folder = await screen.findByRole("treeitem", { name: "last" });
+    await user.pointer({ keys: "[MouseRight]", target: folder });
+    await user.click(await screen.findByRole("menuitem", { name: "在此新建文件" }));
+    const row = screen.getByRole("treeitem", { name: "新建文件" });
+    expect(row.style.getPropertyValue("--tree-depth")).toBe("1");
+    expect(row).toHaveAttribute("aria-level", "2");
+    await user.type(within(row).getByRole("textbox"), "end.md{Enter}");
+    expect(await screen.findByRole("treeitem", { name: "end.md" })).toHaveAttribute("aria-level", "2");
   });
 
   it("moves the workspace actions from the header into the title's context menu", async () => {

@@ -56,10 +56,12 @@ Covered flows (real CodeMirror interactions, no reducer calls):
   safely, invalid math remains readable, and caret buffers do not add empty
   lines around display equations
 - a long Unicode search result opens and selects the exact original hit
-- a streamed translation preview leaves the source untouched on cancel.
-  Shorter translation results above the viewport keep the same section onscreen
+- full-window translation progress, top-to-bottom reveal, optional live
+  reading, cancellation, failure, reduced motion and source restoration
+- wheel scrolling in the tree, overflowing tables and editor, plus computed
+  root overscroll policies. Check physical trackpad behavior on macOS
 - find/replace (⌘F panel, replace all) in the current document;
-- welcome page: single-column launch/recent layout at startup and after closing `欢迎.md`, five-item recent limit, native 更多… disclosure, accent section headings and recent names with compact parent paths, recent-file activation, the persistent 44 px activity rail while the explorer is collapsed, and 1280/1080/680 px layouts without horizontal overflow;
+- welcome page: single-column launch/recent layout at startup and after closing `欢迎.md`, five-item recent limit, native 更多… disclosure, recent names with compact parent paths, recent-file activation, the persistent 44 px activity rail while the explorer is collapsed, and 1280/1080/680 px layouts without horizontal overflow;
 - folder explorer: open folder, expand tree, open a file, collapse/expand;
 - external conflict: dirty tab + disk change → dialog → 保留当前版本;
 - crash recovery: launch draft → 查看源码 → 恢复.
@@ -255,9 +257,14 @@ should keep its requirement and marker. Public builds must have no
    and following equations remain separate. Switch to presentation mode
    and verify the formula is whole and the slide layout settles.
 3. With a test provider, edit a document and translate from the middle.
-   Verify the first visible text, scroll during translation, cancel, and
-   confirm the original selection, undo and redo still work. Change provider
-   settings while the request is pending and verify the old view stays gone.
+   Check that the entire shell blurs while the status, progress meter and
+   actions stay sharp. Once complete, the current viewport should appear
+   from top to bottom without resetting the scroll position. Check focus
+   returns to the original control. Repeat with reduced motion, then with
+   Escape, cancellation and a provider failure. No blur should remain.
+   Choose 边译边读, scroll and switch tabs. Check progress stays inline
+   when returning. Cancel and confirm the original selection, undo and
+   redo still work. Changing providers must discard stale completions.
 4. In a test folder, search for text after an emoji in a BOM/CRLF file.
    Replace the query rapidly and press Enter. Check the highlighted source
    range, then externally replace, edit and delete the file and search again.
@@ -352,7 +359,7 @@ should keep its requirement and marker. Public builds must have no
     relaunch. Tabs, order, active tab, and sidebar reopen. Closing the last
     document returns to the same welcome page; its 最近 section lists the
     first five recent files/folders with the rest behind 更多… (the session
-    keeps up to 10), names and section headings use the accent color, and the
+    keeps up to 10), names and section headings use neutral tones, and the
     secondary text shows a compact parent directory with the home prefix
     shortened to `~` where recognized. The button tooltip and accessible name
     retain the full path. A missing recent entry is removed only after a failed
@@ -366,13 +373,14 @@ should keep its requirement and marker. Public builds must have no
     appearance (toggle it in System Settings while the app runs). Then do a
     visual pass in **both** themes against `docs/screenshots/`:
     - **欢迎页与活动栏**: the welcome page is a single launch/recent column
-      with `Opus`, accent-colored section headings, and no watermark or
+      with `Opus`, neutral section headings, and no watermark or
       duplicate shortcut panel. Launch actions retain the real keyboard
       shortcuts; recent rows have no file icons and show compact parent
       directories. The 44 px activity rail stays at the far left when the
-      explorer is expanded, collapsed, or animating; collapsing the explorer
-      never removes the rail or its settings button. Check the launch/recent
-      column at wide and narrow window sizes.
+      explorer is expanded, collapsed, or animating. Its 18 px 文件 and
+      搜索 icons sit in 36 px controls. Only the visible view has a neutral
+      highlight. Settings stay at the bottom right of the expanded sidebar.
+      Check the launch/recent column at wide and narrow window sizes.
     - **顶部文件标签与资源管理器**: document tabs share the unified top bar,
       aligned to the editor column without covering the activity rail or file
       explorer. The top bar and left panels share the same surface color; there
@@ -384,29 +392,31 @@ should keep its requirement and marker. Public builds must have no
       springs a create button out to its right. Blank top-bar regions drag the
       native window without capturing tab controls. The persistent left explorer shows
       资源管理器, only directories and `.md`/`.markdown` files, and an
-      打开文件夹 entry when empty. Dirty status is violet, conflict red, and
-      missing muted; rows have no inline action buttons, with rename/trash in
-      their right-click menu. The filter begins as a plain option and expands
-      on click; it collapses on blur only when empty.
-    - **头部图标按钮**: the activity rail owns the explorer toggle
-      (panel-left icon) and settings entry; view mode, translation, and
-      presentation actions live in the outline toolbar. Hovering each icon button shows
-      its tooltip (title); both show the accent-tinted focus ring.
-    - **两态视图切换**: 阅读/编辑 toggle via the header icon or ⌘E (there
+      打开文件夹 entry when empty. Dirty status is blue-grey, conflict red,
+      and missing muted. Try creating a file under the last folder. Check
+      long names have tooltips and deep paths leave room for renaming.
+    - **头部图标按钮**: the explorer toggle remains in the titlebar.
+      View mode, translation and presentation stay in the outline toolbar.
+      The outline keeps its neutral current-row fill, with stronger parent
+      headings. Following a heading must respect collapsed branches. At
+      120 px width, check level-six titles and all five toolbar controls.
+    - **两态视图切换**: 阅读/编辑 toggle via the outline toolbar or ⌘E (there
       is no source mode); 阅读 renders fully and rejects typing, 编辑
       restores live preview with marker hiding.
-    - **侧栏拖拽调宽**: dragging the divider between sidebar and editor
-      (role=separator) resizes the sidebar within 200–480 px; the handle
-      also responds to arrow keys; the width persists.
+    - **侧栏拖拽调宽**: drag the sidebar slider and try its arrow keys.
+      Check the 320 px editor minimum, the width cap and persistence.
     - **行距与公式间距**: body text uses the tightened line height
       (`--editor-line-height` 1.5) and block formulas sit closer to their
       surrounding paragraphs (`.katex-display` margin 0.25 em) — no large
       gaps above/below display math.
-    - **滚动隔离**: scrolling the sidebar to its end does not scroll the
-      editor and vice versa (overscroll-behavior: contain on both).
+    - **滚动隔离**: drag with two fingers in all four directions over the
+      activity rail, editor edges and empty sidebar. No dark edge should
+      appear and the header should stay still. Scroll a long tree, an
+      outline and the editor vertically, then tabs and a wide table
+      horizontally. Check that blank titlebar areas still move the window.
     - **整体质感**: dividers are low-contrast; dialogs use the large radius
       with a soft shadow over a dimmed backdrop; scrollbars are thin and
-      only darken on hover; keyboard focus shows the accent-tinted ring on
+      only darken on hover; keyboard focus shows the neutral ring on
       every interactive control.
 20. **Reduced motion**: enable System Settings → Accessibility → Display →
     Reduce Motion. Sidebar/dialog/state transitions lose nonessential

@@ -188,6 +188,8 @@ export const translationSettingsSignature = (
 export type TranslationViewState =
   | {
       readonly phase: "translating";
+      /** The reader dismissed full-window progress for this run only. */
+      readonly compact?: true;
       /** Temporary progress-bar excerpt. Never displayed as document text. */
       readonly preview?: string;
       /** Partial translation shown while chunks are still in flight. */

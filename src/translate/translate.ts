@@ -11,8 +11,8 @@
  * pending batch nearest the units it overlaps, so the visible screen
  * translates first, nearby chunks prefetch, and the rest drains in the
  * background. Failed requests are retried with a short backoff and aborts
- * never retry. Interactive runs publish the latest validated text once per
- * frame. Other callers can observe each completed unit.
+ * never retry. Interactive runs coalesce notifications per frame and can
+ * defer joining the document until it will actually be displayed.
  */
 import type { DocumentPort, TranslateSegmentsOptions } from "../document/DocumentPort";
 import { hasTranslatableLetters, isLikelyTargetLanguage } from "./languageGuess";
@@ -149,18 +149,16 @@ const spansForChunk = (
     : spans.filter((span) => present.has(span.index));
 };
 
-/**
- * A completed portion of the translation: `text` is the document with the
- * finished units translated and everything still in flight left as the
- * original text, so it is always the best current approximation of the final
- * result.
- */
-export interface TranslationPartial {
-  readonly text: string;
-  /** Units whose results are already included in `text`. */
+export interface TranslationCounts {
+  /** Units completed so far, including skipped or reused units. */
   readonly completedBatches: number;
   /** Total units this document was subdivided into. */
   readonly totalBatches: number;
+}
+
+export interface TranslationPartial extends TranslationCounts {
+  /** Completed units are translated. In-flight units keep the original text. */
+  readonly text: string;
 }
 
 /** A half-open character range [from, to) of the displayed text. */
@@ -189,6 +187,9 @@ export interface TranslateDocumentOptions {
   readonly onPreview?: (text: string) => void;
   /** Per unit by default. Interactive callers get snapshots at most once per frame. */
   readonly onPartial?: (partial: TranslationPartial) => void;
+  /** Counts alone do not require a full join. While the run is active,
+   * readText returns the latest verified text when a reader needs it. */
+  readonly onProgress?: (counts: TranslationCounts, readText: () => string) => void;
   /** Maximum concurrent translateSegments calls; defaults to 10. */
   readonly concurrency?: number;
   /**
@@ -271,7 +272,7 @@ export async function translateDocument(
   text: string,
   options: TranslateDocumentOptions = {},
 ): Promise<string> {
-  const { signal, onPartial, interactive = false } = options;
+  const { signal, onPartial, onProgress, interactive = false } = options;
   let cancelFrame: (() => void) | undefined;
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
   const large = interactive && text.length >= 256 * 1024;
@@ -379,22 +380,23 @@ export async function translateDocument(
       return reassembleTranslation(segments, segmentTexts);
     };
 
-    const emitPartial = (): void => {
+    const emitProgress = (): void => {
       cancelFrame = undefined;
-      if (!onPartial || runController.signal.aborted) return;
-      onPartial({ text: assemble(), completedBatches, totalBatches });
+      if (runController.signal.aborted) return;
+      onProgress?.({ completedBatches, totalBatches }, assemble);
+      onPartial?.({ text: assemble(), completedBatches, totalBatches });
     };
 
     const completeUnit = (): void => {
       completedBatches++;
-      if (!onPartial) return;
-      if (!interactive) return emitPartial();
+      if (!onPartial && !onProgress) return;
+      if (!interactive) return emitProgress();
       if (cancelFrame || completedBatches === totalBatches) return;
       if (typeof requestAnimationFrame === "function") {
-        const frame = requestAnimationFrame(emitPartial);
+        const frame = requestAnimationFrame(emitProgress);
         cancelFrame = () => cancelAnimationFrame(frame);
       } else {
-        const timer = setTimeout(emitPartial, 16);
+        const timer = setTimeout(emitProgress, 16);
         cancelFrame = () => clearTimeout(timer);
       }
     };

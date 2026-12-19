@@ -53,7 +53,7 @@
   height: 100%;
   display: flex;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar) transparent;
 }
@@ -95,7 +95,7 @@
   overflow: visible;
   font-family: var(--editor-body-font);
   line-height: var(--editor-line-height);
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 .presentation-slide-host .cm-content {

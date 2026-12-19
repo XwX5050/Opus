@@ -122,10 +122,17 @@ Large preparations periodically yield so cancellation can take effect.
 The first single-segment request without placeholders can deliver a preview
 through a Tauri channel. SSE previews contain up to 64 Unicode characters of
 assistant output and are spaced at least 80 ms apart. React displays them as
-plain text in the progress bar. Buffered JSON responses still work without
-previews. The editor receives verified results at most once per animation
-frame, followed by the complete result. The preview never enters the save,
-recovery or translation cache paths.
+plain text in the progress view. Buffered JSON responses still work without
+previews. The preview never enters the save, recovery or translation cache paths.
+
+Full-window progress keeps the original editor still. The scheduler sends
+counts at most once per animation frame and defers joining completed units
+until needed. Choosing 边译边读 materializes the latest partial immediately
+and resumes live text updates. The read callback is released at the end of
+the run. The normal completion animation moves one soft-edged overlay down
+the viewport, independent of document length. It does not move the editor
+or add per-line animation. A cache hit that finishes before the entrance
+completes skips the reveal, as do reduced motion and inline progress.
 
 Compare time to the first preview, first translated paragraph and completion
 separately. A local streaming server can test the order without a paid API.

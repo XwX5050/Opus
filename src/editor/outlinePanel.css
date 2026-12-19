@@ -7,9 +7,23 @@
   background: var(--surface-active);
 }
 
+/* Keep row heights stable as the current location changes. */
+.outline-tree-row[data-level="1"] .outline-heading-button {
+  font-size: var(--font-ui-size-large);
+  font-weight: 600;
+}
+
+.outline-tree-row[data-level="2"] .outline-heading-button {
+  font-weight: 500;
+}
+
+.outline-tree-row:where([data-level="3"], [data-level="4"], [data-level="5"], [data-level="6"]) .outline-heading-button {
+  color: var(--text-muted);
+}
+
 .outline-tree-row.outline-heading-active .outline-heading-button {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* The current heading sits inside a collapsed branch: its row is not
@@ -17,9 +31,10 @@
    instead of force-expanding the tree. */
 .outline-tree-row[data-current-ancestor="true"]
   .outline-disclosure[aria-expanded="false"] {
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .outline-tree-row[data-current-ancestor="true"] .outline-heading-button {
   color: var(--text-primary);
+  font-weight: 600;
 }

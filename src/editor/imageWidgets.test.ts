@@ -1,4 +1,5 @@
 import { markdown } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
@@ -18,12 +19,17 @@ const environment = (documentPath: string | null = "/notes/a.md"): ImageWidgetEn
   resolveLocalUrl: fakeResolve,
 });
 
-const createState = (doc: string, anchor = doc.length) =>
-  EditorState.create({
+const createState = (doc: string, anchor = doc.length) => {
+  const state = EditorState.create({
     doc,
     selection: EditorSelection.create([EditorSelection.cursor(anchor)]),
     extensions: [markdown({ extensions: [GFM] })],
   });
+  // These planner tests have no EditorView to resume a time-sliced parse.
+  // Publish the complete tree even when a busy worker lost its first slice.
+  ensureSyntaxTree(state, state.doc.length, 5000);
+  return state.update({}).state;
+};
 
 const views: EditorView[] = [];
 

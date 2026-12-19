@@ -68,13 +68,13 @@ describe("panel width limits", () => {
   });
 
   it("caps a panel at the window fraction, the maximum and the layout room", () => {
-    // 1024: 50% is 512, the layout room with no other panel is 668.
+    // 1024: 50% is 512, the layout room with no other panel is 660.
     expect(panelMaxWidth(1024, 0)).toBe(512);
-    // With a 300px outline open, only 368px remain.
+    // With a 300px outline open, only 360px remain.
     expect(panelMaxWidth(1024, 300)).toBe(
       1024 - SHELL_ACTIVITY_RAIL_WIDTH - EDITOR_MIN_WIDTH - 300,
     );
-    // 680: 50% is 340, but the editor floor leaves 324 for a lone panel.
+    // 680: 50% is 340, but the editor floor leaves 316 for a lone panel.
     expect(panelMaxWidth(680, 0)).toBe(
       680 - SHELL_ACTIVITY_RAIL_WIDTH - EDITOR_MIN_WIDTH,
     );
@@ -108,7 +108,7 @@ describe("resolvePanelDisplayWidths", () => {
   it("keeps both preferred widths when they fit", () => {
     const display = resolvePanelDisplayWidths(snapshot());
     expect(display).toEqual({
-      room: 844,
+      room: 836,
       sidebarVisible: true,
       sidebarWidth: 260,
       outlineVisible: true,

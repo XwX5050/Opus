@@ -25,7 +25,7 @@ import { EDITOR_PREFERENCE_LIMITS } from "../theme/preferences";
  * they are clamped so the editor always keeps at least `EDITOR_MIN_WIDTH`.
  */
 
-export const SHELL_ACTIVITY_RAIL_WIDTH = 36;
+export const SHELL_ACTIVITY_RAIL_WIDTH = 44;
 
 /**
  * The smallest editor column the shell accepts before it starts reclaiming

@@ -4,6 +4,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
 } from "react";
 import type {
@@ -49,8 +50,8 @@ interface RootMenuState {
   readonly y: number;
 }
 
-/** Pixels of indentation per tree depth level (the create row adds one). */
-const TREE_DEPTH_INDENT_PX = 24;
+const treeRowStyle = (level: number): CSSProperties =>
+  ({ "--tree-depth": level - 1 }) as CSSProperties;
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -356,22 +357,11 @@ export default function FileSidebar({
     ? rows.find((row) => row.entry.path === menu.path)?.entry
     : undefined;
 
-  // Inline create (context-menu "在此新建文件"): the input row sits directly
-  // after the target directory's subtree so it reads as the directory's next
-  // entry. Falls back to the top-level input when the row is filtered out.
+  // Place the field directly below its parent. Its position and focus
+  // survive the first asynchronous listing of an unopened directory,
+  // including when the parent is the last visible entry.
   const createParent = editing?.kind === "create" ? editing.parent : undefined;
-  const createDepth = createParent
-    ? rows.find((row) => row.entry.path === createParent)?.depth
-    : undefined;
-  let createRowIndex = -1;
-  if (createParent !== undefined && createDepth !== undefined) {
-    const folderIndex = rows.findIndex((row) => row.entry.path === createParent);
-    if (folderIndex >= 0) {
-      let end = folderIndex + 1;
-      while (end < rows.length && rows[end].depth > createDepth) end += 1;
-      createRowIndex = end;
-    }
-  }
+  const createInTree = createParent && rows.some((row) => row.entry.path === createParent);
 
   return (
     <div className="sidebar-panel file-sidebar">
@@ -386,7 +376,7 @@ export default function FileSidebar({
           setRootMenu({ x: event.clientX, y: event.clientY });
         }}
       >
-        <strong className="sidebar-title">{root.title}</strong>
+        <strong className="sidebar-title" title={root.title}>{root.title}</strong>
       </div>
       {error && <div role="alert">{error}</div>}
       {[...state.failed]
@@ -404,7 +394,7 @@ export default function FileSidebar({
             </button>
           </div>
         ))}
-      {editing?.kind === "create" && (editing.parent === undefined || createRowIndex < 0) && (
+      {editing?.kind === "create" && !createInTree && (
         <InlineNameInput onCommit={(name) => void commitCreate(name)} onCancel={() => setEditing(null)} />
       )}
       <ul
@@ -414,27 +404,13 @@ export default function FileSidebar({
         data-motion-list="files"
         onKeyDown={onTreeKeyDown}
       >
-        {rows.map((row, index) => {
+        {rows.map((row) => {
           const { entry, depth } = row;
           const isSelected = row === selectedRow;
           const isFocused = row === focusedRow;
           const renaming = editing?.kind === "rename" && editing.path === entry.path;
           return (
             <Fragment key={entry.path}>
-              {index === createRowIndex && (
-                <li
-                  role="treeitem"
-                  aria-label="新建文件"
-                  data-motion-item="file"
-                  className="file-tree-row"
-                  style={{ paddingLeft: ((createDepth ?? 0) + 1) * TREE_DEPTH_INDENT_PX }}
-                >
-                  <InlineNameInput
-                    onCommit={(name) => void commitCreate(name)}
-                    onCancel={() => setEditing(null)}
-                  />
-                </li>
-              )}
               <li
                 role="treeitem"
                 aria-label={entry.name}
@@ -461,7 +437,7 @@ export default function FileSidebar({
                     isDirectory: entry.isDirectory,
                   });
                 }}
-                style={{ paddingLeft: depth * TREE_DEPTH_INDENT_PX }}
+                style={treeRowStyle(depth)}
               >
                 {entry.isDirectory ? (
                   <span
@@ -480,9 +456,25 @@ export default function FileSidebar({
                     onCancel={() => setEditing(null)}
                   />
                 ) : (
-                  <span className="file-tree-name">{entry.name}</span>
+                  <span className="file-tree-name" title={entry.name}>{entry.name}</span>
                 )}
               </li>
+              {entry.path === createParent && (
+                <li
+                  role="treeitem"
+                  aria-label="新建文件"
+                  aria-level={depth + 1}
+                  data-motion-item="file"
+                  className="file-tree-row"
+                  style={treeRowStyle(depth + 1)}
+                >
+                  <span aria-hidden="true" className="file-tree-file-spacer" />
+                  <InlineNameInput
+                    onCommit={(name) => void commitCreate(name)}
+                    onCancel={() => setEditing(null)}
+                  />
+                </li>
+              )}
             </Fragment>
           );
         })}

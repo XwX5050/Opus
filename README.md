@@ -6,7 +6,8 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 
 - Horizontal document tabs with unsaved-change protection and session restore
 - Persistent folder explorer with lazy file-tree loading and saved-content full-text search
-- Persistent activity rail and a VS Code-style two-column welcome page with recent files/folders
+- Persistent file and search controls, a collapsible explorer and a compact recent-files view
+- Document translation with cancellable progress, optional live reading and a read-only translated view
 - Editing and read-only reading modes in one CodeMirror editor
 - Live Markdown rendering, `==highlight==`, syntax-highlighted code, images, and KaTeX formulas
 - Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery

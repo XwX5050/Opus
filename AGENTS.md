@@ -192,9 +192,18 @@ Platform behavior is intentionally different:
   - `InlineNameInput.tsx` is shared by the editable document title and file
     tree. Renaming an unsaved/untitled document routes to Save As; an existing
     file uses `renameDocument`/`rename_document`.
-  - The activity rail is fixed at **36 px** and does not collapse with the
-    explorer. Its top actions are 文件 and 搜索; settings live at the bottom of
-    an expanded sidebar. The explorer toggle remains in the titlebar.
+  - The activity rail stays **44 px** wide, with 18 px icons in 36 px
+    buttons. 文件 and 搜索 use a neutral selection only while their panel
+    is visible. Keep settings at the bottom of the expanded sidebar, the
+    explorer toggle in the titlebar, and document actions in the outline.
+  - The webview root is fixed to the viewport. Use pane-local scrolling
+    with overscroll disabled to keep macOS trackpad gestures from pulling
+    the entire shell beyond its edges. Preserve native titlebar dragging.
+  - `TranslationProgress.tsx` shows progress outside the blurred shell.
+    The completed translation appears from top to bottom at the current
+    reading position. Escape cancels. 边译边读 opts into inline progress
+    and live partial text for the current run. Keep the progress layer
+    subordinate to close, conflict, recovery and settings dialogs.
   - Panel display widths are clamped to preserve a **320 px editor minimum**.
     Narrow windows reclaim the outline first and then the explorer. Runtime
     auto-hiding does not overwrite persisted collapse preferences, and restores
@@ -282,6 +291,8 @@ Platform behavior is intentionally different:
   - `treeReducer.ts` and `FileSidebar.tsx` implement lazy, persistent explorer
     state. Only directories and `.md`/`.markdown` files appear. Keyboard focus
     and the open-document selection are separate state.
+    The list scrolls below fixed headings. Its initial 12 px inset grows
+    by 16 px per level, capped to keep names and inline fields usable.
   - Rename/create/trash operations belong to the shared context menu. The
     backend enforces canonical workspace-root boundaries.
 - **`src/translate/`**
@@ -303,8 +314,9 @@ Platform behavior is intentionally different:
   - Aborts propagate through frontend retry sleeps and a backend `runId`
     cancellation registry. Editing, changing settings, closing a tab, replacing
     a run, or a fatal error aborts obsolete work; stale completions cannot
-    update state. Interactive runs assemble at most one partial per animation
-    frame. The optional single-request SSE preview is plain progress text only.
+    update state. Interactive runs publish counts at most once per animation
+    frame. Only assemble intermediate text when live reading needs it.
+    The optional single-request SSE preview is plain progress text only.
   - Transient failures use bounded backoff. HTTP 429 responses share an AIMD
     governor that lowers effective concurrency and cools down all workers;
     successes gradually restore it. Auth/configuration 4xx failures are not

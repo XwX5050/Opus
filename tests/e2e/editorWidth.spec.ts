@@ -262,8 +262,8 @@ test("keeps the editor floor with a restored 600px explorer at 680px", async ({
   });
 
   await expect(page.locator(".markdown-editor .cm-content")).toBeVisible();
-  // 680 - 36 (activity rail) - 320 (editor floor) = 324px of panel room.
-  await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "324px");
+  // 680 - 44 (activity rail) - 320 (editor floor) = 316px of panel room.
+  await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "316px");
   const metrics = await measureShell(page);
   expect(metrics.editorWidth).toBeGreaterThanOrEqual(320);
   expect(metrics.overflow).toBeLessThanOrEqual(1);
@@ -328,8 +328,8 @@ test("caps a panel drag by the other panel and the editor floor", async ({
   await page.getByRole("button", { name: "展开右侧栏" }).click();
   await expect(page.locator(".outline-rail")).toHaveCSS("width", "300px");
   const resizer = page.getByRole("slider", { name: "调整侧栏宽度" });
-  // 1000 - 36 - 320 (editor) - 300 (outline) = 344px.
-  await expect(resizer).toHaveAttribute("aria-valuemax", "344");
+  // 1000 - 44 - 320 (editor) - 300 (outline) = 336px.
+  await expect(resizer).toHaveAttribute("aria-valuemax", "336");
   const handle = await resizer.boundingBox();
   if (!handle) throw new Error("sidebar resizer not ready");
 
@@ -340,8 +340,8 @@ test("caps a panel drag by the other panel and the editor floor", async ({
   });
   await page.mouse.up();
 
-  await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "344px");
-  await expect(resizer).toHaveAttribute("aria-valuemax", "344");
+  await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "336px");
+  await expect(resizer).toHaveAttribute("aria-valuemax", "336");
   const metrics = await measureShell(page);
   expect(metrics.editorWidth).toBeGreaterThanOrEqual(320);
   expect(metrics.editorWidth).toBeLessThanOrEqual(321);
@@ -362,7 +362,7 @@ test("keeps a manually opened 600px outline inside the editor floor", async ({
 
   await expect(page.locator(".markdown-editor .cm-content")).toBeVisible();
   await page.getByRole("button", { name: "展开右侧栏" }).click();
-  await expect(page.locator(".outline-rail")).toHaveCSS("width", "324px");
+  await expect(page.locator(".outline-rail")).toHaveCSS("width", "316px");
   // Opening the outline made the explorer give way.
   await expect(page.locator(".sidebar-toggle")).toHaveAttribute(
     "aria-expanded",
@@ -503,6 +503,36 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
   await expect(activeHeadingRow).toBeVisible();
   // The first active row now appears on demand and transitions to its color.
   await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(57, 59, 68)");
+});
+
+test("leaves text visible in a six-level outline at the minimum panel width", async ({ page }) => {
+  const path = "/docs/deep.md";
+  const text = Array.from({ length: 6 }, (_, i) =>
+    "#".repeat(i + 1) + " Section " + (i + 1),
+  ).join("\n\n");
+  await seed(page, {
+    files: [{ path, text }],
+    session: { ...sessionWith(path), outline: { width: 120 }, theme: "light" },
+  });
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await expect(page.locator(".outline-rail")).toHaveCSS("width", "120px");
+  const outline = page.getByRole("tree", { name: "文档大纲" });
+  const first = outline.getByRole("treeitem", { name: "Section 1" });
+  const last = outline.getByRole("treeitem", { name: "Section 6" });
+  await expect(first).toHaveCSS("font-weight", "600");
+  await expect(first.locator("..")).toHaveCSS("background-color", "rgb(226, 226, 232)");
+  await expect(last).toHaveAttribute("title", "Section 6");
+  expect(await last.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(32);
+  expect(await outline.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const toolbar = page.locator(".outline-toolbar");
+  await expect(toolbar.locator("button")).toHaveCount(5);
+  expect(await toolbar.evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    return [...el.querySelectorAll("button")].every((button) => {
+      const rect = button.getBoundingClientRect();
+      return rect.width >= 32 && rect.left >= bounds.left && rect.right <= bounds.right;
+    });
+  })).toBe(true);
 });
 
 test("resizes the reading column with hover-revealed edge handles, persists, and resets on double-click", async ({

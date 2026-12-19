@@ -23,8 +23,7 @@ const replaceEditorText = (text: string) => {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
 };
 
-// The activity rail is the shell's only settings entry; it stays reachable
-// whether or not the explorer is open or collapsed.
+// Settings stay in the expanded sidebar. Only file and search live on the rail.
 const activityRail = () =>
   screen.getByRole("navigation", { name: "活动栏" });
 const sidebarSettingsButton = () =>
@@ -94,6 +93,32 @@ describe("accessibility: roles and names", () => {
     expect(activityRail()).toHaveAttribute("data-sidebar-collapsed", "false");
     await user.click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(activityRail()).toHaveAttribute("data-sidebar-collapsed", "true");
+  });
+
+  it("marks only the visible activity and restores search when clicked from a collapsed rail", async () => {
+    const user = userEvent.setup();
+    render(<AppShell port={new MemoryDocumentPort(new Map(), {
+      workspace: { path: "/notes", title: "notes" },
+    })} />);
+    await user.click(screen.getByRole("button", { name: "打开文件夹" }));
+    const files = within(activityRail()).getByRole("button", { name: "文件" });
+    const search = within(activityRail()).getByRole("button", { name: "搜索" });
+    expect(files).toHaveAttribute("aria-pressed", "true");
+    expect(search).toHaveAttribute("aria-pressed", "false");
+    await user.click(search);
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(search).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(search).toHaveAttribute("aria-pressed", "false");
+    await user.click(search);
+    expect(search).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("combobox", { name: "工作区全文搜索" })).toHaveFocus();
+    await user.click(files);
+    expect(files).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tree")).toBeVisible();
+    await user.click(files);
+    expect(screen.getByRole("dialog", { name: "文件" })).toBeVisible();
   });
 
   it("exposes tabs with names, selection state and a labelled panel", async () => {
@@ -168,8 +193,8 @@ describe("accessibility: roles and names", () => {
     expect(outline).toHaveAttribute("aria-valuenow", "300");
     expect(outline).toHaveAttribute("aria-valuemin", "120");
     // The cap reserves the 260px explorer, the activity rail and the 320px
-    // editor floor: 1024 - 36 - 260 - 320 = 408px.
-    expect(outline).toHaveAttribute("aria-valuemax", "408");
+    // editor floor: 1024 - 44 - 260 - 320 = 400px.
+    expect(outline).toHaveAttribute("aria-valuemax", "400");
   });
 
   it("exposes the workspace tree with a name and levelled items", async () => {
@@ -544,6 +569,15 @@ describe("accessibility: stylesheet guarantees", () => {
     }
   });
 
+  it("keeps text accents legible in both themes, including on selected rows", () => {
+    for (const theme of [0, 1] as const) {
+      for (const surface of ["canvas", "surface", "surface-panel", "surface-hover", "surface-active"]) {
+        expect(contrastRatio(tokenHex("accent", theme), tokenHex(surface, theme)))
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it("separates context-menu groups with a hairline", () => {
     expect(appCss).toMatch(
       /\.context-menu-separator\s*\{[^}]*height:\s*1px;[^}]*background:\s*var\(--divider\);/s,
@@ -633,16 +667,16 @@ describe("accessibility: stylesheet guarantees", () => {
     expect(appCss).toMatch(/\.sidebar-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
   });
 
-  it("keeps a fixed 36px activity rail outside the collapsing sidebar", () => {
+  it("keeps a fixed 44px activity rail outside the collapsing sidebar", () => {
     expect(appCss).toMatch(
       /\.activity-rail\s*\{[^}]*width:\s*var\(--activity-rail-width\);[^}]*height:\s*100%;/s,
     );
-    expect(tokensCss).toMatch(/--activity-rail-width:\s*36px;/);
+    expect(tokensCss).toMatch(/--activity-rail-width:\s*44px;/);
     expect(appCss).toMatch(
       /\.sidebar-settings-row\s*\{[^}]*margin-top:\s*auto;/s,
     );
     expect(appCss).toMatch(
-      /\.activity-rail-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*transparent;/s,
+      /\.activity-rail-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);/s,
     );
     expect(appCss).not.toMatch(/\.sidebar-footer\s*\{/);
     expect(appCss).not.toMatch(/\.settings-fab\s*\{/);
@@ -788,7 +822,7 @@ describe("accessibility: stylesheet guarantees", () => {
       /\.outline-icon-button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
     );
     expect(appCss).toMatch(
-      /\.outline-tree-group\s*\{[^}]*padding-left:\s*var\(--space-4\);/s,
+      /\.outline-tree-group\s*\{[^}]*padding-left:\s*min\(8%, var\(--space-4\)\);/s,
     );
     expect(appCss).toMatch(
       /\.outline-disclosure span\s*\{[^}]*transform:\s*rotate\(0deg\);[^}]*transition:\s*transform var\(--transition-fast\);/s,
@@ -807,9 +841,9 @@ describe("accessibility: stylesheet guarantees", () => {
     );
   });
 
-  it("uses a neutral pill with an accent glyph to highlight active outline modes", () => {
+  it("uses a neutral pill with a strong glyph to highlight active outline modes", () => {
     expect(appCss).toMatch(
-      /\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);[^}]*color:\s*var\(--accent\);/s,
+      /\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);[^}]*color:\s*var\(--text-primary\);/s,
     );
     expect(appCss).toMatch(
       /\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]:hover,[^}]*\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]:active\s*\{[^}]*background:\s*var\(--surface-active\);/s,

@@ -2202,9 +2202,7 @@ describe("useAppController translations", () => {
     expect(port.pending[0].segments).toHaveLength(8);
     expect(port.pending[1].segments).toHaveLength(8);
 
-    // The first batch lands: the translating state carries the partial with
-    // the first four paragraphs translated and the rest still original, plus
-    // per-unit progress (8 of 16 units).
+    // The first batch only needs counts while the window is blurred.
     await act(async () => {
       port.pending[0].resolve(port.pending[0].segments.map(pseudoTranslate));
     });
@@ -2215,8 +2213,11 @@ describe("useAppController translations", () => {
         totalBatches: 16,
       }),
     );
+    expect(hook.result.current.translationOf(id)?.state).not.toHaveProperty("translatedText");
+    act(() => hook.result.current.minimizeTranslation(id));
     const partial = hook.result.current.translationOf(id)!.state;
     if (partial.phase !== "translating") throw new Error("unreachable");
+    expect(partial.compact).toBe(true);
     expect(partial.translatedText).toBe(
       paras.slice(0, 4).map(pseudoTranslate).join("\n") +
         "\n" +

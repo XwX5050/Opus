@@ -162,7 +162,7 @@ export function useAppController(
   const [translationSettings, setTranslationSettingsState] =
     useState<TranslationSettings>(DEFAULT_TRANSLATION_SETTINGS);
   const {
-    translations, translationsRef, translationOf, toggleTranslation,
+    translations, translationsRef, translationOf, toggleTranslation, minimizeTranslation,
     setTranslationViewportProvider, dropTranslation,
   } = useTabTranslations(port, state, stateRef, translationSettings, setError);
   const [recoveryDrafts, setRecoveryDrafts] =
@@ -1344,6 +1344,7 @@ export function useAppController(
     translationOf,
     setTranslationViewportProvider,
     toggleTranslation,
+    minimizeTranslation,
     dismissTranslationError: dropTranslation,
     viewModes,
     viewModeOf,

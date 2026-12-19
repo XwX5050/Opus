@@ -48,6 +48,10 @@
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
+.workspace-search-dedicated .workspace-search-list {
+  padding-inline: 0;
+}
+
 .workspace-search .workspace-search-group {
   display: grid;
   gap: var(--space-0-5);
@@ -89,6 +93,8 @@
   text-overflow: ellipsis;
   vertical-align: bottom;
   direction: rtl;
+  /* Preserve the space immediately before a match. */
+  white-space: pre;
 }
 
 .workspace-search .workspace-search-line mark.workspace-search-hit {
@@ -172,8 +178,7 @@
   text-underline-offset: 2px;
 }
 
-/* Neutral chip: 12px copy needs >= 4.5:1 on its own fill, and the violet
-   accent-soft pair could not deliver that on the selected row. */
+/* Keep small shortcut labels legible on the selected row. */
 .file-switcher-dialog .file-switcher-option-badge {
   flex-shrink: 0;
   padding: 0 var(--space-1);

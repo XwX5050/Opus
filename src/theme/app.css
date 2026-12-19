@@ -4,8 +4,8 @@
  * driven entirely by `[data-theme]` on <html> (see useTheme).
  *
  * Visual language: Obsidian-inspired restraint — low-contrast dividers,
- * quiet ghost controls that gain a surface on hover, and a single violet
- * accent reserved for selection, focus and dirty state.
+ * quiet ghost controls that gain a surface on hover, and neutral selection
+ * states shared across navigation, the file tree and the outline.
  */
 
 *,
@@ -14,12 +14,17 @@
   box-sizing: border-box;
 }
 
+/* The window itself must never scroll. A trackpad can pull even a
+ * viewport-sized page past its edges in WKWebView. Each pane owns its
+ * scrolling, including the horizontal regions inside the editor. */
 html,
 body,
 #root {
   margin: 0;
   padding: 0;
-  min-height: 100vh;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {
@@ -445,8 +450,7 @@ input[type="number"]::-webkit-inner-spin-button {
   color: var(--text-primary);
 }
 
-/* Document actions live in the outline toolbar; pressed states keep a neutral
-   pill with a restrained accent icon glyph instead of a full purple wash. */
+/* Document actions stay in the outline toolbar. */
 .outline-document-actions {
   display: flex;
   align-items: center;
@@ -457,7 +461,7 @@ input[type="number"]::-webkit-inner-spin-button {
 .outline-toolbar .icon-button.view-mode-toggle[aria-pressed="true"],
 .outline-toolbar .icon-button.presentation-toggle[aria-pressed="true"] {
   background: var(--surface-active);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .outline-toolbar .icon-button.translate-toggle[aria-pressed="true"]:hover,
@@ -604,9 +608,23 @@ input[type="number"]::-webkit-inner-spin-button {
   min-height: 0;
 }
 
-.sidebar-section-header {
+/* Let the tree own its scrolling even with a long list of files. The
+ * explorer and workspace headings remain in place above it. */
+#sidebar-files-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sidebar-section-header,
+.workspace-search-title h2 {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin: 0;
   background: transparent;
-  border-color: transparent;
+  border: 0;
   color: var(--text-muted);
   font-size: var(--font-ui-size-small);
   font-weight: 600;
@@ -647,7 +665,7 @@ input[type="number"]::-webkit-inner-spin-button {
   scroll-padding-inline: calc(var(--radius-panel) + var(--radius-large)) var(--space-3);
   overflow-x: auto;
   overflow-y: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   scroll-snap-type: inline proximity;
   scrollbar-width: none;
   -webkit-app-region: drag;
@@ -863,7 +881,7 @@ input[type="number"]::-webkit-inner-spin-button {
   flex-direction: column;
   width: var(--activity-rail-width);
   height: 100%;
-  padding: var(--space-1) 0;
+  padding: var(--space-2) 0;
   background: var(--surface-panel);
 }
 
@@ -886,18 +904,13 @@ input[type="number"]::-webkit-inner-spin-button {
 .activity-rail-top {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--space-1);
 }
 
-.activity-rail-button {
-  width: 32px;
-  height: 32px;
-  margin: 0 2px;
-  border-radius: var(--radius-medium);
-}
-
+.activity-rail-button[aria-pressed="true"]:hover:not(:disabled),
 .activity-rail-button[aria-pressed="true"] {
-  background: transparent;
+  background: var(--surface-active);
   color: var(--text-primary);
 }
 
@@ -956,7 +969,7 @@ input[type="number"]::-webkit-inner-spin-button {
   padding: var(--space-3);
   background: var(--surface-panel);
   overflow: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 /* The explorer sections scroll inside the wrapper while the sidebar clips. */
@@ -967,7 +980,7 @@ input[type="number"]::-webkit-inner-spin-button {
   flex-direction: column;
   gap: var(--space-2);
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 /* A centered neutral light marks the drag handle without splitting the
@@ -1060,6 +1073,7 @@ body.sidebar-resizing * {
 
 .outline-sidebar {
   /* Width comes from inline style (draggable, clamped 120–1200px). */
+  container-type: inline-size;
   flex-shrink: 0;
   height: 100%;
   min-height: 0;
@@ -1071,7 +1085,9 @@ body.sidebar-resizing * {
 
 .outline-toolbar {
   min-height: 48px;
+  flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
@@ -1081,6 +1097,20 @@ body.sidebar-resizing * {
 .outline-toolbar .outline-title-button {
   flex-shrink: 0;
   margin-right: auto;
+}
+
+/* The five controls and their insets need 208px in a single row. Keep
+ * document actions together inside the outline as the panel narrows. */
+@container (max-width: 207px) {
+  .outline-toolbar {
+    row-gap: 0;
+  }
+
+  .outline-document-actions {
+    order: 1;
+    flex: 0 0 100%;
+    justify-content: center;
+  }
 }
 
 .outline-icon-button {
@@ -1110,7 +1140,7 @@ body.sidebar-resizing * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   padding: var(--space-2);
 }
 
@@ -1131,7 +1161,8 @@ body.sidebar-resizing * {
 }
 
 .outline-tree-group {
-  padding-left: var(--space-4);
+  /* Leave room for a level-six label even at the 120px panel minimum. */
+  padding-left: min(8%, var(--space-4));
 }
 
 .outline-tree-node {
@@ -1446,7 +1477,7 @@ body.outline-resizing * {
 .markdown-editor .cm-scroller {
   font-family: var(--editor-body-font);
   line-height: var(--editor-line-height);
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 .markdown-editor .cm-line {
@@ -1530,6 +1561,8 @@ body.outline-resizing * {
 
 .cm-live-preview-link {
   color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
 }
 
 .cm-live-preview-quote {
@@ -1564,7 +1597,7 @@ body.outline-resizing * {
 }
 
 .cm-live-preview-list-marker {
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 
 .cm-live-preview-task-checkbox {
@@ -1604,19 +1637,13 @@ body.outline-resizing * {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
   width: 100%;
+  min-width: 0;
   min-height: 0;
   margin: 0;
-  padding: var(--space-3);
+  padding: 0;
   overflow: hidden;
-}
-
-.workspace-search-title h2 {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-ui-size);
-  font-weight: 600;
 }
 
 .workspace-search-dedicated .workspace-search-results {
@@ -1665,6 +1692,7 @@ body.outline-resizing * {
 }
 
 .workspace-search-dedicated .workspace-search-form {
+  margin-inline: var(--space-1);
   border: none;
   background: transparent;
 }
@@ -1696,7 +1724,7 @@ body.outline-resizing * {
   width: min(560px, calc(100vw - var(--space-5)));
   max-height: min(60vh, 560px);
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   border: 1px solid var(--divider);
   border-radius: var(--radius-medium);
   background: var(--surface);
@@ -1782,12 +1810,12 @@ body.outline-resizing * {
 }
 
 .file-switcher-dialog:modal {
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 .file-switcher-dialog::backdrop {
   overflow: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   background: var(--backdrop);
 }
 
@@ -1820,7 +1848,7 @@ body.outline-resizing * {
 .file-switcher-body {
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 .file-switcher-list {
@@ -1894,7 +1922,7 @@ body.outline-resizing * {
 .explorer-empty button {
   justify-self: start;
   min-height: 32px;
-  background: var(--accent);
+  background: var(--accent-strong);
   border-color: transparent;
   color: var(--text-on-accent);
 }
@@ -2002,7 +2030,7 @@ body.outline-resizing * {
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
   min-height: 0;
 }
 
@@ -2224,6 +2252,7 @@ body.outline-resizing * {
   padding: 0 var(--space-2) var(--space-2) 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: none;
   scrollbar-gutter: stable;
 }
 
@@ -2439,6 +2468,11 @@ body.outline-resizing * {
 .md-table-frame {
   width: 100%;
   margin-block: var(--space-3);
+}
+
+.md-table-scroll,
+.md-math-block {
+  overscroll-behavior-x: none;
 }
 
 .md-table-scroll {

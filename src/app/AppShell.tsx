@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
@@ -42,6 +42,7 @@ import {
 } from "./icons";
 import SettingsDialog from "./SettingsDialog";
 import TabList from "./TabList";
+import TranslationProgress from "./TranslationProgress";
 import WelcomeScreen from "./WelcomeScreen";
 import WorkspaceSearch from "./WorkspaceSearch";
 import { useSearchNavigation } from "./useSearchNavigation";
@@ -126,7 +127,7 @@ export interface AppShellProps {
    * Renders the file-action text buttons (新建/打开文件/打开文件夹/另存为)
    * in the header. Browser shells have no native menu bar and keep them;
    * production moves those actions into the macOS menu instead. Settings
-   * never live here: the activity rail owns the shell's only entry.
+   * stay at the bottom of the expanded sidebar.
    */
   fileActionsInHeader?: boolean;
   /**
@@ -370,6 +371,8 @@ export default function AppShell({
     outlineOpen,
   });
   const sidebarPanelVisible = panelDisplay.sidebarVisible;
+  const filesVisible = sidebarPanelVisible && sidebarView === "files";
+  const searchVisible = sidebarPanelVisible && sidebarView === "search";
   // Window-width guard: a narrow window reclaims the outline first and then
   // the explorer so the reading column never drops below a usable width.
   // Wide persisted panel preferences are displayed clamped by the resolver
@@ -909,12 +912,14 @@ export default function AppShell({
     };
   }, [presenting]);
   const activeTranslation = controller.translationOf(active?.id);
-  // The partial translation shown while batches are still in flight; absent
-  // until the first batch completes, after which the editor follows it.
-  const translatingPartial =
-    activeTranslation?.state.phase === "translating"
-      ? activeTranslation.state.translatedText
-      : undefined;
+  const translationProgress = activeTranslation?.state.phase === "translating"
+    ? activeTranslation.state
+    : null;
+  // Keep the source still behind the blur. Only live reading needs the
+  // intermediate text, syntax trees, outline and scroll measurements.
+  const translatingPartial = translationProgress?.compact
+    ? translationProgress.translatedText
+    : undefined;
   // A translation on screen — finished or partial — freezes the editor:
   // value is the (partial) translated text, the view mode is forced to
   // reading, and save/change are no-ops.
@@ -923,18 +928,13 @@ export default function AppShell({
     activeTranslation.visible === true;
   const translationShown = translationReady || translatingPartial !== undefined;
   let translationLabel = "翻译文档";
-  if (activeTranslation?.state.phase === "translating") translationLabel = "取消翻译";
+  if (translationProgress) translationLabel = "取消翻译";
   else if (translationReady) translationLabel = "显示原文";
   else if (activeTranslation?.state.phase === "ready") translationLabel = "显示译文";
   // While the outline is collapsed, the reading/translation state would be
   // invisible (both controls live in the outline toolbar). A slim status bar
   // above the editor keeps the state visible and offers an exit action.
-  const editorStateAction =
-    activeTranslation?.state.phase === "translating"
-      ? "取消翻译"
-      : translationReady
-        ? "显示原文"
-        : "返回编辑";
+  const editorStateAction = translationReady ? "显示原文" : "返回编辑";
   const showEditorStateBar = Boolean(
     active && !outlineOpen && (translationShown || viewMode === "reading"),
   );
@@ -1057,6 +1057,8 @@ export default function AppShell({
   const anyDialogOpen = Boolean(
     closing || saveErrorOpen || recoveryOpen || conflictTab || settingsOpen || updateOpen,
   );
+  const showTranslationProgress =
+    activeTranslation?.visible && !anyDialogOpen && !fileSwitcherOpen && !presenting;
   // The app-wide alert channel. A missing translation key is a setup hint,
   // not a failure: it gets a quieter accent tone and a direct settings action.
   const alertMessage = renameError ?? controller.error ?? externalError;
@@ -1805,7 +1807,9 @@ export default function AppShell({
     controller.state.tabs.length,
   ]);
 
-  useEffect(() => {
+  // Move focus as the background becomes inert. A passive effect can
+  // leave keyboard input on the editor for the first frame of a dialog.
+  useLayoutEffect(() => {
     if (closing) {
       if (!previousFocusRef.current) {
         previousFocusRef.current = document.activeElement as HTMLElement | null;
@@ -1935,6 +1939,7 @@ export default function AppShell({
       ref={shellRef}
       tabIndex={-1}
       className="app-shell"
+      data-translating={showTranslationProgress && translationProgress && !translationProgress.compact ? "true" : undefined}
       data-motion-shell="true"
       onKeyDown={onShellKeyDown}
       onContextMenu={openShellContextMenu}
@@ -2090,10 +2095,12 @@ export default function AppShell({
               type="button"
               className="icon-button activity-rail-button"
               aria-label="文件"
-              title="文件"
-              aria-haspopup="dialog"
+              title={filesVisible ? "切换或创建文件" : "文件"}
+              aria-controls="app-sidebar"
+              aria-pressed={filesVisible}
+              aria-haspopup={filesVisible ? "dialog" : undefined}
               onClick={() => {
-                if (sidebarView !== "files" || !sidebarPanelVisible) {
+                if (!filesVisible) {
                   setSidebarView("files");
                   revealSidebarPanel();
                 } else {
@@ -2101,7 +2108,7 @@ export default function AppShell({
                 }
               }}
             >
-              <FileTextIcon size={16} />
+              <FileTextIcon size={18} />
             </button>
             {sidebarAvailable && (
               <button
@@ -2109,14 +2116,14 @@ export default function AppShell({
                 className="icon-button activity-rail-button"
                 aria-label="搜索"
                 title="搜索"
-                aria-pressed={sidebarView === "search"}
+                aria-pressed={searchVisible}
                 aria-controls="app-sidebar"
                 onClick={() => {
-                  setSidebarView((current) => current === "search" ? "files" : "search");
+                  setSidebarView(searchVisible ? "files" : "search");
                   revealSidebarPanel();
                 }}
               >
-                <SearchIcon size={16} />
+                <SearchIcon size={18} />
               </button>
             )}
           </div>
@@ -2146,7 +2153,7 @@ export default function AppShell({
                 port={port}
                 workspace={controller.workspace}
                 dedicated
-                autoFocus
+                autoFocus={searchVisible}
                 onOpenResult={search.openResult}
               />
             ) : (
@@ -2303,7 +2310,7 @@ export default function AppShell({
                 {translationShown ? "正在查看译文" : "阅读模式"}
               </span>
             </button>
-            {activeTranslation?.state.phase !== "translating" && (
+            {!translationProgress && (
               <button
                 type="button"
                 className="editor-state-exit"
@@ -2344,26 +2351,14 @@ export default function AppShell({
             </button>
           </div>
         )}
-        {active && activeTranslation?.state.phase === "translating" && (
-          <div role="status" className="translation-banner">
-            <span className="translation-banner-text">
-              {activeTranslation.state.completedBatches !== undefined &&
-              activeTranslation.state.totalBatches !== undefined
-                ? `正在翻译… (${activeTranslation.state.completedBatches}/${activeTranslation.state.totalBatches})`
-                : "正在翻译…"}
-            </span>
-            {activeTranslation.state.preview && (
-              <span aria-hidden="true" className="translation-stream-preview">
-                {activeTranslation.state.preview}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => controller.toggleTranslation(active.id)}
-            >
-              取消
-            </button>
-          </div>
+        {active && showTranslationProgress && (
+          <TranslationProgress
+            key={`progress-${active.id}`}
+            progress={translationProgress}
+            targetLanguage={controller.translationSettings.targetLanguage}
+            onCancel={() => controller.toggleTranslation(active.id)}
+            onMinimize={() => controller.minimizeTranslation(active.id)}
+          />
         )}
         {active && activeTranslation?.state.phase === "error" && (
           <div role="status" className="translation-banner">
@@ -2389,7 +2384,7 @@ export default function AppShell({
           <MarkdownEditor
             key={active.id}
             ref={editorRef}
-            translationVisible={translationShown}
+            translationVisible={translationShown || translationProgress !== null}
             searchNavigation={search.navigation}
             onSearchNavigationConsumed={search.consume}
             value={
@@ -2409,12 +2404,7 @@ export default function AppShell({
             }
             onReopenClosed={reopenClosed}
             onToggleReading={() => controller.toggleReading(active.id)}
-            viewMode={
-              translationShown ||
-              activeTranslation?.state.phase === "translating"
-                ? "reading"
-                : viewMode
-            }
+            viewMode={translationShown || translationProgress ? "reading" : viewMode}
             documentPath={active.path}
             saveClipboardImage={withAssetScopeForSavedImage(port, active.id)}
             resolveImageUrl={tauriImagePreviewUrl}

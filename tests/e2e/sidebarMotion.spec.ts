@@ -86,7 +86,7 @@ test("expands the explorer with one transition and no trailing item motion", asy
 
   expectSingleLayoutTransition(frames, 260);
   for (const frame of frames) {
-    expect(Math.abs(frame.headerWidth - 36 - frame.railWidth)).toBeLessThanOrEqual(1);
+    expect(Math.abs(frame.headerWidth - 44 - frame.railWidth)).toBeLessThanOrEqual(1);
   }
 });
 

@@ -93,7 +93,7 @@ test("returns to the same welcome screen after closing 欢迎.md", async ({ page
   await expect(page.getByRole("combobox", { name: "工作区全文搜索" })).toHaveCount(0);
 });
 
-test("keeps the 36px activity rail and adapts the welcome layout at three widths", async ({
+test("keeps the 44px activity rail and adapts the welcome layout at three widths", async ({
   page,
 }) => {
   await seed(page, {
@@ -124,7 +124,7 @@ test("keeps the 36px activity rail and adapts the welcome layout at three widths
           document.documentElement.clientWidth,
       };
     });
-    expect(layout.railWidth).toBe(36);
+    expect(layout.railWidth).toBe(44);
     expect(layout.mainVisible).toBe(true);
     expect(layout.decorationCount).toBe(0);
     expect(layout.horizontalOverflow).toBe(0);
@@ -139,7 +139,7 @@ test("keeps the 36px activity rail and adapts the welcome layout at three widths
   const railWidth = await page
     .locator(".activity-rail")
     .evaluate((rail) => rail.getBoundingClientRect().width);
-  expect(railWidth).toBe(36);
+  expect(railWidth).toBe(44);
   await expect(page.locator(".welcome-main")).toBeVisible();
   await expect(page.getByRole("button", { name: "展开侧栏" })).toBeVisible();
 });
