@@ -228,6 +228,11 @@ Platform behavior is intentionally different:
     visible without account checks. Only the model and its supported
     effort levels appear in the chat. Store the provider, width and
     per-provider model and effort IDs in session preferences.
+  - `ModelPicker.tsx` combines the name and level in one button. Keep
+    `EffortSlider.tsx` on a native range with discrete CLI IDs and a
+    continuous visual thumb during pointer drags. `ModelMenu.tsx` places
+    the model list outside the clipped pane. Escape closes the list before
+    the card. Fixed-budget models go directly to the list.
   - `useModels.ts` queries the selected CLI when chat is visible and
     caches catalogs in memory. Avoid running CLIs on app launch or inside
     settings. Keep metadata requests separate from message turns. Recheck

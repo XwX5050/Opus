@@ -127,7 +127,7 @@ export default function Composer({
           }}>
           <Glyph icon="attach" size={17} />
         </button>
-        <ModelPicker controls={models} dismissReferences={() => setDismissed(true)} />
+        <ModelPicker controls={models} blocked={blocked} dismissReferences={() => setDismissed(true)} />
         <button type="button" className="assistant-send" aria-label={busy ? "停止生成" : "发送"}
           title={busy ? "停止生成 (Esc)" : "发送 (Enter)，换行 (Shift+Enter)"}
           disabled={!busy && !ready} onClick={busy ? onStop : onSend}>

@@ -531,7 +531,8 @@ pub fn assistant_fixture() {
                 println!(
                     "{}",
                     json!({"id":10,"result":{"data":[
-                        {"model":"first","displayName":"First","isDefault":true},
+                        {"model":"first","displayName":"First","isDefault":true,"defaultReasoningEffort":"medium",
+                          "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]},
                         {"model":"second","displayName":"Second","defaultReasoningEffort":"low",
                           "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
                     ]}})

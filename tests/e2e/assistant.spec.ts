@@ -81,7 +81,12 @@ async function send(page: Page, question: string) {
 const railButton = (page: Page) => page.getByRole("navigation", { name: "活动栏" })
   .getByRole("button", { name: "AI 助手", exact: true });
 const modelPicker = (page: Page) => panel(page).getByRole("button", { name: /^选择模型/ });
-const effortPicker = (page: Page) => panel(page).getByRole("button", { name: /^思考程度/ });
+const effortSlider = (page: Page) => panel(page).getByRole("slider", { name: "思考程度" });
+const modelLink = (page: Page) => panel(page).getByRole("button", { name: /^切换模型/ });
+const openModels = async (page: Page) => {
+  if (!await modelLink(page).isVisible()) await modelPicker(page).click();
+  await modelLink(page).click();
+};
 async function choose(page: Page, name: string) {
   await button(page, "设置").click();
   const dialog = page.getByRole("dialog", { name: "设置" });
@@ -327,13 +332,15 @@ test("pins model labels to turns, stores choices per agent and resolves the new 
   expect(await page.evaluate(() => window.modelCalls)).toEqual([]);
   await railButton(page).click();
   await expect(modelPicker(page)).toContainText("Alpha");
-  await expect(effortPicker(page)).toContainText("Medium");
-  await effortPicker(page).click();
-  await page.getByRole("option", { name: "High", exact: true }).click();
-  await send(page, "分析段落");
+  await expect(modelPicker(page)).toContainText("Medium");
   await modelPicker(page).click();
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "Medium");
+  await effortSlider(page).press("ArrowRight");
+  await expect(modelPicker(page)).toContainText("High");
+  await send(page, "分析段落");
+  await openModels(page);
   await page.getByRole("option", { name: "Beta" }).click();
-  await expect(effortPicker(page)).toContainText("Low");
+  await expect(modelPicker(page)).toContainText("Low");
   await finish(page, "这是一份观测记录。");
   await expect(panel(page).locator(".assistant-byline")).toContainText("Alpha");
   await expect(panel(page)).not.toContainText("Codex");
@@ -345,9 +352,9 @@ test("pins model labels to turns, stores choices per agent and resolves the new 
   expect(calls[1]).toMatchObject({ provider:"codex", model:"beta", effort:"low" });
   await choose(page, "Kimi Code");
   await expect(modelPicker(page)).toContainText("K2");
-  await modelPicker(page).click();
+  await openModels(page);
   await page.getByRole("option", { name: "K3", exact: true }).click();
-  await expect(effortPicker(page)).toContainText("Max");
+  await expect(modelPicker(page)).toContainText("Max");
   await send(page, "另一个问题");
   expect(await page.evaluate(() => window.chatCalls[2])).toMatchObject({ provider:"kimi", model:"k3", effort:"max" });
   await finish(page, "只属于这里。", 2);
@@ -356,9 +363,14 @@ test("pins model labels to turns, stores choices per agent and resolves the new 
   await expect(panel(page)).not.toContainText(/Kimi Code|Codex|分析段落/);
   await choose(page, "Codex");
   await expect(modelPicker(page)).toContainText("Beta");
-  await modelPicker(page).click();
+  await openModels(page);
   await page.getByRole("option", { name: "Solo" }).click();
-  await expect(effortPicker(page)).toHaveCount(0);
+  await expect(modelPicker(page)).toHaveText("Solo");
+  await expect(effortSlider(page)).toHaveCount(0);
+  await modelPicker(page).click();
+  await expect(page.getByRole("option", { name: "Beta" })).toBeVisible();
+  await expect(effortSlider(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await send(page, "再试一次");
   expect(await page.evaluate(() => window.chatCalls[3].effort)).toBeUndefined();
   await button(page,"停止生成").click();
@@ -431,13 +443,13 @@ test("shows a failed switch, preserves the previous model and retries from a key
   await expect(panel(page).getByRole("alert")).toContainText("未能切换模型");
   await expect(panel(page)).not.toContainText("secret");
   await expect(modelPicker(page)).toContainText("K2");
-  await modelPicker(page).click();
+  await openModels(page);
   await page.getByRole("option", { name:"K3",exact:true }).click();
   await expect(modelPicker(page)).toContainText("K3");
   await expect(panel(page).getByRole("alert")).toHaveCount(0);
-  await effortPicker(page).click();
+  await expect(effortSlider(page)).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(effortPicker(page)).toBeFocused();
+  await expect(modelPicker(page)).toBeFocused();
 });
 
 test("filters long model catalogs by text and switches to the filtered result", async ({ page }) => {
@@ -474,18 +486,108 @@ test("displays full English reasoning labels even at the minimum chat width", as
   const resize = page.getByRole("slider", { name:"调整助手宽度" });
   for (let i=0; i<5; i++) await resize.press("ArrowRight");
   await expect(panel(page)).toHaveCSS("width","288px");
-  await expect(effortPicker(page)).toContainText("XHigh");
-  const label = effortPicker(page).locator("span");
+  await expect(modelPicker(page)).toContainText("XHigh");
+  const label = modelPicker(page).locator(".assistant-chip-effort");
   expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-  await effortPicker(page).click();
-  await expect(panel(page).getByRole("listbox", {name:"思考程度"}).getByRole("option"))
-    .toHaveText(["Low","Medium","High","XHigh","Max","Ultra"]);
-  for (const name of ["Medium", "Ultra", "XHigh"]) {
-    await page.getByRole("option", { name, exact: true }).click();
-    await expect(effortPicker(page)).toContainText(name);
+  await modelPicker(page).click();
+  const slider = effortSlider(page);
+  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(slider).toHaveAttribute("max", "5");
+  await slider.press("Home");
+  for (const name of ["Low", "Medium", "High", "XHigh", "Max", "Ultra"]) {
+    await expect(slider).toHaveAttribute("aria-valuetext", name);
+    await expect(label).toHaveText(name);
     expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    if (name !== "XHigh") await effortPicker(page).click();
+    if (name !== "Ultra") await slider.press("ArrowRight");
   }
+  await button(page, "恢复默认思考程度").click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await page.keyboard.press("Escape");
   await send(page, "测试档位");
   expect(await page.evaluate(() => window.chatCalls[0].effort)).toBe("xhigh");
+});
+
+test("one chip opens the effort card, supports real dragging, nested model selection and reset", async ({ page }) => {
+  await seed(page);
+  await railButton(page).click();
+  const chip = modelPicker(page);
+  await expect(chip).toContainText("Alpha");
+  await expect(panel(page).locator(".assistant-model-controls > button")).toHaveCount(1);
+  await input(page).fill("保留我的问题");
+  await chip.click();
+  const slider = effortSlider(page);
+  await expect(slider).toBeFocused();
+  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(page.getByRole("listbox", { name: "模型" })).toHaveCount(0);
+  const box = (await slider.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width + 5, y, {steps: 7});
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect(chip).toContainText("High");
+  await slider.click({position:{x:8, y:box.height/2}});
+  await expect(chip).toContainText("Low");
+  await button(page, "恢复默认思考程度").click();
+  await expect(chip).toContainText("Medium");
+  await modelLink(page).click();
+  await expect(slider).toBeVisible();
+  const choices = page.getByRole("listbox", { name: "模型" });
+  await expect(choices).toBeInViewport();
+  await expect(choices.getByRole("option", { name:"Alpha" })).toHaveAttribute("aria-selected","true");
+  await page.keyboard.press("Escape");
+  await expect(choices).toHaveCount(0);
+  await expect(modelLink(page)).toBeFocused();
+  await modelLink(page).press("ArrowRight");
+  await choices.getByRole("option", {name:"Beta"}).click();
+  await expect(modelLink(page)).toContainText("Beta");
+  await expect(slider).toHaveAttribute("max", "1");
+  await expect(slider).toHaveAttribute("aria-valuetext", "Low");
+  await slider.press("End");
+  await expect(chip).toContainText("Medium");
+  await panel(page).locator(".assistant-start h3").click();
+  await expect(slider).toHaveCount(0);
+  await expect(input(page)).toHaveValue("保留我的问题");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+  await input(page).press("Enter");
+  await expect(panel(page)).toContainText("正在回答");
+  expect(await page.evaluate(() => window.chatCalls[0])).toMatchObject({model:"beta",effort:"medium"});
+});
+
+test("the flyout stays in the viewport and clear of the slider at minimum window size", async ({ page }) => {
+  await page.setViewportSize({width:680,height:480});
+  await seed(page, "dark");
+  await railButton(page).click();
+  await openModels(page);
+  const menu = page.getByRole("listbox", { name: "模型" });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(effortSlider(page)).toBeInViewport({ ratio: 1 });
+  const models = (await menu.boundingBox())!;
+  const slider = (await effortSlider(page).boundingBox())!;
+  expect(models.x + models.width).toBeLessThan(slider.x);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(effortSlider(page)).toHaveCount(0);
+  await expect(modelPicker(page)).toBeFocused();
+});
+
+test("thumb follows the pointer between discrete levels then snaps to the chosen level", async ({ page }) => {
+  await seed(page);
+  await railButton(page).click();
+  await modelPicker(page).click();
+  const thumb = page.locator(".effort-thumb");
+  const knob = (await thumb.boundingBox())!;
+  const slider = (await effortSlider(page).boundingBox())!;
+  const center = knob.x + knob.width / 2;
+  const y = knob.y + knob.height / 2;
+  const pointer = center + (slider.width - knob.width) * .15;
+  await page.mouse.move(center, y);
+  await page.mouse.down();
+  await page.mouse.move(pointer, y, {steps:8});
+  const left = await thumb.evaluate(el => el.getBoundingClientRect().left);
+  expect(Math.abs(left + knob.width / 2 - pointer)).toBeLessThan(2);
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "Medium");
+  await page.mouse.up();
+  await expect.poll(async () => Math.abs((await thumb.boundingBox())!.x - knob.x)).toBeLessThan(1);
 });

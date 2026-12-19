@@ -47,7 +47,8 @@ a smaller, workflow-shaped set of scenarios.
 Covered flows (real CodeMirror interactions, no reducer calls):
 
 - `assistant.spec.ts` covers the activity rail, standalone chat, six agent
-  choices in settings, model search, reasoning levels, stale catalog rejection,
+  choices in settings, nested model search, keyboard and pointer control of
+  the snapping effort slider, default reset, focus, stale catalog rejection,
   streaming, cancellation, consent to send the current selection, explicit
   file references, stale edit rejection, IME Enter, read-only behavior,
   independent panel widths, review and single-step undo.
@@ -193,7 +194,12 @@ The six CLI choices are always visible in 设置 → 侧边聊天. Neither launc
 the app nor editing settings starts a CLI. Opening chat reads the selected
 CLI's model metadata. Verify the label, effort choices and keyboard navigation.
 Switch providers quickly while the previous request is pending. Only the
-current list should appear. For an offline test the native test
+current list should appear. Drag between stops, release, then restore the
+default. Open the model submenu and press Escape twice to return to the
+launcher. On WebKit, check that the reset button and model name remain
+clickable when focus briefly moves through the app shell.
+
+For an offline test the native test
 binary starts a second copy of itself with `--opus-assistant-fixture`. The
 dedicated Cargo feature restricts this path to the assistant scenario. It
 exchanges synthetic App Server messages over stdio. No account is required.

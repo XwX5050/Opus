@@ -280,15 +280,19 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
   (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
   const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".assistant-compose textarea"));
-  const pick = async (toggle: string, value: string) => {
-    (await waitFor(() => find(toggle + ":enabled"))).click();
-    const option = await waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('.assistant-picker [role="option"]')]
-      .find(b => b.textContent === value), 5000);
-    option.click();
-    await waitFor(() => find(toggle)?.textContent === value, 5000);
-  };
-  await pick(".assistant-model-button", "Second");
-  await pick(".assistant-effort-button", "High");
+  (await waitFor(() => find(".assistant-model-button:enabled"))).click();
+  (await waitFor(() => find(".effort-model-link"))).click();
+  const option = await waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('.assistant-picker [role="option"]')]
+    .find(b => b.textContent === "Second"), 5000);
+  option.click();
+  await waitFor(() => find(".effort-model-link")?.textContent === "Second", 5000);
+  const slider = await waitFor(() => document.querySelector<HTMLInputElement>('.effort-slider input[type="range"]'));
+  if (slider.getAttribute("aria-valuetext") !== "Low") throw new Error("Wrong model default");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, slider.max);
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => slider.getAttribute("aria-valuetext") === "High", 5000);
+  slider.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await waitFor(() => !slider.isConnected);
   find(".assistant-edit-toggle")!.click();
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION");
   input.dispatchEvent(new Event("input", { bubbles: true }));

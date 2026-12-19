@@ -1,147 +1,163 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import Glyph from "./AssistantGlyph";
-import { effortName } from "./types";
+import EffortSlider from "./EffortSlider";
+import ModelMenu from "./ModelMenu";
+import { effortName, effortStops, type ModelOption } from "./types";
 import type { ModelControls } from "./useModels";
+import "./modelPicker.css";
 
-type Menu = "model" | "effort";
+type Layer = "card" | "preview" | "list" | null;
 
-export default function ModelPicker({ controls, dismissReferences }: {
+export default function ModelPicker({ controls, dismissReferences, blocked }: {
   controls: ModelControls;
   dismissReferences: () => void;
+  blocked: boolean;
 }) {
-  const { label, options, model, choice, loading, failed, selectModel, selectEffort, refresh } = controls;
-  const [menu, setMenu] = useState<Menu | null>(null);
-  const [query, setQuery] = useState("");
+  const { label, model, choice, loading, selectModel, selectEffort, refresh } = controls;
+  const [layer, setLayer] = useState<Layer>(null);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const modelLink = useRef<HTMLButtonElement>(null);
+  const range = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement | null>(null);
+  const hover = useRef<number | undefined>(undefined);
   const id = useId();
-  const levels = model?.efforts ?? [];
-  const level = levels.find(e => e.id === choice?.effort);
-  const levelName = level ? effortName(level) : "Default";
-  const searchable = menu === "model" && options.length > 10;
-  const keyword = query.trim().toLowerCase();
-  const filtered = !searchable || !keyword ? options : options.filter(item =>
-    (item.name + " " + item.id).toLowerCase().includes(keyword));
-  const items = menu === "model" ? filtered :
-    model?.defaultEffort ? levels : [{ id: "", name: "Default" }, ...levels];
-  const selected = menu === "model" ? choice?.model : choice?.effort ?? "";
+  const listId = id + "-models";
+  const stops = useMemo(() => effortStops(model), [model]);
+  const index = Math.max(0, stops.findIndex(stop => stop.id === (choice?.effort ?? "")));
+  const levelName = stops.length ? effortName(stops[index]) : "";
+  const adjustable = stops.length > 1;
+  const expanded = !!layer && !blocked;
+  const listOpen = expanded && (layer === "list" || layer === "preview");
+  const summary = levelName && !loading ? label + " " + levelName : label;
+  const cancelHover = () => window.clearTimeout(hover.current);
+
   const close = () => {
-    setMenu(null);
-    button.current?.focus({ preventScroll: true });
+    cancelHover();
+    setLayer(null);
+    trigger.current?.focus({ preventScroll: true });
+  };
+  const back = () => {
+    if (!adjustable) return close();
+    cancelHover();
+    setLayer("card");
+    modelLink.current?.focus({ preventScroll: true });
+  };
+  const openList = () => {
+    cancelHover();
+    dismissReferences();
+    setLayer("list");
+  };
+  const choose = (next: ModelOption) => {
+    cancelHover();
+    if (next.dynamic || effortStops(next).length > 1) {
+      setLayer("card");
+    } else {
+      close();
+    }
+    selectModel(next);
   };
 
   useEffect(() => {
-    if (!menu) return;
+    if (!expanded) return;
     const outside = (event: Event) => {
-      if (!root.current?.contains(event.target as Node)) setMenu(null);
+      const target = event.target as Node;
+      if (root.current?.contains(target) || popup.current?.contains(target)) return;
+      // WebKit focuses the enclosing tabindex=-1 shell between pointerdown
+      // and click, even for an input[type=range]. The original pointerdown
+      // already handles a real outside click. Do not unmount the control.
+      if (event.type === "focusin" && target.contains(root.current)) return;
+      cancelHover();
+      setLayer(null);
     };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside, true);
     return () => {
+      cancelHover();
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
     };
-  }, [menu]);
+  }, [expanded]);
 
   useLayoutEffect(() => {
-    if (!menu || !popup.current) return;
-    const current = popup.current.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
-      popup.current.querySelector<HTMLButtonElement>('[role="option"]') ??
-      popup.current.querySelector<HTMLButtonElement>("button");
-    (popup.current.querySelector("input") ?? current)?.focus({ preventScroll: true });
-    current?.scrollIntoView?.({ block: "nearest" });
-  }, [menu]);
-
-  const trigger = (type: Menu) => ({
-    "aria-haspopup": "listbox" as const,
-    "aria-controls": menu === type ? id : undefined,
-    "aria-expanded": menu === type,
-    disabled: loading,
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
-      dismissReferences();
-      setQuery("");
-      button.current = event.currentTarget;
-      setMenu(menu === type ? null : type);
-    },
-    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        event.currentTarget.click();
-      }
-    },
-  });
+    if (blocked) { setLayer(null); return; }
+    if (layer !== "card" || loading) return;
+    if (!adjustable) { close(); return; }
+    if (document.activeElement !== modelLink.current) range.current?.focus({ preventScroll: true });
+  }, [layer, loading, adjustable, blocked, model?.id]);
 
   const navigate = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.target instanceof HTMLInputElement) {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.currentTarget.querySelector<HTMLButtonElement>('[role="option"]')?.click();
-        return;
-      }
-      if (event.key === "Home" || event.key === "End") return;
-    }
-    if (event.key === "Escape") {
+    if (expanded && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      close();
-      return;
+      if (listOpen) back();
+      else close();
+    } else if ((event.target === trigger.current || event.target === modelLink.current) &&
+        ["ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      event.preventDefault();
+      openList();
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')];
-    if (!entries.length) return;
-    const index = entries.findIndex(item => item === document.activeElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1 :
-      (Math.max(event.key === "ArrowUp" ? 0 : -1, index) +
-        (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
-    event.preventDefault();
-    entries[next]?.focus();
   };
 
   return (
-    <div className="assistant-model-controls" ref={root}>
-      <button type="button" className="assistant-model-button" {...trigger("model")}
-        aria-label={`选择模型，${label}`} title={label} aria-busy={loading}>
-        <span>{label}</span><Glyph icon="down" size={13} />
+    <div className="assistant-model-controls" ref={root} onKeyDown={navigate}>
+      <button type="button" className="assistant-model-button" ref={trigger}
+        aria-label={`选择模型与思考程度，${summary}`} title={summary}
+        aria-haspopup={adjustable ? "dialog" : "listbox"} aria-expanded={expanded}
+        aria-controls={expanded ? adjustable ? id : listId : undefined}
+        disabled={loading} aria-busy={loading}
+        onClick={() => {
+          if (expanded) { close(); return; }
+          dismissReferences();
+          setLayer(adjustable ? "card" : "list");
+        }}>
+        <Glyph icon="bolt" size={15} />
+        <span className="assistant-chip-model">{label}</span>
+        {levelName && !loading && <span className="assistant-chip-effort">{levelName}</span>}
       </button>
-      {!!levels.length && !loading && (
-        <button type="button" className="assistant-effort-button" {...trigger("effort")}
-          aria-label={`思考程度，${levelName}`} title={`思考程度 · ${levelName}`}>
-          <Glyph icon="effort" size={14} /><span>{levelName}</span><Glyph icon="down" size={12} />
-        </button>
-      )}
-      {menu && (
-        <div className="assistant-menu assistant-picker" ref={popup}
-          data-menu={menu} onKeyDown={navigate}>
-          <div className="assistant-picker-heading">
-            <span>{menu === "model" ? "模型" : "思考程度"}</span>
-            {menu === "model" && (
-              <button type="button" title="刷新模型列表" aria-label="刷新模型列表"
-                onClick={() => { close(); refresh(); }}><Glyph icon="retry" size={14} /></button>
-            )}
-          </div>
-          {searchable && (
-            <input type="search" className="assistant-model-search" placeholder="搜索模型" aria-label="搜索模型"
-              value={query} onChange={event => setQuery(event.target.value)} />
-          )}
-          {searchable && !items.length && <p>没有匹配的模型</p>}
-          {failed === "list" && menu === "model" && <p role="status">未能读取模型列表，可刷新重试。</p>}
-          <div role="listbox" id={id} aria-label={menu === "model" ? "模型" : "思考程度"}>
-            {items.map((item, index) => (
-              <button key={item.id} type="button" role="option" aria-selected={item.id === selected}
-                tabIndex={item.id === selected || (!index && !items.some(row => row.id === selected)) ? 0 : -1}
-                onClick={() => {
-                  close();
-                  if (menu === "model") selectModel(filtered[index]);
-                  else selectEffort(item.id);
-                }}>
-                <span>{menu === "model" ? item.name : effortName(item)}</span>
-                {item.id === selected && <Glyph icon="check" size={15} />}
+      {expanded && adjustable && (
+        <div ref={card} className="assistant-effort-card" role="dialog" id={id}
+          aria-label="模型与思考程度" aria-busy={loading}>
+          <div className="effort-heading">
+            <Glyph icon="bolt" size={17} />
+            <div className="effort-title">
+              <strong>{levelName}</strong>
+              <button type="button" className="effort-model-link" title={label} ref={modelLink}
+                aria-label={`切换模型，${label}`} aria-haspopup="listbox"
+                aria-expanded={listOpen} aria-controls={listOpen ? listId : undefined}
+                disabled={loading} onClick={openList}
+                onPointerEnter={event => {
+                  if (event.pointerType !== "mouse" || layer !== "card" || loading) return;
+                  cancelHover();
+                  hover.current = window.setTimeout(() => setLayer(old => old === "card" ? "preview" : old), 200);
+                }}
+                onPointerLeave={cancelHover}>
+                <span>{label}</span><Glyph icon="right" size={13} />
               </button>
-            ))}
+            </div>
+            <button type="button" title="恢复默认思考程度" className="effort-reset" disabled={loading}
+              aria-label="恢复默认思考程度" onClick={() => {
+                cancelHover();
+                setLayer("card");
+                selectEffort("");
+                range.current?.focus({ preventScroll: true });
+              }}>
+              <Glyph icon="reset" size={17} />
+            </button>
           </div>
+          <EffortSlider stops={stops} index={index} input={range} disabled={loading}
+            onSelect={selectEffort} onInteract={() => {
+              cancelHover();
+              if (listOpen) setLayer("card");
+            }} />
         </div>
+      )}
+      {listOpen && (
+        <ModelMenu id={listId} controls={controls} anchor={adjustable ? card : trigger}
+          popup={popup} nested={adjustable} focus={layer === "list"}
+          onBack={back} onChoose={choose} onRefresh={() => { close(); refresh(); }} />
       )}
     </div>
   );

@@ -1,0 +1,284 @@
+/* The launcher and card share the editor's cool ink, with colour confined
+   to the chosen effort and the filled part of the track. */
+.assistant-model-controls {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+}
+
+.assistant-model-controls .assistant-model-button {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px;
+  min-height: 30px;
+  padding: var(--space-1) 10px;
+  color: var(--text-primary);
+  font-weight: 500;
+  border-radius: var(--radius-pill);
+  background: var(--surface-panel);
+}
+
+.assistant-model-controls .assistant-model-button[aria-expanded="true"] {
+  background: var(--surface-hover);
+}
+
+.assistant-chip-model, .assistant-chip-effort, .effort-model-link span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.assistant-chip-effort {
+  flex: none;
+  max-width: 45%;
+  color: var(--accent);
+}
+
+.assistant-effort-card {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + var(--space-2));
+  z-index: 3;
+  width: min(326px, 100%);
+  margin-inline: 0 auto;
+  padding: 13px 15px 12px;
+  background: var(--canvas);
+  border: 1px solid var(--divider);
+  border-radius: 18px;
+  box-shadow: 0 5px 18px var(--divider), var(--shadow-popover);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-theme="dark"] .assistant-effort-card {
+  background: var(--surface);
+}
+
+.effort-heading {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 26px;
+  align-items: start;
+}
+
+.effort-heading > svg {
+  color: var(--accent);
+  margin-top: 3px;
+}
+
+.effort-title {
+  min-width: 0;
+  text-align: center;
+}
+
+.effort-title strong {
+  display: block;
+  color: var(--accent);
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.effort-title .effort-model-link {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 1px;
+  margin-top: 1px;
+  padding: 1px 5px;
+  min-height: 22px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.effort-model-link svg { color: var(--text-muted); }
+.effort-model-link[aria-expanded="true"] { background: var(--surface-hover); }
+
+.effort-heading .effort-reset {
+  justify-self: end;
+  justify-content: center;
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  margin: -3px -5px 0 0;
+  padding: 0;
+  border-radius: 50%;
+}
+
+/* The native range owns all pointer, touch and keyboard interactions.
+   Its transparent thumb and our visual thumb have identical travel. */
+.effort-slider {
+  --thumb: 31px;
+  --travel: calc((100% - var(--thumb)) * var(--drag-ratio, var(--effort-ratio)));
+  position: relative;
+  height: 36px;
+  margin-top: 11px;
+  border-radius: var(--radius-pill);
+  touch-action: pan-y;
+}
+
+.effort-track, .effort-thumb, .effort-fill, .effort-ticks, .effort-stars {
+  position: absolute;
+  pointer-events: none;
+}
+
+.effort-track {
+  inset: 5px 0;
+  background: var(--surface-active);
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.effort-fill {
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 55% 110%, var(--effort-glow), transparent 75%),
+    linear-gradient(115deg, var(--effort-start), var(--effort-end));
+  clip-path: inset(0 calc(100% - var(--travel) - var(--thumb) / 2) 0 0);
+}
+
+.effort-stars {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--text-on-accent);
+}
+
+.effort-ticks {
+  inset: 0 calc(var(--thumb) / 2 - 1.5px);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.effort-ticks i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: .55;
+}
+
+.effort-thumb {
+  top: 50%;
+  left: var(--travel);
+  transform: translateY(-50%);
+  width: var(--thumb);
+  height: var(--thumb);
+  border-radius: 50%;
+  background: var(--text-on-accent);
+  border: 1px solid var(--divider);
+  box-shadow: 0 1px 4px var(--divider), 0 2px 6px var(--divider);
+}
+
+.effort-slider input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  opacity: 0;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.effort-slider input[type="range"]:active { cursor: grabbing; }
+.effort-slider input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  border-radius: 50%;
+}
+.effort-slider input[type="range"]::-moz-range-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 0;
+}
+.effort-slider:has(input:focus-visible) .effort-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The second level is portalled so the rail cannot clip a model list. */
+.assistant-menu.assistant-picker {
+  position: fixed;
+  z-index: 8;
+  bottom: auto;
+  width: min(260px, calc(100vw - 20px));
+  max-height: min(352px, calc(100vh - 72px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--canvas);
+  border-radius: 15px;
+  padding: 5px;
+  box-shadow: 0 5px 18px var(--divider), var(--shadow-popover);
+}
+:root[data-theme="dark"] .assistant-menu.assistant-picker { background: var(--surface); }
+.assistant-picker-heading {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 32px;
+  padding: 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-size-small);
+}
+.assistant-picker-heading span { padding-left: var(--space-1); }
+.assistant-picker-heading button:last-child { margin-left: auto; }
+.assistant-picker .assistant-picker-heading button {
+  width: auto;
+  padding: 5px;
+}
+.assistant-picker input.assistant-model-search {
+  flex: none;
+  min-width: 0;
+  margin: var(--space-1) var(--space-1) var(--space-2);
+  border-radius: var(--radius-medium);
+  height: 30px;
+}
+.assistant-picker [role="listbox"] {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.assistant-picker [role="option"] {
+  min-height: 32px;
+  justify-content: space-between;
+  gap: var(--space-2);
+  outline-offset: -2px;
+}
+.assistant-picker [role="option"] span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assistant-picker svg { flex: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-effort-card, .assistant-picker {
+    animation: effort-appear var(--anim-fast) ease-out;
+  }
+  .effort-thumb { transition: left 130ms ease-out, box-shadow 130ms ease-out; }
+  .effort-fill { transition: clip-path 130ms ease-out; }
+  .effort-slider[data-dragging] .effort-thumb,
+  .effort-slider[data-dragging] .effort-fill { transition: none; }
+  .effort-stars { animation: effort-illuminate 550ms ease-out; }
+}
+@keyframes effort-appear {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes effort-illuminate {
+  from { opacity: .35; }
+  to { opacity: 1; }
+}

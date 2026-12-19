@@ -112,7 +112,9 @@ Grammar changes use a CodeMirror `Compartment`, never a replacement `EditorView`
 The left activity rail opens `src/assistant/` in the right outline pane.
 The agent is chosen in 设置 → 侧边聊天. When chat is visible,
 `DocumentPort.listAssistantModels` reads its model and effort options.
-The composer, replies and history show model names. Only the chosen agent,
+The composer opens an effort slider with a model submenu. Fixed-budget
+models open the list directly. Replies and history show the model in
+effect when the turn started. Only the chosen agent,
 width and per-agent model and effort IDs persist. Keep conversations in
 memory, separate for each note and provider. An explicit send goes through
 `DocumentPort.runAssistant` into `src-tauri/src/assistant/`.

@@ -31,15 +31,20 @@ the desktop session. An app with a similar name may lack the CLI.
 
 ## Models and reasoning effort
 
-Opening chat queries the chosen CLI in an empty directory. The model
-button below the message field opens its model list. Lists with more
-than ten entries have a search field. Use the arrow keys and Enter to
-select, Escape to dismiss, and the refresh button to read the list again.
-The second button selects the reasoning effort offered by the current
-model. Use English level labels such as `Low`, `Medium`, `High`, `XHigh`,
-`Max` and `Ultra`. A displayed `XHigh` retains the CLI's original ID such as
-`xhigh` on the wire. Models with fixed reasoning
-budgets omit this control.
+Opening chat queries the chosen CLI in an empty directory. Select the
+combined model and effort button under the message field. The slider
+follows a drag, snaps to the nearest supported level and also accepts
+clicks, arrow keys, Home and End. Use the circular arrow to restore the
+model's default. Level labels use English spelling such as `Low`, `Medium`,
+`High`, `XHigh`, `Max` and `Ultra`. A displayed `XHigh` retains the CLI's
+original ID such as `xhigh` on the wire.
+
+Click the model name above the slider or hover briefly to open its submenu.
+Selecting an adjustable model returns to its slider. A fixed-budget model
+opens the model list directly. Use arrow keys and Enter to choose a model.
+Escape returns one level at a time. Arrow Down on the combined button opens
+the list directly. Lists with more than ten entries have a search field.
+The refresh button in the list reads the model catalog again.
 
 - Codex uses `model/list` and the configured default. Selected IDs go to
   `thread/start` and `turn/start`. The latter also receives `effort`.

@@ -106,3 +106,21 @@ export function assistantError(error: unknown) {
     default: return "请求未完成，请检查本机命令行工具的配置后重试。";
   }
 }
+
+// Some CLIs return the current level first. Reorder only well-known scales.
+// Leave provider-specific scales in the CLI's own order.
+const strength = [
+  "Default", "Auto", "Off", "None", "Minimal", "Low", "Medium",
+  "High", "XHigh", "Max", "Ultra", "On", "Persistent",
+];
+
+export function effortStops(model: ModelOption | undefined) {
+  if (!model?.efforts.length) return [];
+  const stops = [...model.efforts];
+  const rank = (item: typeof stops[number]) => strength.indexOf(effortName(item));
+  if (stops.every(item => rank(item) >= 0)) stops.sort((a, b) => rank(a) - rank(b));
+  if (!stops.some(item => item.id === model.defaultEffort || effortName(item) === "Default")) {
+    stops.unshift({ id: "", name: "Default" });
+  }
+  return stops;
+}

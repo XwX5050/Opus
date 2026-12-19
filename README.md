@@ -23,8 +23,10 @@ Choose Codex, Claude Code, Antigravity, Kimi Code, Gemini CLI or OpenCode in
 speech bubble below search on the left or press **Cmd+K** or **Ctrl+K**.
 The chat opens on the right. **大纲** returns to the document outline.
 
-Opus reads the selected CLI's models when the chat opens. Pick a model
-and, where supported, its reasoning effort below the message field.
+Opus reads the selected CLI's models when the chat opens. Use the button
+below the message field to adjust reasoning effort with the slider.
+Select the model name above the slider to switch models. Models with
+fixed reasoning budgets open the list directly.
 Only sending a message shares the chosen note content with the CLI and
 its configured service. The welcome screen also supports independent chat.
 
