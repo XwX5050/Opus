@@ -279,8 +279,16 @@ test("uses the latest visible paragraph after a trackpad scroll and survives a r
   await key(page, "ControlOrMeta+Shift+e");
   const focus = shown(page).locator(".stage-current");
   await expect(focus).toHaveText(paras[0]);
-  await page.mouse.move(580, 390);
+  // The first paragraph can be in the DOM while Chromium is still
+  // switching fullscreen surfaces. Target the settled scroll owner.
+  if (await page.evaluate(() => document.fullscreenEnabled)) {
+    await expect(stage(page)).toHaveAttribute("data-fullscreen", "true");
+  }
+  const reader = stage(page).locator(".cm-scroller");
+  await expect.poll(() => reader.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await reader.hover();
   await page.mouse.wheel(0, 1800);
+  await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   await expect(focus).not.toHaveText(paras[0]);
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() =>
     requestAnimationFrame(() => resolve()))));
