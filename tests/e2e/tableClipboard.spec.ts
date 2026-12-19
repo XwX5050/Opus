@@ -352,5 +352,5 @@ test("reading-mode selection copy keeps copying the rendered text", async ({
   await page.keyboard.press(modShortcut("c"));
 
   expect(await clipboardText(page)).toBe("After untouched");
-  expect(await page.locator(".tab-dirty")).toHaveCount(0);
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
 });
