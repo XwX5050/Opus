@@ -120,6 +120,7 @@
   --backdrop: rgba(0, 0, 0, 0.6);
   --translation-veil: rgba(20, 21, 24, 0.55);
   --focus-ring: #919191;
+  --table-focus-glow: rgba(220, 220, 220, 0.55);
   --selection: rgba(255, 255, 255, 0.20);
   --search-match: rgba(224, 175, 104, 0.4);
   --highlight: #796a32;
@@ -184,6 +185,7 @@
   --backdrop: rgba(0, 0, 0, 0.3);
   --translation-veil: rgba(247, 247, 249, 0.58);
   --focus-ring: #737373;
+  --table-focus-glow: rgba(48, 48, 48, 0.64);
   --selection: rgba(0, 0, 0, 0.15);
   --search-match: rgba(230, 180, 80, 0.45);
   --highlight: #ffec99;

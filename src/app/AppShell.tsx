@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
+import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
 import type { ClipboardImageInput, DocumentPort } from "../document/DocumentPort";
@@ -2338,7 +2339,7 @@ export default function AppShell({
           className="editor-area"
           onContextMenu={openEditorAreaContextMenu}
         >
-        {active && (
+        {active && activeEditorView && createPortal(
           <div
             ref={titleRef}
             className="document-title"
@@ -2394,7 +2395,8 @@ export default function AppShell({
                 {titleBaseName(active.title)}
               </span>
             )}
-          </div>
+          </div>,
+          activeEditorView.scrollDOM,
         )}
         {showEditorStateBar && active && (
           <div className="editor-state-bar" role="group" aria-label="视图状态">

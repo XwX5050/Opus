@@ -205,6 +205,9 @@ Platform behavior is intentionally different:
   - The webview root is fixed to the viewport. Use pane-local scrolling
     with overscroll disabled to keep macOS trackpad gestures from pulling
     the entire shell beyond its edges. Preserve native titlebar dragging.
+    The document title is a portal into the editor scroller, outside its
+    editable content. Reserve its height in the measured top padding.
+    Returning to the first line must never resize the scrollbar track.
   - `TranslationProgress.tsx` shows progress outside the blurred shell.
     The completed translation appears from top to bottom at the current
     reading position. Escape cancels. 边译边读 opts into inline progress
@@ -277,6 +280,8 @@ Platform behavior is intentionally different:
     Text emitted to the controller reuses immutable CodeMirror branches and
     must always equal the current document's `toString()`.
   - Rendered tables support native cell editing/clipboard/history behavior.
+    Use one neutral inset glow for the focused cell. Forced colors use
+    a single system outline.
     `tableHorizontalScroll.ts` owns overflow measurement and the accessible
     slider synchronized with horizontal scrolling.
     `tableInline.ts` uses the Markdown grammar for formatted cells and

@@ -477,10 +477,12 @@ describe("accessibility: stylesheet guarantees", () => {
     expect(tokensCss).not.toMatch(/--font-ui:[^;]*\bInter\b/);
   });
 
-  it("uses a tokenized layout-stable focus ring for editable table cells", () => {
-    expect(appCss).toMatch(
-      /\.md-table \[contenteditable="true"\]:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--focus-ring\);/s,
-    );
+  it("replaces the global outline with one neutral inset glow for editable cells", () => {
+    const cell = appCss.match(/\.md-table \[contenteditable="true"\]:focus\s*\{([^}]*)\}/s)?.[1] ?? "";
+    expect(cell).toContain("outline: none");
+    expect(cell).toMatch(/box-shadow:\s*inset 0 0 \d+px [\d.]+px var\(--table-focus-glow\);/);
+    expect(tokensCss.match(/--table-focus-glow:/g)).toHaveLength(2);
+    expect(appCss).toMatch(/forced-colors: active[^}]*outline:\s*2px solid Highlight/s);
   });
 
   it("honors prefers-reduced-motion", () => {

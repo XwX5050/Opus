@@ -29,44 +29,49 @@
   min-width: min(320px, 100%);
 }
 
-/* ---------- Document title: aligned with body text, folds on scroll ---------- */
+/* Scroll the title with the text. Reserve its space in CodeMirror's measured
+   top padding so the scroll track and the first line never jump on reveal. */
+.editor-area > .markdown-editor {
+  --document-title-height: calc(var(--space-5) + 1.95 * var(--editor-body-size));
+  padding-top: 0;
+}
 
-.editor-area > .document-title {
+.editor-area .markdown-editor .cm-content {
+  padding-top: calc(var(--document-title-height) + var(--space-4) + var(--space-1));
+}
+
+.markdown-editor .cm-scroller > .document-title {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  font-family: var(--font-ui);
   /* .markdown-editor .cm-line reserves 2px of inline padding (--space-0-5)
      inside the reading column; the title uses the same 2px inset and drops
      the button's own horizontal padding, so its text starts on the same
      vertical line as the body text. */
   padding: var(--space-3) 2px var(--space-1) 2px;
-  max-height: 72px;
+  height: var(--document-title-height);
   overflow: hidden;
-  transition:
-    max-height var(--anim-moderate) var(--anim-easing),
-    padding var(--anim-moderate) var(--anim-easing),
-    opacity var(--anim-fast) ease;
 }
 
-.editor-area > .document-title[data-compact="true"] {
-  max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  opacity: 0;
-  pointer-events: none;
+.markdown-editor .cm-scroller > .document-title[data-compact="true"] {
+  display: none;
 }
 
-.editor-area > .document-title .document-title-button,
-.editor-area > .document-title .document-title-static,
-.editor-area > .document-title input {
+.markdown-editor .document-title .document-title-button,
+.markdown-editor .document-title .document-title-static,
+.markdown-editor .document-title input {
   /* Never louder than the document's own H1 (1.6em of the body size). */
   font-size: calc(var(--editor-body-size) * 1.5);
 }
 
-.editor-area > .document-title .document-title-button {
+.markdown-editor .document-title .document-title-button {
   /* The container already provides the 2px body inset (matching .cm-line);
      any further padding would push the title out of alignment. */
   padding: var(--space-1) 0;
 }
 
-.editor-area > .document-title input {
+.markdown-editor .document-title input {
   padding: var(--space-1) 0;
 }
 

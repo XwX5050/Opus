@@ -76,7 +76,9 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 - full-window translation progress, top-to-bottom reveal, optional live
   reading, cancellation, failure, reduced motion and source restoration
 - wheel scrolling in the tree, overflowing tables and editor, plus computed
-  root overscroll policies. Check physical trackpad behavior on macOS
+  root overscroll policies. Measure the scrollbar track and first line after
+  jumping to the top, then check title rename and cancel. Check physical
+  trackpad behavior on macOS
 - find/replace (⌘F panel, replace all) in the current document;
 - welcome page: single-column launch/recent layout at startup and after closing `欢迎.md`, five-item recent limit, native 更多… disclosure, recent names with compact parent paths, recent-file activation, the persistent 44 px activity rail while the explorer is collapsed, and 1280/1080/680 px layouts without horizontal overflow;
 - folder explorer: open folder, expand tree, open a file, collapse/expand;
@@ -394,8 +396,8 @@ should keep its requirement and marker. Public builds must have no
   surrounding block structure remains intact.
 - **Layout and focus**: in a narrow window, verify wide tables scroll
   horizontally without clipping or moving borders. In both Light and Dark
-  themes, header/body borders, alignment, rounded corners, and the keyboard
-  focus ring remain clearly visible without shifting cell layout.
+  themes, check borders, alignment, rounded corners and a single gray inset
+  glow for pointer and keyboard focus. Focus must not change cell geometry.
 - **Large-document light mode**: in a document that triggers the performance
   banner, tables of at most 1,000 cells remain semantic and interactive. A
   table over 1,000 cells stays as editable raw Markdown without an atomic

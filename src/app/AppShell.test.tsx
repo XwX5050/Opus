@@ -3490,10 +3490,10 @@ describe("AppShell window layout and scrolling title", () => {
     });
     await waitFor(() => expect(title).toHaveAttribute("data-compact", "true"));
 
-    // Move into the 16–72px hysteresis band without a scroll event, then
+    // Move into the 72–96px hysteresis band without a scroll event, then
     // edit a heading: the outline republishes, but the title must stay folded.
     act(() => {
-      view.scrollDOM.scrollTop = 40;
+      view.scrollDOM.scrollTop = 84;
       replaceEditorText("# Alpha\n\nfirst typed\n\n## Beta\n\nsecond");
     });
     await waitFor(() =>

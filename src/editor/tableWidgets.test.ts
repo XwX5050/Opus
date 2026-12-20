@@ -6,6 +6,7 @@ import {
   undoDepth,
 } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
+import { forceParsing } from "@codemirror/language";
 import {
   Compartment,
   EditorState,
@@ -54,6 +55,9 @@ const createView = (
     }),
   });
   views.push(view);
+  // Synchronous cell assertions run before CodeMirror's idle parser. Finish
+  // any work left over when the initial 20 ms parse budget was exhausted.
+  expect(forceParsing(view, view.state.doc.length, 5_000)).toBe(true);
   return view;
 };
 

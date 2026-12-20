@@ -42,9 +42,10 @@ export const EDITOR_MIN_WIDTH = 320;
  */
 const PANEL_RESTORE_MARGIN = 32;
 
-/** Scroll distances at which the document title folds away and comes back. */
-const TITLE_COMPACT_AT = 72;
-const TITLE_RESTORE_AT = 16;
+// Even at the largest body size the title is under 72px tall. Remove
+// offscreen controls from the tab order and restore them before they appear.
+const TITLE_COMPACT_AT = 96;
+const TITLE_RESTORE_AT = 72;
 
 export interface PanelLayoutSnapshot {
   readonly windowWidth: number;
@@ -443,7 +444,7 @@ const INITIAL_SCROLL_STATE: EditorScrollState = {
  *
  * The title is only measured with a fresh `initial` reset when the editor
  * view changes. Re-publishing the outline (every heading edit) updates the
- * active heading alone, so typing inside the 16–72px hysteresis band does
+ * active heading alone, so typing inside the 72–96px hysteresis band does
  * not pop the title back open.
  */
 export const useEditorScrollState = (
@@ -466,7 +467,7 @@ export const useEditorScrollState = (
     const scroller = view.scrollDOM;
     let frame: number | null = null;
     const offsetAtTop = (): number => {
-      const scrollTop = Math.max(0, scroller.scrollTop);
+      const scrollTop = Math.max(0, scroller.scrollTop - view.documentPadding.top);
       try {
         return view.lineBlockAtHeight(scrollTop).from;
       } catch {

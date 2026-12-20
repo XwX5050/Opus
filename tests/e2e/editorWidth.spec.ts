@@ -442,13 +442,13 @@ test("folds the title, keeps it folded across outline republications, and restor
     )
     .toBeLessThan(2);
 
-  // Move inside the 16–72px hysteresis band (not back to the top), then type
+  // Move inside the 72–96px hysteresis band (not back to the top), then type
   // a new heading at the visible caret. The outline republish that follows
   // must only refresh the active heading; it must not pop the title back.
   await page.evaluate(() => {
     const scroller = document.querySelector(".cm-scroller");
     if (!scroller) throw new Error("scroller missing");
-    scroller.scrollTop = 40;
+    scroller.scrollTop = 84;
     scroller.dispatchEvent(new Event("scroll"));
   });
   await expect(page.locator(".document-title")).toHaveAttribute(
