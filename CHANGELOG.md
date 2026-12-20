@@ -2,6 +2,34 @@
 
 All notable changes to Opus are documented in this file.
 
+## [1.0.1] - 2026-12-21
+
+### Added
+
+- Hover over the ring beside Send to see how much of the model's context
+  window is used and how much remains. The tooltip shows the counts the
+  assistant reports and omits percentages when capacity is unknown.
+- Enable Fast with the lightning bolt on supported Codex models. The
+  shortcut appears beside the model name while Fast is on. Switching
+  models or assistants resets it.
+- Preview an attached note, search inside it and select a passage to share.
+
+### Changed
+
+- Search the open folder's Markdown files faster with `@`. Opus sends
+  relative paths first. The assistant can request individual attachments
+  or pages as needed, including across multiple requests.
+- See the opening and closing words of a selection before sending and
+  below the question afterwards. Replies start directly with the answer.
+- Aligned the chat controls, added a subtle waiting indicator and animated
+  the reasoning slider. Both animations respect reduced motion.
+
+### Fixed
+
+- Kept the first line in place when scrolling back to the document title.
+- Replaced the two outlines on focused table cells with one gray highlight.
+- Kept editor focus when a selection changes while side chat is loading.
+
 ## [1.0.0] - 2026-12-20
 
 Opus 1.0 is the first stable release. Write, read, translate and present
