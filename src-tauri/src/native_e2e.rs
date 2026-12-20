@@ -513,7 +513,7 @@ pub fn native_e2e_audience(window: tauri::WebviewWindow, step: u8) -> Result<(),
 }
 
 /// Stdio peer for the isolated assistant scenario. Accepts fixture-only
-/// selection content, never launches a tool or reads/writes a user path.
+/// selection and reference pages, never launches a tool or reads a user path.
 pub fn assistant_fixture() {
     use serde_json::json;
     use std::io::BufRead;
@@ -534,6 +534,7 @@ pub fn assistant_fixture() {
                         {"model":"first","displayName":"First","isDefault":true,"defaultReasoningEffort":"medium",
                           "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]},
                         {"model":"second","displayName":"Second","defaultReasoningEffort":"low",
+                          "serviceTiers":[{"id":"priority","name":"Fast"}],
                           "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
                     ]}})
                 );
@@ -542,25 +543,83 @@ pub fn assistant_fixture() {
                 println!("{}", json!({"id":11,"result":{"config":{"model":"first"}}}));
             }
             Some("thread/start") => {
-                if packet["params"]["model"] != "second" {
+                if packet["params"]["model"] != "second"
+                    || packet["params"]["serviceTier"] != "priority"
+                {
                     return;
                 }
-                println!("{}", json!({"id":2,"result":{"thread":{"id":"note"}}}))
+                println!(
+                    "{}",
+                    json!({"id":2,"result":{"thread":{"id":"note"},"serviceTier":"priority","model":"second"}})
+                )
             }
             Some("turn/start") => {
                 let text = packet["params"]["input"][0]["text"]
                     .as_str()
                     .unwrap_or_default();
+                let Ok(body) =
+                    serde_json::from_str::<Value>(text.lines().last().unwrap_or_default())
+                else {
+                    return;
+                };
                 if packet["params"]["model"] != "second"
                     || packet["params"]["effort"] != "high"
-                    || !text.contains("OPUS-SELECTION")
-                    || text.contains("first line")
-                    || !text.contains("OPUS-QUESTION")
+                    || packet["params"]["serviceTier"] != "priority"
+                    || body["正文"]["内容"] != "OPUS-SELECTION"
+                    || body["用户请求"] != "OPUS-QUESTION"
+                    || text.contains("opus-native-e2e-")
                 {
                     return;
                 }
+                let reference =
+                    format!("# Reference\r\n{}OPUS-TAIL", "潮汐观测🌊\r\n".repeat(12000));
+                let Some(parts) = body["引用"].as_array() else {
+                    return;
+                };
+                let mut received = String::new();
+                if parts == &[json!({"id":1, "path":"long-reference.md"})] {
+                    if text.contains("潮汐观测") || text.contains("OPUS-TAIL") {
+                        return;
+                    }
+                } else {
+                    for (index, part) in parts.iter().enumerate() {
+                        if part["path"] != "long-reference.md"
+                            || part["id"] != 1
+                            || part["page"] != index + 1
+                            || part["pages"] != 3
+                        {
+                            return;
+                        }
+                        let Some(chunk) = part["text"].as_str() else {
+                            return;
+                        };
+                        if chunk.is_empty() {
+                            return;
+                        }
+                        received.push_str(chunk);
+                    }
+                    if !reference.starts_with(&received) || parts.is_empty() {
+                        return;
+                    }
+                }
+                let deltas = if received == reference {
+                    ["新", "段落"]
+                } else {
+                    ["OPUS_", "READ [1]"]
+                };
                 println!("{}", json!({"id":3,"result":{"turn":{"id":"test"}}}));
-                for delta in ["新", "段落"] {
+                let used = if received == reference { 32000 } else { 8000 };
+                println!(
+                    "{}",
+                    json!({"method":"thread/tokenUsage/updated","params":{
+                        "threadId":"note","turnId":"test","tokenUsage":{
+                            "total":{"totalTokens":96000},
+                            "last":{"totalTokens":used},
+                            "modelContextWindow":128000
+                        }
+                    }})
+                );
+                for delta in deltas {
                     println!(
                         "{}",
                         json!({"method":"item/agentMessage/delta","params":{

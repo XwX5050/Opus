@@ -371,6 +371,64 @@ pub fn list_directory(
     list_directory_impl(&anchor, root, relative)
 }
 
+pub fn list_reference_files_impl(
+    anchor: &SharedWorkspaceAnchor,
+    root: &Path,
+) -> Result<workspace::ReferenceFiles, CommandError> {
+    assert_workspace_anchored(anchor, root)?;
+    let files = workspace::reference_files(root).map_err(map_workspace_error)?;
+    assert_workspace_anchored(anchor, root)?;
+    Ok(files)
+}
+
+pub fn read_reference_impl(
+    anchor: &SharedWorkspaceAnchor,
+    root: &Path,
+    relative: &str,
+) -> Result<String, CommandError> {
+    assert_workspace_anchored(anchor, root)?;
+    let path = workspace::reference_path(root, relative).map_err(map_workspace_error)?;
+    let file = open_document_impl(path.clone())?;
+    assert_workspace_anchored(anchor, root)?;
+    if file.path != path
+        || workspace::reference_path(root, relative).map_err(map_workspace_error)? != path
+    {
+        return Err(map_workspace_error(WorkspaceError::OutsideRoot { path }));
+    }
+    Ok(file.text)
+}
+
+#[tauri::command]
+pub async fn list_reference_files(
+    app: tauri::AppHandle,
+    root: PathBuf,
+) -> Result<workspace::ReferenceFiles, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_reference_files_impl(&app.state::<SharedWorkspaceAnchor>(), &root)
+    })
+    .await
+    .map_err(|_| CommandError {
+        code: "io".into(),
+        message: "Reference listing failed".into(),
+    })?
+}
+
+#[tauri::command]
+pub async fn read_reference(
+    app: tauri::AppHandle,
+    root: PathBuf,
+    relative: String,
+) -> Result<String, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_reference_impl(&app.state::<SharedWorkspaceAnchor>(), &root, &relative)
+    })
+    .await
+    .map_err(|_| CommandError {
+        code: "io".into(),
+        message: "Reference read failed".into(),
+    })?
+}
+
 pub fn search_workspace_impl(
     anchor: &SharedWorkspaceAnchor,
     root: PathBuf,

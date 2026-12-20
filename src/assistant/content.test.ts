@@ -1,8 +1,8 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
-import { describe, expect, it } from "vitest";
-import { applyChange, captureContext, compareText, makePrompt, proposal, type Context } from "./content";
+import { describe, expect, it, vi } from "vitest";
+import { applyChange, captureContext, compareText, makePrompt, proposal, selectionPreview, type Context } from "./content";
 import { normalizeAssistantPreferences } from "./types";
 
 const note = "第一段\n**还在写**\n不发出去的注释";
@@ -10,6 +10,22 @@ const state = EditorState.create({ doc: note, selection: { anchor: 4, head: 11 }
 const capture = (type: "auto" | "document" | "none" = "auto") => captureContext(state, type, "文章.md", false);
 
 describe("assistant context", () => {
+  it("quotes short selections and keeps both ends of longer selections on one line", () => {
+    const preview = (text: string) => {
+      const doc = EditorState.create({ doc: "外" + text + "外" }).doc;
+      return selectionPreview(doc, 1, doc.length - 1);
+    };
+    expect(preview("  \n风起时\t  去看海。 \n")).toBe("“风起时 去看海。”");
+    expect(preview("日落时分👩🏽‍💻先选这段文字，e\u0301天色已晚")).toBe("“日落时分👩🏽‍💻…e\u0301天色已晚”");
+    expect(preview("🌊".repeat(12))).toBe("“🌊🌊🌊🌊…🌊🌊🌊🌊”");
+    expect(preview(" \n\t ")).toBe("“…”");
+  });
+  it("only reads bounded edges when previewing a very large selection", () => {
+    const doc = EditorState.create({ doc: "一二三四五" + "中间\n".repeat(100_000) + "五四三二一" }).doc;
+    const read = vi.spyOn(doc, "sliceString");
+    expect(selectionPreview(doc, 0, doc.length)).toBe("“一二三四五…五四三二一”");
+    expect(read.mock.calls.reduce((sum, [from, to]) => sum + (to ?? doc.length) - from, 0)).toBeLessThan(512);
+  });
   it("passes only the live selection, preserves Markdown, and keeps internal offsets out of prompts", () => {
     const selected = capture();
     const prompt = makePrompt("把语气改得更自然", "edit", selected, [], []);
@@ -35,6 +51,27 @@ describe("assistant context", () => {
     expect(prompt).toContain("引用材料");
     expect(prompt).toContain("Answer-23");
     expect(prompt).not.toContain("Answer-0");
+  });
+  it("preserves complete notes and references above the former 64K cutoff", () => {
+    const text = "中文段落🌊\n".repeat(14_000) + "结尾";
+    const ctx = captureContext(EditorState.create({ doc: text }), "document", "正文.md", false);
+    const refs = [{ name: "很长的参考.md", text }, { name: "English.md", text: "a".repeat(80_000) }];
+    const prompt = makePrompt("对比", "chat", ctx, refs, []);
+    const body = JSON.parse(prompt.split("\n").at(-1)!);
+    expect(body.正文.内容 === text).toBe(true);
+    expect(body.引用).toEqual(refs);
+    expect(new TextEncoder().encode(prompt).length).toBeLessThanOrEqual(768 * 1024);
+  });
+  it("accounts for the final UTF-8 envelope, escaping and the question before starting a turn", () => {
+    const ctx = capture("none");
+    const promptFor = (text: string, question = "Q") =>
+      makePrompt(question, "chat", ctx, [{ name: "ref.md", text }], []);
+    const budget = 768 * 1024 - new TextEncoder().encode(promptFor("")).length;
+    const exact = "a".repeat(budget);
+    expect(() => promptFor(exact)).not.toThrow();
+    expect(() => promptFor(exact, "Q!")).toThrow(/引用/);
+    expect(() => promptFor("中".repeat(Math.ceil((budget + 1) / 3)))).toThrow(/引用/);
+    expect(() => promptFor("\u0001".repeat(Math.ceil((budget + 1) / 6)))).toThrow(/引用/);
   });
   it("treats translated content as a read-only source", () => {
     const context = captureContext(state, "auto", "a.md", true);

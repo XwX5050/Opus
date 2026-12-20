@@ -271,6 +271,8 @@ const runSmoke = async (
 const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) => {
   const { tab, view } = await waitForOpenedDocument(host);
   await mark(transport, "opened");
+  await host.controller().openWorkspacePath(requirePath(tab).replace(/[\\/][^\\/]+$/, ""));
+  await waitFor(() => host.controller().workspace);
   const start = view.state.doc.length;
   const token = "OPUS-SELECTION";
   view.dispatch({
@@ -281,29 +283,61 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
   const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".assistant-compose textarea"));
   (await waitFor(() => find(".assistant-model-button:enabled"))).click();
+  const quote = "“OPUS-…CTION”";
+  if (find(".assistant-choice span")?.textContent !== quote) throw new Error("Missing live selection quote");
   (await waitFor(() => find(".effort-model-link"))).click();
+  if (find(".assistant-fast")) throw new Error("Unexpected Fast mode for a standard-only model");
   const option = await waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('.assistant-picker [role="option"]')]
     .find(b => b.textContent === "Second"), 5000);
   option.click();
   await waitFor(() => find(".effort-model-link")?.textContent === "Second", 5000);
   const slider = await waitFor(() => document.querySelector<HTMLInputElement>('.effort-slider input[type="range"]'));
-  if (slider.getAttribute("aria-valuetext") !== "Low") throw new Error("Wrong model default");
+  if (slider.getAttribute("aria-valuetext") !== "low") throw new Error("Wrong model default");
+  if (find(".assistant-model-chip .assistant-fast")) throw new Error("Unexpected Fast shortcut");
+  (await waitFor(() => find('.effort-heading .assistant-fast[aria-pressed="false"]'))).click();
+  await waitFor(() => find('.assistant-model-chip .assistant-fast[aria-pressed="true"]'));
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, slider.max);
   slider.dispatchEvent(new Event("input", { bubbles: true }));
-  await waitFor(() => slider.getAttribute("aria-valuetext") === "High", 5000);
+  await waitFor(() => slider.getAttribute("aria-valuetext") === "high", 5000);
   slider.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await waitFor(() => !slider.isConnected);
   find(".assistant-edit-toggle")!.click();
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION @long-reference");
   input.dispatchEvent(new Event("input", { bubbles: true }));
+  (await waitFor(() => find(".assistant-references [role=option]"))).click();
+  (await waitFor(() => find('[aria-label="预览引用 long-reference.md"]'))).click();
+  (await waitFor(() => find('.reference-preview[open] [aria-label="关闭预览"]'))).click();
   const send = await waitFor(() => find(".assistant-send:enabled"));
   send.click();
   const accept = await waitFor(() => {
     if (find(".assistant-problem")) throw new Error("Assistant returned an error");
     return find(".assistant-apply:enabled");
   });
-  const label = document.querySelector(".assistant-byline b")?.textContent;
-  if (label !== "Second") throw new Error("Missing model name");
+  const label = document.querySelector(".assistant-chip-model")?.textContent;
+  if (label !== "Second") throw new Error("Wrong selected model");
+  const meter = find(".assistant-context-meter");
+  if (!meter?.getAttribute("aria-label")?.includes("25%") ||
+      meter.querySelector(".assistant-context-fill")?.getAttribute("stroke-dashoffset") !== "75") {
+    throw new Error("Context meter must use the final request's reported window");
+  }
+  meter.click();
+  const details = await waitFor(() => find(".assistant-context-info"));
+  if (details.querySelector("p")?.textContent !== "25% 已用（剩余 75%）" ||
+      details.lastElementChild?.textContent !== "已用 32k 标记，共 128k") {
+    throw new Error("Wrong context share or compact token counts");
+  }
+  const card = details.getBoundingClientRect();
+  const field = input.getBoundingClientRect();
+  if (card.top < field.top || card.bottom > field.bottom || card.left < field.left || card.right > field.right) {
+    throw new Error("Context details must stay over the input field");
+  }
+  meter.click();
+  if (find(".assistant-turn .assistant-question")?.textContent !== "OPUS-QUESTION" ||
+      find(".assistant-question + .assistant-question-caption")?.textContent !== quote + " · long-reference.md" ||
+      !find(".assistant-question-caption + .assistant-review") ||
+      document.querySelector(".assistant-turn")?.textContent?.includes("Second")) {
+    throw new Error("Expected the source caption below the question and a review without a model heading");
+  }
   if (view.state.doc.sliceString(start) !== token) throw new Error("Preview changed the document");
   accept.click();
   const prefix = normalizeNewlines(tab.text);
@@ -313,7 +347,8 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   await waitForTabText(host, tab.id, doc => doc.text === prefix + token);
   await passedReport(transport, {
     path: requirePath(tab), text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline,
-    selectionOnly: true, reviewed: true, undo: true, model: label, effort: "high",
+    selectionOnly: true, longReference: true, reviewed: true, undo: true, model: label,
+    effort: "high", fast: true, contextPercent: 25,
   });
 };
 

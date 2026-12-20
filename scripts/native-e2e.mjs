@@ -1121,6 +1121,10 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
     ? "# Stage\r\n\r\n<!-- notes: PRIVATE-NOTE -->\r\n\r\nFirst point\r\n\r\nSecond point\r\n"
     : fixtureText(name);
   await writeFixture(fixturePath, initialText);
+  if (name === "assistant") {
+    await writeFixture(path.join(workRoot, "long-reference.md"),
+      "# Reference\r\n" + "潮汐观测🌊\r\n".repeat(12000) + "OPUS-TAIL");
+  }
   const markerPath = path.join(scenarioDir, "marker.json");
   const reportPath = path.join(scenarioDir, "report.json");
   const home = path.join(scenarioDir, "home");

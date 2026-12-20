@@ -116,6 +116,8 @@ class InspectablePort implements DocumentPort {
   async openWorkspacePath(path: string) { return { path, title: path.split("/").at(-1) ?? path }; }
       async closeWorkspace() {}
   async listDirectory() { return []; }
+  async listReferenceFiles() { return { paths: [], truncated: false }; }
+  async readReference(): Promise<string> { throw new Error("No workspace references"); }
   async searchWorkspace() { return { matches: [], truncated: false }; }
   async listTranslationModels() { return []; }
   async createMarkdownFile(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }

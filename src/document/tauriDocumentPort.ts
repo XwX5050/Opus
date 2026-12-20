@@ -1,10 +1,10 @@
-import { normalizeAssistantPreferences, type ModelCatalog } from "../assistant/types";
+import { contextUsage, normalizeAssistantPreferences, type ContextUsage, type ModelCatalog } from "../assistant/types";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { availableMonitors, getCurrentWindow, PhysicalPosition, PhysicalSize } from "@tauri-apps/api/window";
 import { Store } from "@tauri-apps/plugin-store";
-import type { ClipboardImageInput, DirectoryEntry, DocumentPort, DocumentPortErrorCode, SavedFile, TranslateSegmentsOptions, WorkspaceRoot, WorkspaceSearchResult } from "./DocumentPort";
+import type { ClipboardImageInput, DirectoryEntry, DocumentPort, DocumentPortErrorCode, ReferenceFiles, SavedFile, TranslateSegmentsOptions, WorkspaceRoot, WorkspaceSearchResult } from "./DocumentPort";
 import { DocumentPortError } from "./DocumentPort";
 import {
   normalizeEditorPreferences,
@@ -483,6 +483,12 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     async listDirectory(root: string, relative: string): Promise<ReadonlyArray<DirectoryEntry>> {
       try { return (await invoke<DirectoryEntryDto[]>("list_directory", { root, relative })).map(directoryEntry); } catch (error) { throw failure(error); }
     },
+    async listReferenceFiles(root) {
+      try { return await invoke<ReferenceFiles>("list_reference_files", { root }); } catch (error) { throw failure(error); }
+    },
+    async readReference(root, relative) {
+      try { return await invoke<string>("read_reference", { root, relative }); } catch (error) { throw failure(error); }
+    },
     async searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult> {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const searchId = signal ? `search-${Date.now()}-${++searchSequence}` : undefined;
@@ -529,16 +535,33 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
         runId, provider, ...(model && { model }),
       }));
     },
-    async runAssistant({ provider, model, effort, prompt, signal, onDelta }) {
+    async runAssistant({ provider, model, effort, fast, prompt, signal, onDelta, onUsage }) {
       let active = true;
+      let last: ContextUsage | undefined;
+      const publish = (value: unknown) => {
+        if (!active || signal.aborted || !onUsage) return;
+        const sample = contextUsage(value);
+        if (!sample || (sample.usedTokens === last?.usedTokens && sample.contextWindow === last.contextWindow)) return;
+        last = sample;
+        onUsage(sample);
+      };
       try {
-        return await assistantCall(signal, runId => invoke<string>("run_assistant", {
+        type Result = string | { text: string; usage?: ContextUsage | null };
+        const result = await assistantCall(signal, runId => invoke<Result>("run_assistant", {
           runId, provider, prompt,
-          ...(model && { selection: { model, ...(effort && { effort }) } }),
-          onDelta: new Channel<string>(text => {
-            if (active && !signal.aborted) onDelta(text);
+          ...(model && { selection: {
+            model, ...(effort && { effort }),
+            ...(provider === "codex" && typeof fast === "boolean" && { fast }),
+          } }),
+          onDelta: new Channel<string | ContextUsage>(event => {
+            if (!active || signal.aborted) return;
+            if (typeof event === "string") onDelta(event);
+            else publish(event);
           }),
         }));
+        if (typeof result === "string") return result;
+        publish(result.usage);
+        return result.text;
       } finally {
         active = false;
       }

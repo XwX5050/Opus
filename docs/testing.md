@@ -48,9 +48,12 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 
 - `assistant.spec.ts` covers the activity rail, standalone chat, six agent
   choices in settings, nested model search, keyboard and pointer control of
-  the snapping effort slider, default reset, focus, stale catalog rejection,
+  the snapping effort slider, lowercase labels, reduced motion, the Codex
+  Fast button and active-only shortcut, default reset, focus, stale catalog rejection,
   streaming, cancellation, consent to send the current selection, explicit
-  file references, stale edit rejection, IME Enter, read-only behavior,
+  folder-scoped path indexing, caret-aware mentions, lazy reads, successive
+  requests and page jumps, stale reads, long names, searchable previews, excerpts,
+  oversize input, stale edit rejection, IME Enter, read-only behavior,
   independent panel widths, review and single-step undo.
 - open two files, switch tabs, edit, save with ⌘S;
 - dirty close → cancel keeps the tab and edits;
@@ -138,7 +141,7 @@ requests it.
 | --- | --- | --- |
 | `smoke` | argv open → editor mounted | report path is canonical; text and BOM/CRLF match the fixture; fixture bytes unchanged |
 | `presentation` | open the audience window, show presenter notes, advance a step and switch to reading | the other webview acknowledges each rendered step without the note. Check the same editor instance, clean status and unchanged BOM/CRLF bytes. |
-| `assistant` | select an unsaved passage, open chat from the rail, switch model and effort, preview, apply and undo | the fixture checks both IDs and rejects any prompt containing the surrounding note. The original BOM/CRLF fixture is byte-identical. |
+| `assistant` | select an unsaved passage, switch models, enable Fast, set effort, preview a long reference, apply and undo | the fixture checks both IDs, the thread and turn tiers, selection isolation, a path-only attachment and three successive pages against the exact reference text. The original BOM/CRLF fixture is byte-identical. |
 | `edit-save` | CodeMirror edit → controller save → Rust write | saved bytes keep `EF BB BF`, every newline stays CRLF, the edit token occurs exactly once |
 | `external-change` | external rewrite of a clean tab → watcher reload; dirty tab → conflict dialog → 载入磁盘版本 | reloaded text matches the external write; dirty buffer survives; resolved text equals final disk bytes |
 | `recovery` | edit → poll `listDrafts()` until the draft is durable → `draft-ready` → **SIGKILL** → relaunch → restore | the persisted draft (read by its real id) survives the kill unchanged; restored tab is dirty and its text/hash match the archived draft |
@@ -200,6 +203,58 @@ current list should appear. Drag between stops, release, then restore the
 default. Open the model submenu and press Escape twice to return to the
 launcher. On WebKit, check that the reset button and model name remain
 clickable when focus briefly moves through the app shell.
+
+On a Fast-capable Codex model, start in Standard with a plain model button.
+Click the outlined bolt in the picker. Both bolts should now be solid,
+without circular backgrounds on hover or click. Either can disable Fast,
+removing the shortcut. Check fixed-effort models in the list header.
+Resetting effort should keep the speed. Switching models or providers
+should clear it. Check that other providers and unsupported models have
+no bolt and that effort labels are lowercase. The violet track should
+drift at steady brightness while the card is open, brighten at the white
+thumb during dragging and stay still with reduced motion enabled.
+
+Open a folder and an unrelated tab. Check that `@` excludes that tab, hidden
+entries and symlinks. Type a partial relative path, including at the caret
+in the middle of a question. Confirm that narrowing and reopening the list
+requires no extra disk reads. Attach a long note. Open its preview, find
+a passage and choose **引用选区**. Check dark and light selection contrast,
+the **片段** marker and the separate remove button. Cancelling the preview
+of an oversized file should preserve the question and any earlier references.
+The preview must never start a turn, edit a document or launch a presentation.
+Request several notes over successive rounds. Verify the first request has
+relative paths only for those attachments. Check that one waiting
+indicator remains in place through the requests, then close the workspace
+during a read. Ensure no late answer or follow-up
+request appears and the user's new draft survives.
+
+Send ordinary questions with **当前文档** and **不附正文**. Each bubble
+should contain only the question. Drag a selection to check the live quoted
+preview. A long passage should keep both ends with an ellipsis in between.
+Verify that the entire selected text reaches the mock and that the short
+quote and attachment names remain below the bubble after changing the
+selection, applying an edit or sending another message.
+On a cold first open, start selecting text while the assistant is loading.
+The editor should keep focus when the panel finishes loading. Cmd/Ctrl+K
+should focus the composer again.
+
+With motion enabled, check the soft gray shimmer on a slow reply in light
+and dark themes. The English wording should change after two sweeps without
+moving the baseline. The first answer line should replace it in place. Model
+headings, read counts and progress details must stay out of the answer.
+Test reduced motion, cancellation and errors. Verify the model picker
+and recent chat labels still identify the selected model.
+
+Check the alignment of the paperclip, model label, context ring and
+Send/Stop button. Hover, click and keyboard-focus the ring. Check that
+the dark tooltip stays over the text field in both themes at minimum pane
+width, leaves the controls in place and closes on Escape. Verify
+that a decreasing count, a fresh reference request and a cancelled request
+cannot show stale totals. Switch models, agents, tabs and recent chats.
+Missing window sizes should show a dashed ring without a percentage. In
+the native assistant fixture the final request reports 32,000 of 128,000
+tokens. The tooltip should show **25% 已用（剩余 75%）** and
+**已用 32k 标记，共 128k** despite a different cumulative total.
 
 For an offline test the native test
 binary starts a second copy of itself with `--opus-assistant-fixture`. The

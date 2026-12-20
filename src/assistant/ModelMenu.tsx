@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import Glyph from "./AssistantGlyph";
 import type { ModelOption } from "./types";
@@ -10,6 +10,7 @@ interface Props {
   anchor: RefObject<HTMLElement | null>;
   popup: RefObject<HTMLDivElement | null>;
   nested: boolean;
+  speedControl: ReactNode;
   focus: boolean;
   onBack: () => void;
   onChoose: (model: ModelOption) => void;
@@ -23,7 +24,7 @@ const fit = (start: number, size: number, end: number) =>
 // Escape the outline's clipping boundary, while staying within the shell's
 // inert background whenever a modal dialog or presentation takes over.
 export default function ModelMenu({
-  id, controls, anchor, popup, nested, focus, onBack, onChoose, onRefresh,
+  id, controls, anchor, popup, nested, speedControl, focus, onBack, onChoose, onRefresh,
 }: Props) {
   const { options, choice, failed } = controls;
   const [query, setQuery] = useState("");
@@ -98,6 +99,7 @@ export default function ModelMenu({
   return createPortal(
     <div className="assistant-menu assistant-picker" ref={popup} onKeyDown={navigate}>
       <div className="assistant-picker-heading">
+        {speedControl}
         {nested && <button type="button" aria-label="返回思考程度" onClick={onBack}>
           <Glyph icon="back" size={14} />
         </button>}

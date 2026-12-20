@@ -280,6 +280,75 @@ fn anchored_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
 }
 
 #[test]
+fn references_are_relative_visible_markdown_in_the_current_workspace_only() {
+    use markdown_edit_lib::document_commands::{list_reference_files_impl, read_reference_impl};
+    let (_dir, root, other) = anchored_fixture();
+    let anchor = SharedWorkspaceAnchor::default();
+    let list = || list_reference_files_impl(&anchor, &root);
+    let read = |name: &str| read_reference_impl(&anchor, &root, name);
+    assert!(is_permission_denied(&list().unwrap_err()));
+    assert!(is_permission_denied(&read("a.md").unwrap_err()));
+    std::fs::create_dir_all(root.join("folder/.private")).unwrap();
+    std::fs::write(root.join("folder/.private/no.md"), "hidden").unwrap();
+    std::fs::write(root.join("folder/.hidden.md"), "hidden").unwrap();
+    std::fs::write(root.join("folder/中文 file.MARKDOWN"), "\u{feff}hello\r\n").unwrap();
+    std::fs::write(root.join("test.txt"), "ignore").unwrap();
+    std::fs::write(root.join("binary.md"), [0xff]).unwrap();
+    open_workspace_impl(&anchor, root.clone()).unwrap();
+    let files = list().unwrap();
+    assert!(!files.truncated);
+    assert_eq!(
+        files.paths,
+        ["a.md", "binary.md", "folder/中文 file.MARKDOWN"]
+    );
+    assert_eq!(read("folder/中文 file.MARKDOWN").unwrap(), "hello\r\n");
+    assert_eq!(read("binary.md").unwrap_err().code, "invalid_utf8");
+    for path in [
+        "",
+        ".hidden.md",
+        "folder/.hidden.md",
+        "folder/.private/no.md",
+        "folder/../a.md",
+        "../stealth/secret.md",
+        "test.txt",
+        "C:\\other.md",
+        "/a.md",
+    ] {
+        assert!(read(path).is_err(), "{path}");
+    }
+    assert!(read(root.join("a.md").to_str().unwrap()).is_err());
+    open_workspace_impl(&anchor, other).unwrap();
+    assert!(is_permission_denied(&list().unwrap_err()));
+    assert!(is_permission_denied(&read("a.md").unwrap_err()));
+    close_workspace_impl(&anchor);
+    assert!(is_permission_denied(&read("a.md").unwrap_err()));
+}
+
+#[cfg(unix)]
+#[test]
+fn reference_index_and_reads_reject_links_even_after_a_file_is_replaced() {
+    use markdown_edit_lib::document_commands::{list_reference_files_impl, read_reference_impl};
+    use std::os::unix::fs::symlink;
+    let (_dir, root, other) = anchored_fixture();
+    let anchor = SharedWorkspaceAnchor::default();
+    open_workspace_impl(&anchor, root.clone()).unwrap();
+    symlink(&root, root.join("loop")).unwrap();
+    symlink(&other, root.join("external")).unwrap();
+    symlink(other.join("secret.md"), root.join("external.md")).unwrap();
+    assert_eq!(
+        list_reference_files_impl(&anchor, &root).unwrap().paths,
+        ["a.md"]
+    );
+    std::fs::remove_file(root.join("a.md")).unwrap();
+    symlink(other.join("secret.md"), root.join("a.md")).unwrap();
+    for path in ["external.md", "external/secret.md", "a.md"] {
+        assert!(is_permission_denied(
+            &read_reference_impl(&anchor, &root, path).unwrap_err()
+        ));
+    }
+}
+
+#[test]
 fn workspace_commands_deny_roots_that_do_not_match_the_anchor() {
     let (_dir, root, stealth) = anchored_fixture();
     let anchor = SharedWorkspaceAnchor::default();

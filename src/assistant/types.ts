@@ -20,6 +20,8 @@ export interface ModelOption {
   name: string;
   efforts: readonly { id: string; name: string }[];
   defaultEffort?: string | null;
+  /** Projected by the native Codex adapter from the model's service tiers. */
+  supportsFast?: boolean;
   /** The CLI publishes levels only after switching the current session. */
   dynamic?: boolean;
 }
@@ -35,10 +37,26 @@ export interface ModelQuery {
   signal: AbortSignal;
 }
 
+/** One provider-reported context snapshot, never a billing total. */
+export interface ContextUsage {
+  usedTokens: number;
+  contextWindow?: number;
+}
+
+export function contextUsage(value: unknown): ContextUsage | undefined {
+  if (!value || typeof value !== "object") return;
+  const { usedTokens, contextWindow } = value as Partial<ContextUsage>;
+  if (typeof usedTokens !== "number" || !Number.isSafeInteger(usedTokens) || usedTokens < 0) return;
+  return typeof contextWindow === "number" && Number.isSafeInteger(contextWindow) && contextWindow > 0
+    ? { usedTokens, contextWindow } : { usedTokens };
+}
+
 export interface AssistantRequest extends ModelQuery {
   effort?: string;
+  fast?: boolean;
   prompt: string;
   onDelta: (text: string) => void;
+  onUsage?: (usage: ContextUsage) => void;
 }
 
 export interface AssistantPreferences {
@@ -76,19 +94,20 @@ export function normalizeAssistantPreferences(value: unknown): AssistantPreferen
   };
 }
 
-const levels: Record<string, string> = {
-  "": "Default", default: "Default", auto: "Auto", none: "None",
-  disabled: "Off", off: "Off", enabled: "On", on: "On", minimal: "Minimal",
-  low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", extrahigh: "XHigh",
-  max: "Max", ultra: "Ultra",
-};
+const strength = [
+  "default", "auto", "off", "none", "minimal", "low", "medium",
+  "high", "xhigh", "max", "ultra", "on", "persistent",
+];
+const aliases: Record<string, string> = { "": "default", disabled: "off", enabled: "on", extrahigh: "xhigh" };
 
 // Only the display label changes. Preserve the agent's original ID on the wire.
 export function effortName(level: { id: string; name: string }) {
   const key = level.id.toLowerCase().replace(/[ _-]/g, "");
-  if (Object.hasOwn(levels, key)) return levels[key];
+  if (Object.hasOwn(aliases, key)) return aliases[key];
+  if (strength.includes(key)) return key;
   const source = /^[ -~]+$/.test(level.name) ? level.name : level.id;
-  return source.replace(/[_-]+/g, " ").replace(/\b[a-z]/g, char => char.toUpperCase());
+  const label = source.toLowerCase().replace(/[_-]+/g, " ").trim();
+  return label === "extra high" ? "xhigh" : label;
 }
 
 export function assistantError(error: unknown) {
@@ -96,7 +115,11 @@ export function assistantError(error: unknown) {
     case "unavailable": return "未能启动助手。请在「设置 → 侧边聊天」中确认所选工具已安装。";
     case "auth": return "请先在终端登录「设置 → 侧边聊天」中选用的工具，再重试。";
     case "limit": return "暂时达到用量或速率限制，请稍后重试。";
+    case "contextTooLong": return "内容超出当前模型的输入上限。请缩小正文或引用范围，也可以新建对话减少历史内容。";
+    case "referenceRequest": return "助手请求的引用无效。请重新选择需要的文件再试。";
+    case "referenceRead": return "无法读取引用，请确认文件仍在当前工作区中。";
     case "selection": return "当前模型或思考程度已不可用，请刷新模型列表并重新选择。";
+    case "fastUnavailable": return "当前模型未能启用 Fast 模式，请关闭 Fast 或刷新模型列表后重试。";
     case "busy": return "正在处理的请求较多，请先停止一个任务。";
     case "timeout": return "等待回复超时，请重试。";
     case "empty": return "没有收到正文，请换个问法重试。";
@@ -109,18 +132,13 @@ export function assistantError(error: unknown) {
 
 // Some CLIs return the current level first. Reorder only well-known scales.
 // Leave provider-specific scales in the CLI's own order.
-const strength = [
-  "Default", "Auto", "Off", "None", "Minimal", "Low", "Medium",
-  "High", "XHigh", "Max", "Ultra", "On", "Persistent",
-];
-
 export function effortStops(model: ModelOption | undefined) {
   if (!model?.efforts.length) return [];
   const stops = [...model.efforts];
   const rank = (item: typeof stops[number]) => strength.indexOf(effortName(item));
   if (stops.every(item => rank(item) >= 0)) stops.sort((a, b) => rank(a) - rank(b));
-  if (!stops.some(item => item.id === model.defaultEffort || effortName(item) === "Default")) {
-    stops.unshift({ id: "", name: "Default" });
+  if (!stops.some(item => item.id === model.defaultEffort || effortName(item) === "default")) {
+    stops.unshift({ id: "", name: "default" });
   }
   return stops;
 }

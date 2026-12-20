@@ -6,11 +6,12 @@ import { observeSelection } from "../editor/selectionUpdates";
 import Answer from "./Answer";
 import Glyph, { type GlyphName } from "./AssistantGlyph";
 import Composer from "./Composer";
-import { applyChange, captureContext, type Intent } from "./content";
-import type { Sources } from "./References";
+import { applyChange, captureContext, makePrompt, PromptError, selectionPreview, type Intent, type Reference } from "./content";
+import { referenceReader, type Sources } from "./References";
+import { useReferenceIndex } from "./referenceIndex";
 import type { AssistantPreferences, ModelChoice } from "./types";
 import { useModels } from "./useModels";
-import { blank, useConversations, type Draft } from "./useConversations";
+import { blank, latestModelTurn, useConversations, type Draft } from "./useConversations";
 import "./assistant.css";
 
 interface Props extends Sources {
@@ -20,7 +21,7 @@ interface Props extends Sources {
   editable: boolean;
   translated: boolean;
   blocked: boolean;
-  focusRequest: number;
+  focusRequest: AbortSignal;
   preferences: AssistantPreferences;
   standalone: boolean;
   editor: EditorView | null;
@@ -58,10 +59,12 @@ export default function AssistantPanel(props: Props) {
   } = props;
   const { provider } = preferences;
   const models = useModels(port, visible && !blocked, preferences, onChoice);
-  const book = useConversations(port, tabIds);
+  const index = useReferenceIndex(port, props.workspace, visible);
+  const book = useConversations(port, tabIds, props.workspace);
   const [history, setHistory] = useState(false);
   const [message, setMessage] = useState("");
-  const [hasSelection, setHasSelection] = useState(false);
+  const [selection, setSelection] = useState<string | null>(null);
+  const hasSelection = selection !== null;
   const field = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -70,12 +73,22 @@ export default function AssistantPanel(props: Props) {
   const draft = book.drafts.get(tabId) ?? blank;
   const last = chat?.turns.at(-1);
   const busy = last?.status === "streaming";
-  const scope = standalone ? "none" : draft.scope === "auto" ? (hasSelection ? "selection" : "document") : draft.scope;
+  // Continuing a reference-only conversation must not start sharing the
+  // active document just because the previous message cleared its chips.
+  const detached = draft.references.length > 0 || last?.scope === "none";
+  const scope = standalone ? "none" : draft.scope !== "auto" ? draft.scope
+    : hasSelection ? "selection" : detached && draft.intent === "chat" ? "none" : "document";
   const chatId = chat?.id;
 
   useLayoutEffect(() => {
-    if (!editor || !visible) return;
-    const update = () => setHasSelection(!editor.state.selection.main.empty);
+    if (!editor || !visible) {
+      setSelection(null);
+      return;
+    }
+    const update = () => {
+      const { doc, selection: { main } } = editor.state;
+      setSelection(main.empty ? null : selectionPreview(doc, main.from, main.to));
+    };
     update();
     return observeSelection(editor, update);
   }, [editor, visible, translated]);
@@ -89,13 +102,13 @@ export default function AssistantPanel(props: Props) {
   // Opening from a selection is an explicit request to narrow the scope,
   // even if this draft was previously set to include the whole document.
   useLayoutEffect(() => {
-    if (visible && editor && !editor.state.selection.main.empty) {
+    if (visible && !focusRequest.aborted && editor && !editor.state.selection.main.empty) {
       book.updateDraft(tabId, { scope: "selection" });
     }
   }, [focusRequest]);
 
   useEffect(() => {
-    if (visible && !blocked) field.current?.focus({ preventScroll: true });
+    if (visible && !blocked && !focusRequest.aborted) field.current?.focus({ preventScroll: true });
   }, [visible, focusRequest]);
 
   useLayoutEffect(() => {
@@ -120,12 +133,23 @@ export default function AssistantPanel(props: Props) {
     change({ text, intent });
     field.current?.focus();
   };
+  const capture = () => captureContext(editor?.state ?? EditorState.create(), scope, title, translated);
+  const intent = editable && scope !== "none" ? draft.intent : "chat";
+  const fits = (file: Reference) => {
+    try {
+      // Other attachments may never be requested. The exact aggregate
+      // is checked once the assistant has selected the references it needs.
+      makePrompt(draft.text.trim(), intent, capture(), [file], chat?.turns.filter(t => t.status === "done" || t.status === "applied") ?? []);
+      return true;
+    } catch (error) {
+      if (error instanceof PromptError) return false;
+      throw error;
+    }
+  };
   const send = () => {
     if (busy || blocked || models.loading || (!standalone && !editor) || editor?.compositionStarted) return;
     try {
-      const ctx = captureContext(editor?.state ?? EditorState.create(), scope, title, translated);
-      const intent = editable && scope !== "none" ? draft.intent : "chat";
-      book.send(tabId, provider, chat, { ...draft, intent }, ctx, models.label, models.choice);
+      book.send(tabId, provider, chat, { ...draft, intent }, capture(), models, referenceReader(props, draft.references));
       follow.current = true;
       setMessage("");
       field.current?.focus();
@@ -207,8 +231,10 @@ export default function AssistantPanel(props: Props) {
             <div role="alert" className="assistant-problem">未能切换模型，已保留原来的选择。</div>
           )}
           {message && <div role="alert" className="assistant-problem">{message}</div>}
-          <Composer key={tabId} source={props} draft={draft} change={change} field={field}
-            models={models} standalone={standalone} hasSelection={hasSelection}
+          <Composer key={tabId} source={props} draft={draft} change={change} field={field} fits={fits}
+            modelTurn={models.loading ? undefined : latestModelTurn(chat, models.choice?.model)}
+            index={index} scope={scope}
+            models={models} standalone={standalone} selection={selection}
             translated={translated} editable={editable} busy={busy} blocked={blocked || (!standalone && !editor)}
             onSend={send} onStop={() => chat && book.stop(chat)}
             onError={setMessage} onEscape={() => editor?.focus()} />

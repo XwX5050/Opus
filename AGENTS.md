@@ -226,25 +226,57 @@ Platform behavior is intentionally different:
   - The activity rail and Cmd/Ctrl+K open a lazy side chat, including a
     text-only conversation on the welcome screen. The outline button at
     the top returns to the tree. Both panes share the layout guard and
-    retain their widths independently.
+    retain their widths independently. When the assistant loads slowly,
+    newer pointer or keyboard input cancels the pending autofocus.
   - The agent picker lives in 设置 → 侧边聊天. All six choices remain
-    visible without account checks. Only the model and its supported
-    effort levels appear in the chat. Store the provider, width and
-    per-provider model and effort IDs in session preferences.
+    visible without account checks. Keep provider names in settings.
+    The chat shows the model and its supported controls.
+    Store the provider, width and per-provider model
+    and effort IDs in session preferences. Fast is opt-in and memory-only.
+    Reset it on provider or model changes and on loss of capability.
   - `ModelPicker.tsx` combines the name and level in one button. Keep
     `EffortSlider.tsx` on a native range with discrete CLI IDs and a
-    continuous visual thumb during pointer drags. `ModelMenu.tsx` places
-    the model list outside the clipped pane. Escape closes the list before
-    the card. Fixed-budget models go directly to the list.
+    continuous white thumb during pointer drags. Use lowercase English effort
+    labels and preserve CLI IDs. Keep the star layers drifting at steady
+    brightness, respecting reduced motion. Only Codex models advertising
+    Fast have a bolt in the picker. The launcher shows a solid bolt only
+    when enabled. Keep both glyphs free of circular backgrounds.
+    `ModelMenu.tsx` places the model list outside the clipped pane.
+    Escape closes the list before the card. Fixed-budget models go
+    directly to the list.
   - `useModels.ts` queries the selected CLI when chat is visible and
     caches catalogs in memory. Avoid running CLIs on app launch or inside
     settings. Keep metadata requests separate from message turns. Recheck
     dynamic levels on model changes and ignore stale responses.
+  - `referenceIndex.ts` caches Markdown paths from the currently opened
+    folder while chat is visible. Only indexed workspace entries may appear
+    in `@`. Neither matching nor attaching reads a body. `ReferencePreview.tsx`
+    supports explicit local previews and excerpt selection.
+  - `referenceTurn.ts` sends relative paths first. Resolve only validated IDs
+    from that message. Each follow-up must add a new page from a requested
+    file or selected excerpt. No model-supplied path ever reaches I/O.
+    Keep absolute paths, raw attachments and control messages out of history.
+    Workspace changes clear drafts' references and cancel dependent runs.
   - `useConversations.ts` scopes bounded history and cancellation to the
-    document tab and provider. `content.ts` builds a bounded prompt from
-    editor text and explicitly selected references. No stale, partial or
+    document tab and provider. `content.ts` checks each prompt against
+    the native 768 KiB UTF-8 limit. No stale, partial or
     read-only output may become a write. Apply reviewed changes in one
     undoable transaction through the existing editor.
+  - `ContextMeter.tsx` shows the current or last reported context for the
+    active document, conversation, provider and model. New requests replace
+    the previous sample, including reference follow-ups. Never derive a
+    percentage from account totals, the prompt byte limit or an assumed
+    model size. Missing capacity uses a dashed ring. Keep the dark tooltip
+    over the text field inside the composer. Show used and remaining shares
+    with compact counts and keep exact counts in the accessible name.
+  - `Answer.tsx` keeps only the question in the user bubble. A short quote
+    of the selection at send time and any reference names share a plain
+    caption below it. Read only bounded edges for the live scope preview.
+    Keep scope controls in the composer and model names in the picker and
+    recent chats. One light gray English waiting indicator varies its wording between
+    turns and after two shimmer passes. Keep its accessible name stable
+    and its text still under reduced motion. Hide reasoning, operations
+    and read counts.
   - `AnswerMarkdown.tsx` renders inert Markdown via Lezer, the safe inline
     renderer and KaTeX. Never insert raw HTML or fetch model-supplied URLs.
 - **`src/document/`**
@@ -428,6 +460,11 @@ Platform behavior is intentionally different:
   on lookup. Search data is memory-only, limited to 16 MiB of text, and
   cleared on workspace changes. `cancel_workspace_search` targets the
   pending search ID. Never skip root checks when reusing indexed content.
+- `workspace/references.rs` lists visible relative Markdown names in one
+  background walk. `list_reference_files` and `read_reference` recheck the
+  open workspace anchor. The latter validates each component at read time.
+  Exclude symlinks, hidden entries and traversal. The CLI keeps its
+  temporary working directory and receives no general filesystem tools.
 - `watch.rs`: reference-counted document/workspace watches and a 200 ms
   debounced, normalized changed/missing/moved event stream.
 - `recovery.rs`: validated recovery-draft IDs and atomic draft storage.
@@ -445,9 +482,18 @@ Platform behavior is intentionally different:
   Codex uses App Server,
   Claude Code uses print mode, and Antigravity, Kimi Code, Gemini CLI and
   OpenCode use ACP. Keep arguments and fresh temporary working directories
-  native-owned. Only accept validated model and effort identifiers. Send
-  message text over stdin and visible deltas through a Tauri channel.
-  Project only model labels, IDs and effort choices from CLI metadata. See [the assistant contract](docs/assistant.md).
+  native-owned. Accept validated model and effort identifiers and an optional
+  Codex-only Fast boolean. Rust owns the service tier mapping. Send message
+  text over stdin. The Tauri channel carries visible text or sanitized
+  context counts from `assistant/usage.rs`. The validated reply also carries
+  the final sample to handle late channel delivery. Project only model
+  labels, IDs, effort choices and Fast support from model discovery.
+  Filter Codex commentary before emitting text. Only identified answer
+  items may stream immediately. Hold unclassified deltas for completion.
+  The sole exception to the 1 MiB inbound frame limit is discarding
+  verified Codex echoes of the exact submitted text. Count them against
+  the 16 MiB total. Keep context errors distinct from response truncation.
+  See [the assistant contract](docs/assistant.md).
 - `presentation.rs` creates one fixed local audience webview, prefers an
   extended monitor, restricts window commands and cleans up on main exit.
 - `linux_env.rs`: pre-GTK Wayland and DMA-BUF environment policy.

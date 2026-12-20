@@ -4,6 +4,8 @@ mod models;
 use models::{Catalog, Choice, Reply, Task};
 mod process;
 mod protocol;
+mod usage;
+use usage::ContextUsage;
 #[cfg(test)]
 mod tests;
 
@@ -100,10 +102,12 @@ pub enum Failure {
     Busy,
     Invalid,
     Selection,
+    FastUnavailable,
     Protocol,
     Provider,
     Auth,
     Limit,
+    ContextTooLong,
     Empty,
     Truncated,
     Timeout,
@@ -184,6 +188,19 @@ pub fn cancel_assistant(runs: tauri::State<'_, Runs>, run_id: String) {
     runs.cancel(&run_id)
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum AssistantEvent {
+    Text(String),
+    Usage(ContextUsage),
+}
+
+#[derive(Serialize)]
+pub struct AssistantReply {
+    text: String,
+    usage: Option<ContextUsage>,
+}
+
 #[tauri::command]
 pub async fn run_assistant(
     app: tauri::AppHandle,
@@ -192,22 +209,33 @@ pub async fn run_assistant(
     provider: Provider,
     prompt: String,
     selection: Option<Choice>,
-    on_delta: tauri::ipc::Channel<String>,
-) -> Result<String, Failure> {
-    if prompt.len() > 768 * 1024 || prompt.trim().is_empty() {
+    on_delta: tauri::ipc::Channel<AssistantEvent>,
+) -> Result<AssistantReply, Failure> {
+    if prompt.len() > 768 * 1024 {
+        return Err(Failure::ContextTooLong);
+    }
+    if prompt.trim().is_empty() {
         return Err(Failure::Invalid);
     }
     let mut turn = runs.start(&run_id)?;
     let paths = process::search_paths(app.path().home_dir().ok().as_deref());
-    process::execute(
+    let mut usage = None;
+    let text = process::execute(
         provider,
         &paths,
         Task::Chat(&prompt, selection.unwrap_or_default()),
         &mut turn.cancel,
-        |s| on_delta.send(s).map_err(|_| Failure::Cancelled),
+        |event| {
+            if let AssistantEvent::Usage(sample) = &event {
+                usage = Some(*sample);
+            }
+            on_delta.send(event).map_err(|_| Failure::Cancelled)
+        },
     )
     .await?
-    .text()
+    .text()?;
+    // The invocation result may arrive before the last channel event.
+    Ok(AssistantReply { text, usage })
 }
 
 /// Reads just the chosen CLI's capabilities. This command never receives a

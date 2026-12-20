@@ -46,6 +46,11 @@ export interface WorkspaceRoot {
   readonly title: string;
 }
 
+export interface ReferenceFiles {
+  readonly paths: readonly string[];
+  readonly truncated: boolean;
+}
+
 export interface DirectoryEntry {
   readonly name: string;
   readonly path: string;
@@ -94,6 +99,10 @@ export interface DocumentPort {
   /** Clears the backend workspace anchor; best-effort, no-op outside Tauri. */
   closeWorkspace(): Promise<void>;
   listDirectory(root: string, relative: string): Promise<ReadonlyArray<DirectoryEntry>>;
+  /** Workspace-relative Markdown paths only. The inventory never reads note bodies. */
+  listReferenceFiles(root: string): Promise<ReferenceFiles>;
+  /** Recheck the current workspace and path before reading one explicitly selected note. */
+  readReference(root: string, relative: string): Promise<string>;
   /** Searches saved Markdown lines under the currently opened workspace root. */
   searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult>;
   createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry>;

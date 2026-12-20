@@ -14,19 +14,22 @@ const shortcut = (page: Page) => page.keyboard.press("ControlOrMeta+k");
 declare global {
   interface Window {
     modelCalls: string[];
-    chatCalls: { provider: string; prompt: string; stopped: boolean; model?: string; effort?: string }[];
+    chatCalls: { provider: string; prompt: string; stopped: boolean; model?: string; effort?: string; fast?: boolean }[];
     completeChat: ((text: string) => void)[];
+    streamChat: ((text: string) => void)[];
+    usageChat: ((value: { usedTokens: number; contextWindow?: number }) => void)[];
   }
 }
-async function seed(page: Page, theme: "dark" | "light" = "light") {
+async function seed(page: Page, theme: "dark" | "light" = "light", extra: E2eFixtureSpec["files"] = [], opened: string[] = []) {
   const fixture: E2eFixtureSpec = {
     files: [
       { path, text: initial },
       { path: other, text: "另一篇打开的笔记" },
       { path: "/notes/参考/观测.md", text: "日出时间是六点。" },
+      ...extra,
     ],
     workspace: { path: "/notes", title: "笔记" },
-    session: { theme, openPaths: [path, other], activePath: path, workspacePath: "/notes", recent: [] },
+    session: { theme, openPaths: [path, other, ...opened], activePath: path, workspacePath: "/notes", recent: [] },
   };
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript((spec) => { window.__E2E_FIXTURE__ = spec; }, fixture);
@@ -35,6 +38,8 @@ async function seed(page: Page, theme: "dark" | "light" = "light") {
   await page.evaluate(() => {
     window.chatCalls = [];
     window.completeChat = [];
+    window.streamChat = [];
+    window.usageChat = [];
     window.modelCalls = [];
     window.__E2E_PORT__!.listAssistantModels = async ({ provider, model }) => {
       window.modelCalls.push(provider + "/" + (model || ""));
@@ -42,7 +47,7 @@ async function seed(page: Page, theme: "dark" | "light" = "light") {
       if (provider === "codex") return {
         currentModel: "alpha",
         models: [
-          { id: "alpha", name: "Alpha", efforts: levels, defaultEffort: "medium" },
+          { id: "alpha", name: "Alpha", efforts: levels, defaultEffort: "medium", supportsFast: true },
           { id: "beta", name: "Beta", efforts: levels.slice(0, 2), defaultEffort: "low" },
           { id: "fixed", name: "Solo", efforts: [] },
         ],
@@ -55,17 +60,18 @@ async function seed(page: Page, theme: "dark" | "light" = "light") {
             defaultEffort: "max", dynamic: model !== "k3" },
         ],
       };
-      return { currentModel:"abc", models:[{id:"abc",name:"Gamma", efforts:[]}] };
+      // Even an unexpected capability flag must never expose Fast on another provider.
+      return { currentModel:"abc", models:[{id:"abc",name:"Gamma", efforts:[], supportsFast:true}] };
     };
-    window.__E2E_PORT__!.runAssistant = ({ provider, prompt, signal, onDelta, model, effort }) => new Promise((resolve, reject) => {
-      const record = { provider, prompt, stopped: false, model, effort };
+    window.__E2E_PORT__!.runAssistant = ({ provider, prompt, signal, onDelta, onUsage, model, effort, fast }) => new Promise((resolve, reject) => {
+      const record = { provider, prompt, stopped: false, model, effort, fast };
       window.chatCalls.push(record);
+      window.streamChat.push(onDelta);
+      window.usageChat.push(value => onUsage?.(value));
       window.completeChat.push(text => {
         if (text === "auth") { reject("auth"); return; }
-        onDelta("结束");
         resolve(text);
       });
-      onDelta("正在回答");
       signal.addEventListener("abort", () => { record.stopped = true; });
     });
   });
@@ -73,14 +79,28 @@ async function seed(page: Page, theme: "dark" | "light" = "light") {
 async function finish(page: Page, text: string, index = 0) {
   await page.evaluate(([i,t]) => window.completeChat[i](t), [index, text] as const);
 }
+async function requestReferences(page: Page, ids: number[], index = 0) {
+  await finish(page, "OPUS_READ " + JSON.stringify(ids), index);
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(index + 2);
+  return page.evaluate(i => window.chatCalls[i].prompt, index + 1);
+}
+const waiting = (page: Page) => panel(page).locator(".assistant-turn").last()
+  .getByRole("status", { name: "Thinking" });
+
 async function send(page: Page, question: string) {
   await input(page).fill(question);
   await input(page).press("Enter");
-  await expect(panel(page)).toContainText("正在回答");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
 }
 const railButton = (page: Page) => page.getByRole("navigation", { name: "活动栏" })
   .getByRole("button", { name: "AI 助手", exact: true });
 const modelPicker = (page: Page) => panel(page).getByRole("button", { name: /^选择模型/ });
+const meter = (page: Page) => panel(page).getByRole("button", { name: /^上下文用量/ });
+async function narrowPanel(page: Page) {
+  const resize = page.getByRole("slider", { name: "调整助手宽度" });
+  for (let i = 0; i < 5; i++) await resize.press("ArrowRight");
+  await expect(panel(page)).toHaveCSS("width", "288px");
+}
 const effortSlider = (page: Page) => panel(page).getByRole("slider", { name: "思考程度" });
 const modelLink = (page: Page) => panel(page).getByRole("button", { name: /^切换模型/ });
 const openModels = async (page: Page) => {
@@ -144,9 +164,19 @@ test("reviews an unsaved selection, preserves adjacent text and undoes only the 
   await page.keyboard.type("old draft");
   await page.keyboard.press("Shift+Home");
   await shortcut(page);
-  await expect(panel(page)).toContainText("当前选区");
+  await expect(panel(page).locator(".assistant-choice span")).toHaveText("“old draft”");
   await button(page, "改写").click();
   await send(page, "翻译成中文");
+  const bubble = panel(page).locator(".assistant-question");
+  await expect(bubble).toHaveText("翻译成中文");
+  const caption = panel(page).locator(".assistant-question + .assistant-question-caption");
+  await expect(caption).toHaveText("“old draft”");
+  await expect(caption).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(caption).toHaveCSS("border-style", "none");
+  const messageBox = (await bubble.boundingBox())!;
+  const captionBox = (await caption.boundingBox())!;
+  expect(captionBox.y).toBeGreaterThan(messageBox.y + messageBox.height);
+  expect(Math.abs(captionBox.x + captionBox.width - messageBox.x - messageBox.width)).toBeLessThanOrEqual(6);
   const first = await page.evaluate(() => window.chatCalls[0]);
   expect(first.provider).toBe("codex");
   expect(first.prompt).toContain("old draft");
@@ -158,11 +188,324 @@ test("reviews an unsaved selection, preserves adjacent text and undoes only the 
   await expect(panel(page).locator("ins")).toContainText("旧草稿");
   await expect(editor(page)).toContainText("old draft");
   await button(page, "应用修改").click();
+  await expect(caption).toHaveText("“old draft”");
   await expect(editor(page)).toContainText("旧草稿");
   await expect(editor(page)).toContainText("内部备注");
   await page.keyboard.press("ControlOrMeta+z");
   await expect(editor(page)).toContainText("old draft");
   expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+test("opening chat slowly never takes focus back from a newer editor selection", async ({ page }) => {
+  let release!: () => void;
+  const loading = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/src/assistant/AssistantPanel.tsx*", async route => {
+    await loading;
+    await route.continue();
+  });
+  try {
+    await seed(page);
+    await shortcut(page);
+    await expect(panel(page)).toContainText("正在打开助手");
+    await editor(page).locator(".cm-line").filter({ hasText: "涨潮" }).click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+End");
+    await expect(editor(page)).toBeFocused();
+    release();
+    await expect(modelPicker(page)).toContainText("Alpha");
+    await expect(panel(page).locator(".assistant-choice span")).toHaveText("“涨潮时，海…淹没礁石。”");
+    await expect(editor(page)).toBeFocused();
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(panel(page).locator(".assistant-choice span")).toHaveText("“涨潮时，海水淹没礁石”");
+    await shortcut(page);
+    await expect(input(page)).toBeFocused();
+  } finally {
+    release();
+  }
+});
+
+test("previews both ends of the live selection and keeps the sent quote with its own question", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await expect(input(page)).toBeFocused();
+  await narrowPanel(page);
+  const passage = "风起时渔船驶出港口，日落后灯塔渐渐亮起。";
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText(passage);
+  await page.keyboard.press("Shift+Home");
+  const label = panel(page).locator(".assistant-choice span");
+  const quote = "“风起时渔船…渐渐亮起。”";
+  await expect(label).toHaveText(quote);
+  await expect(panel(page).locator('option[value="selection"]')).toHaveText(quote);
+  expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(label).toHaveText("“起时渔船驶…渐渐亮起。”");
+  await page.keyboard.press("Shift+Home");
+  await send(page, "解释这句");
+  const caption = panel(page).locator(".assistant-question-caption");
+  await expect(caption).toHaveText(quote);
+  const payload = await page.evaluate(() => JSON.parse(window.chatCalls[0].prompt.split("\n").at(-1)!));
+  expect(payload.正文.内容).toBe(passage);
+  await finish(page, "回复");
+  await editor(page).click();
+  await expect(label).toHaveText("当前文档");
+  await send(page, "继续");
+  await expect(caption).toHaveText(quote);
+  await finish(page, "第二条回复", 1);
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("🌊".repeat(12));
+  await page.keyboard.press("Shift+Home");
+  await expect(label).toHaveText("“🌊🌊🌊🌊…🌊🌊🌊🌊”");
+  expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+test("plain questions hide the scope and consecutive waits use different phrases", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  const scope = panel(page).getByRole("combobox", { name: "发送范围" });
+  const phrases = new Set<string>();
+  for (let i = 0; i < 4; i++) {
+    await scope.selectOption(i % 2 ? "document" : "none");
+    const question = "测试，回复 " + (i + 1);
+    await input(page).fill(question);
+    await input(page).press("Enter");
+    const turn = panel(page).locator(".assistant-turn").nth(i);
+    await expect(turn.locator(".assistant-question")).toHaveText(question);
+    await expect(turn).not.toContainText(/不附正文|当前文档|当前选区|当前译文/);
+    await expect(turn.locator("small")).toHaveCount(0);
+    const status = turn.getByRole("status", { name: "Thinking" });
+    await expect(status).toHaveCSS("animation-name", "none");
+    const phrase = (await status.innerText()).trim();
+    expect(phrase).toMatch(/^[A-Z][a-z]+…$/);
+    phrases.add(phrase);
+    await finish(page, String(i + 1), i);
+    await expect(turn.locator(".assistant-markdown")).toHaveText(String(i + 1));
+    const payload = await page.evaluate(i => JSON.parse(window.chatCalls[i].prompt.split("\n").at(-1)!), i);
+    expect(!!payload.正文).toBe(!!(i % 2));
+  }
+  expect(phrases.size).toBe(4);
+});
+
+test("centers toolbar icons and the model chip on the same line when sending or stopping", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await expect(modelPicker(page)).toContainText("Alpha");
+  const bar = panel(page).locator(".assistant-compose-bottom");
+  const check = async () => {
+    const offsets = await bar.evaluate(row => {
+      const center = (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      };
+      return [".assistant-action path", ".assistant-model-chip", ".assistant-context-track",
+        ".assistant-send", ".assistant-send path"].map(selector => Math.abs(center(row.querySelector(selector)!) - center(row)));
+    });
+    expect(Math.max(...offsets)).toBeLessThan(0.25);
+  };
+  await check();
+  await send(page, "检查布局");
+  await check();
+  await finish(page, "完成");
+});
+
+async function expectUsageInsideInput(page: Page) {
+  const field = (await input(page).boundingBox())!;
+  const tip = (await page.getByRole("tooltip").boundingBox())!;
+  expect(tip.y).toBeGreaterThanOrEqual(field.y);
+  expect(tip.x).toBeGreaterThanOrEqual(field.x);
+  expect(tip.y + tip.height).toBeLessThanOrEqual(field.y + field.height);
+  expect(tip.x + tip.width).toBeLessThanOrEqual(field.x + field.width);
+}
+
+test("shows a dark, centered context summary and keeps the exact sample accessible", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  const ring = meter(page);
+  const tip = page.getByRole("tooltip");
+  const pos = await ring.boundingBox();
+  await ring.hover();
+  await expect(tip).toContainText("背景信息窗口：");
+  await expect(tip).not.toContainText("%");
+  await expectUsageInsideInput(page);
+  expect(await ring.boundingBox()).toEqual(pos);
+  await input(page).hover();
+  await expect(tip).toHaveCount(0);
+  await send(page, "查看这条消息的上下文");
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 32000, contextWindow: 128000 }));
+  await expect(ring).toHaveAccessibleName(/25%/);
+  await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "75");
+  await ring.hover();
+  await expect(tip).toHaveCSS("background-color", "rgb(27, 28, 30)");
+  await expect(tip).toHaveCSS("text-align", "center");
+  await expect(tip.locator(":scope > *")).toHaveText(["背景信息窗口：", "25% 已用（剩余 75%）", "已用 32k 标记，共 128k"]);
+  await expect(ring).toHaveAccessibleName(/32,000.*128,000.*本次请求/);
+  await expectUsageInsideInput(page);
+  for (const [usedTokens, summary] of [
+    [0, "0% 已用（剩余 100%）"],
+    [1, "<1% 已用（剩余 >99%）"],
+    [128000, "100% 已用（剩余 0%）"],
+  ] as const) {
+    await page.evaluate(used => window.usageChat[0]({ usedTokens: used, contextWindow: 128000 }), usedTokens);
+    await expect(tip).toContainText(summary);
+  }
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 185000, contextWindow: 828000 }));
+  await expect(tip.locator(":scope > *")).toHaveText(["背景信息窗口：", "22% 已用（剩余 78%）", "已用 185k 标记，共 828k"]);
+  await expect(ring).toHaveAccessibleName(/185,000.*828,000/);
+  await expectUsageInsideInput(page);
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 16000, contextWindow: 128000 }));
+  await expect(tip).toContainText("13% 已用（剩余 87%）");
+  await expect(waiting(page)).toBeVisible();
+  await finish(page, "答复");
+  await expect(ring).toHaveAccessibleName(/上次请求/);
+  await expect(tip).not.toContainText(/上次请求|本次请求|tokens/);
+  await expect(panel(page).locator(".assistant-turn")).not.toContainText(/tokens|上下文用量|12.5%/);
+  await page.keyboard.press("Escape");
+  await expect(tip).toHaveCount(0);
+  await ring.press("Enter");
+  await expect(tip).toContainText("已用 16k 标记，共 128k");
+  await page.keyboard.press("Escape");
+  await expect(tip).toHaveCount(0);
+  await expect(ring).toBeFocused();
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 99999, contextWindow: 100000 }));
+  await expect(ring).toHaveAccessibleName(/12.5%/);
+  expect(await page.evaluate(() => window.chatCalls.length)).toBe(1);
+});
+
+test("isolates context by model, document, agent and conversation", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await send(page, "已有记录");
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 10000, contextWindow: 40000 }));
+  await finish(page, "结束");
+  const ring = meter(page);
+  await expect(ring).toHaveAccessibleName(/25%/);
+  await openModels(page);
+  await page.getByRole("option", { name: "Beta" }).click();
+  await expect(ring).not.toHaveAccessibleName(/%/);
+  await openModels(page);
+  await page.getByRole("option", { name: "Alpha" }).click();
+  await page.keyboard.press("Escape");
+  await expect(ring).toHaveAccessibleName(/25%/);
+  await page.getByRole("tab", { name: /日记/ }).click();
+  await expect(ring).not.toHaveAccessibleName(/%/);
+  await page.getByRole("tab", { name: /海岸/ }).click();
+  await expect(ring).toHaveAccessibleName(/25%/);
+  await choose(page, "Kimi Code");
+  await expect(ring).not.toHaveAccessibleName(/%/);
+  await choose(page, "Codex");
+  await expect(ring).toHaveAccessibleName(/25%/);
+  await button(page, "新对话").click();
+  await expect(ring).not.toHaveAccessibleName(/%/);
+  await button(page, "最近对话").click();
+  await panel(page).getByText("已有记录", { exact: true }).click();
+  await expect(ring).toHaveAccessibleName(/25%/);
+  expect(await page.evaluate(() => JSON.stringify(window.__E2E_PORT__!.session))).not.toContain("usedTokens");
+});
+
+test("a reference follow-up replaces prior counters and a late event cannot change them", async ({ page }) => {
+  await seed(page, "dark");
+  await shortcut(page);
+  await input(page).fill("读一下 @日记");
+  await page.getByRole("option", { name: /日记.md/ }).click();
+  await input(page).press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  const ring = meter(page);
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 8100, contextWindow: 10000 }));
+  await expect(ring).toHaveAccessibleName(/81%/);
+  await requestReferences(page, [1]);
+  await expect(ring).not.toHaveAccessibleName(/%/);
+  await page.evaluate(() => {
+    window.usageChat[1]({ usedTokens: 970 });
+    window.usageChat[0]({ usedTokens: 9999, contextWindow: 10000 });
+  });
+  await ring.click();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText("已用 970 标记");
+  await expect(tip).toContainText("总容量未知");
+  await expect(tip).toHaveCSS("background-color", "rgb(27, 28, 30)");
+  await expectUsageInsideInput(page);
+  await expect(tip).not.toContainText("%");
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => window.usageChat[1]({ usedTokens: 2075, contextWindow: 10000 }));
+  await expect(ring).toHaveAccessibleName(/20.8%/);
+  await finish(page, "正文", 1);
+  await expect(ring).toHaveAccessibleName(/20.8%/);
+  await input(page).click();
+  await expect(tip).toHaveCount(0);
+  await send(page, "终止");
+  await button(page, "停止生成").click();
+  await page.evaluate(() => window.usageChat[2]({ usedTokens: 1, contextWindow: 1 }));
+  await expect(ring).toHaveAccessibleName(/20.8%/);
+});
+
+test("a quiet shimmer gives way to the first answer line without a model header or extra gap", async ({ page }) => {
+  await seed(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await railButton(page).click();
+  await expect(modelPicker(page)).toContainText("Alpha");
+  await send(page, "测试，回复 1");
+  const turn = panel(page).locator(".assistant-turn");
+  const status = waiting(page);
+  const question = turn.locator(".assistant-question");
+  await expect(question).toHaveText("测试，回复 1");
+  await expect(turn).not.toContainText(/Alpha|正在连接|生成中|正在读取|已读/);
+  await expect(status).toHaveCSS("opacity", "1");
+  await expect(status).toHaveCSS("animation-name", /assistant-shimmer/);
+  await expect(status).toHaveCSS("font-weight", "400");
+  const tones = await status.evaluate(el => getComputedStyle(el).backgroundImage.match(/rgb\([^)]+\)/g));
+  expect(tones).toEqual(["rgb(138, 138, 138)", "rgb(102, 102, 102)", "rgb(138, 138, 138)"]);
+  const position = () => status.evaluate(el => getComputedStyle(el).backgroundPositionX);
+  const start = await position();
+  await expect.poll(position).not.toBe(start);
+  const box = (await status.boundingBox())!;
+  const before = await status.textContent();
+  // Speed up the existing CSS sweeps without relying on long wall-clock sleeps.
+  await status.evaluate(el => el.getAnimations().forEach(animation => {
+    if ((animation as CSSAnimation).animationName === "assistant-shimmer") animation.updatePlaybackRate(6);
+  }));
+  await expect.poll(() => status.textContent()).not.toBe(before);
+  const changed = (await status.boundingBox())!;
+  expect(changed.y).toBeCloseTo(box.y, 0);
+  expect(changed.height).toBeCloseTo(box.height, 0);
+  const questionBox = (await question.boundingBox())!;
+  expect(box.width).toBeLessThan(100);
+  expect(box.y - questionBox.y - questionBox.height).toBeLessThan(20);
+  await page.evaluate(() => window.streamChat[0]("1"));
+  await expect(status).toHaveCount(0);
+  const partial = turn.locator(".assistant-partial");
+  await expect(partial).toHaveText("1");
+  expect((await partial.boundingBox())!.y).toBeCloseTo(box.y, 0);
+  await finish(page, "1");
+  const answer = turn.locator(".assistant-question + .assistant-markdown");
+  await expect(answer).toHaveText("1");
+  expect((await answer.boundingBox())!.y).toBeCloseTo(box.y, 0);
+  await expect(turn).not.toContainText(/Alpha|Thinking…|生成中/);
+  await expect(button(page, "复制")).toBeVisible();
+  await expect(button(page, "插入文末")).toBeVisible();
+});
+
+test("keeps one static thinking label with reduced motion, clearing it on failure or cancellation", async ({ page }) => {
+  await seed(page, "dark");
+  await shortcut(page);
+  await send(page, "等待取消");
+  const status = waiting(page);
+  await expect(status).toHaveCSS("animation-name", "none");
+  await expect(status).toHaveCSS("background-image", "none");
+  await expect(status).toHaveCSS("color", "rgb(148, 148, 148)");
+  await button(page, "停止生成").click();
+  await expect(waiting(page)).toHaveCount(0);
+  await expect(panel(page)).toContainText("已停止");
+  await page.evaluate(() => window.streamChat[0]("晚到的内容"));
+  await finish(page, "晚到的内容");
+  await expect(panel(page)).not.toContainText("晚到的内容");
+  await send(page, "测试失败");
+  await finish(page, "auth", 1);
+  await expect(panel(page).getByRole("alert")).toContainText("登录");
+  await expect(waiting(page)).toHaveCount(0);
 });
 
 test("streams independent chats, keeps provider context private, and can stop an obsolete reply", async ({ page }) => {
@@ -219,6 +562,100 @@ test("rejects stale replacements after edits and releases runs when tabs close",
   await expect(panel(page)).not.toContainText("不能出现的文字");
 });
 
+test("only searches the open root, even when tabs from other folders are open", async ({ page }) => {
+  const external = ["/notes2/外部.md", "/notes/.hidden/private.md", "/sibling/外部.md"];
+  await seed(page, "light", external.map(path => ({ path, text: "private" })), external);
+  await shortcut(page);
+  await input(page).fill("@");
+  const menu = page.getByRole("listbox", { name: "引用笔记" });
+  await expect(menu).toContainText("观测.md");
+  await expect(menu).toContainText("日记.md");
+  await expect(menu).not.toContainText(/外部|private|海岸/);
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await expect(button(page, "移除引用 观测.md")).toBeVisible();
+  await input(page).fill("不丢失问题");
+  await page.locator(".sidebar-title").filter({ hasText: "notes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "关闭文件夹" }).click();
+  await expect(button(page, "移除引用 观测.md")).toHaveCount(0);
+  await expect(input(page)).toHaveValue("不丢失问题");
+  await input(page).fill("@");
+  await expect(menu).toContainText("打开文件夹");
+  await expect(menu.getByRole("option")).toHaveCount(0);
+});
+
+test("matches @ at the caret in a Chinese sentence and leaves ordinary email addresses alone", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  const field = input(page);
+  await field.fill("请参考，对比时间。");
+  await field.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(3, 3));
+  await page.keyboard.insertText("@观测");
+  await expect(page.getByRole("option", { name: /观测.md/ })).toBeVisible();
+  await field.press("Enter");
+  await expect(button(page, "预览引用 观测.md")).toBeVisible();
+  await expect(field).toHaveValue("请参考，对比时间。");
+  await page.keyboard.insertText("其中的日出记录");
+  await expect(field).toHaveValue("请参考其中的日出记录，对比时间。");
+  await field.fill("记录邮箱 user@example.com");
+  await expect(page.getByRole("listbox", { name: "引用笔记" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+});
+
+test("reuses the path index across queries, including matches beyond the first thousand, without opening any notes", async ({ page }) => {
+  await seed(page, "light", Array.from({ length: 1100 }, (_, i) => ({
+    path: "/notes/子目录/笔记" + (1000 + i) + ".md", text: "不读取这段",
+  })));
+  await page.evaluate(() => {
+    const port = window.__E2E_PORT__!;
+    const list = port.listReferenceFiles.bind(port);
+    port.listReferenceFiles = root => { window.modelCalls.push("index"); return list(root); };
+    const read = port.readReference.bind(port);
+    port.readReference = (root, path) => { window.modelCalls.push("read"); return read(root, path); };
+  });
+  await shortcut(page);
+  for (const query of ["@笔记2099", "@子目录/笔记209", "@2099"]) {
+    await input(page).fill(query);
+    await expect(page.getByRole("option", { name: /笔记2099.md/ })).toBeVisible();
+    await input(page).press("Escape");
+  }
+  await input(page).fill("比较 @笔记2099");
+  await page.getByRole("option", { name: /笔记2099.md/ }).click();
+  await expect(button(page, "预览引用 笔记2099.md")).toBeVisible();
+  expect(await page.evaluate(() => window.modelCalls.filter(call => call === "index" || call === "read"))).toEqual(["index"]);
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+  await input(page).fill("比较 @更新后");
+  await page.evaluate(async () => {
+    const port = window.__E2E_PORT__!;
+    await port.createMarkdownFile("/notes", "更新后.md");
+    port.emitDiskEvent({ kind: "changed", path: "/notes/更新后.md", modifiedUnixMs: 10, version: "new" });
+  });
+  await expect(page.getByRole("option", { name: /更新后.md/ })).toBeVisible();
+});
+
+test("a turn starts with relative paths only and the agent can request just one of the attached files", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await input(page).fill("对照 @日记");
+  await page.getByRole("option", { name: /日记.md/ }).click();
+  await input(page).fill("日出在几点 @参考/观测");
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await expect(panel(page).getByRole("combobox", { name: "发送范围" })).toHaveValue("none");
+  await input(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(1);
+  const first = await page.evaluate(() => window.chatCalls[0].prompt);
+  expect(first).not.toMatch(/内部备注|日出时间|另一篇打开|\/notes\//);
+  expect(JSON.parse(first.split("\n").at(-1)!).引用).toEqual([{ id: 1, path: "日记.md" }, { id: 2, path: "参考/观测.md" }]);
+  await finish(page, "OPUS_READ [2]");
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(2);
+  const second = await page.evaluate(() => window.chatCalls[1].prompt);
+  expect(second).toContain("日出时间是六点");
+  expect(second).not.toMatch(/内部备注|另一篇打开|\/notes\//);
+  await finish(page, "早上六点。", 1);
+  await expect(panel(page).locator(".assistant-turn")).toHaveCount(1);
+  await expect(panel(page)).toContainText("早上六点。");
+  await expect(panel(page)).not.toContainText("OPUS_READ");
+});
+
 test("references workspace Markdown only on request and works without the active note", async ({ page }) => {
   await seed(page);
   await shortcut(page);
@@ -228,14 +665,299 @@ test("references workspace Markdown only on request and works without the active
   await page.getByRole("option", { name: /观测.md/ }).click();
   await send(page, "日出在几点");
   const call = await page.evaluate(() => window.chatCalls[0]);
-  expect(call.prompt).toContain("日出时间是六点");
+  expect(call.prompt).toContain("参考/观测.md");
+  expect(call.prompt).not.toContain("日出时间是六点");
   expect(call.prompt).not.toContain("内部备注");
   expect(call.prompt).not.toContain("/notes/");
   expect(call.provider).toBe("claude");
-  await finish(page, "auth");
+  const followUp = await requestReferences(page, [1]);
+  expect(followUp).toContain("日出时间是六点");
+  expect(followUp).not.toMatch(/内部备注|\/notes\//);
+  await finish(page, "auth", 1);
   await expect(panel(page).getByRole("alert")).toContainText("登录");
   await expect(panel(page)).not.toContainText(/claude/i);
   await expect(editor(page)).toContainText(heading.slice(2));
+});
+
+test("closing the workspace during an agent read cancels the follow-up and preserves a newer question", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await page.evaluate(() => {
+    const port = window.__E2E_PORT__!;
+    const read = port.readReference.bind(port);
+    port.readReference = async (root, file) => {
+      const text = await read(root, file);
+      await new Promise<void>(resume => window.completeChat.push(() => resume()));
+      return text;
+    };
+  });
+  await input(page).fill("问一下 @观测");
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await input(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(1);
+  await finish(page, "OPUS_READ [1]");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  await expect(panel(page)).not.toContainText("正在读取");
+  await expect.poll(() => page.evaluate(() => window.completeChat.length)).toBe(2);
+  await input(page).fill("下一条草稿");
+  await page.locator(".sidebar-title").filter({ hasText: "notes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "关闭文件夹" }).click();
+  await expect(panel(page)).toContainText("已停止");
+  await finish(page, "resume", 1);
+  await expect(input(page)).toHaveValue("下一条草稿");
+  await expect(panel(page)).not.toContainText(/OPUS_READ|日出时间/);
+  expect(await page.evaluate(() => window.chatCalls.length)).toBe(1);
+});
+
+test("keeps one quiet waiting label across reads, with no read counters or control replies", async ({ page }) => {
+  await seed(page, "light", [{ path: "/notes/不需要.md", text: "无关内容" }]);
+  await shortcut(page);
+  for (const file of ["日记", "观测", "不需要"]) {
+    await input(page).fill("分别说了什么 @" + file);
+    await page.getByRole("option", { name: new RegExp(file + ".md") }).click();
+  }
+  await input(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(1);
+  const status = await waiting(page).elementHandle();
+  await page.evaluate(() => window.streamChat[0]("OPUS_READ [1]"));
+  const first = await requestReferences(page, [1]);
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  await expect(panel(page)).not.toContainText(/OPUS_READ|正在读取|已读/);
+  expect(first).toContain("另一篇打开的笔记");
+  expect(first).not.toMatch(/日出时间是六点|无关内容/);
+  const second = await requestReferences(page, [2], 1);
+  expect(await status!.evaluate(el => el.isConnected)).toBe(true);
+  expect(second).toContain("日出时间是六点");
+  expect(second).not.toContain("无关内容");
+  await finish(page, "答复结束。", 2);
+  await expect(panel(page).locator(".assistant-question")).toHaveText("分别说了什么");
+  const note = panel(page).locator(".assistant-question + .assistant-question-caption");
+  await expect(note).toHaveText("日记.md · 观测.md · 不需要.md");
+  await expect(panel(page).locator(".assistant-question-caption + .assistant-markdown")).toHaveText("答复结束。");
+  await expect(panel(page).locator(".assistant-turn")).not.toContainText(/OPUS_READ|正在读取|已读|Alpha|Thinking…/);
+  await send(page, "第二个问题");
+  const next = await page.evaluate(() => window.chatCalls[3].prompt);
+  expect(next).toContain("答复结束");
+  expect(next).not.toMatch(/OPUS_READ|日出时间是六点|另一篇打开|无关内容|内部备注/);
+  await finish(page, "完成", 3);
+  await button(page, "新对话").click();
+  await expect(panel(page).getByRole("combobox", { name: "发送范围" })).toHaveValue("document");
+});
+
+test("previews on demand and reads a long note in successive pages without leaking the root", async ({ page }) => {
+  const file = "/notes/参考/长篇.md";
+  const text = "# 海岸\n\n" + "日出🌊和潮汐。\n".repeat(11000) + "最后一行";
+  await seed(page, "light", [{ path: file, text: "添加时的旧内容" }]);
+  await shortcut(page);
+  await input(page).fill("读完再说 @长篇");
+  await page.getByRole("option", { name: /长篇.md/ }).click();
+  await expect(panel(page).getByRole("alert")).toHaveCount(0);
+  await page.evaluate(([file, text]) => window.__E2E_PORT__!.updateFile(file, text, "v2"), [file, text]);
+  await button(page, "预览引用 长篇.md").click();
+  const preview = page.getByRole("dialog", { name: "引用预览" });
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("长篇.md");
+  await expect(preview).toContainText("日出");
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await expect(input(page)).toHaveValue("读完再说 ");
+  expect(await page.evaluate(() => window.chatCalls.length)).toBe(0);
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  expect(await page.evaluate(() => window.chatCalls[0].prompt)).not.toMatch(/日出|旧内容|\/notes\//);
+  let body = JSON.parse((await requestReferences(page, [1])).split("\n").at(-1)!);
+  expect(body.引用[0].pages).toBeGreaterThan(1);
+  expect(body.引用[0].text).not.toContain("最后一行");
+  const pages = body.引用[0].pages;
+  for (let i = 1; i < pages; i++) {
+    body = JSON.parse((await requestReferences(page, [1], i)).split("\n").at(-1)!);
+  }
+  expect(body.引用.map((r: { text: string }) => r.text).join("") === text).toBe(true);
+  expect(body.引用[0].path).toBe("参考/长篇.md");
+  await finish(page, "长篇读完", pages);
+  await expect(panel(page)).toContainText("长篇读完");
+  await expect(panel(page).locator(".assistant-turn")).toHaveCount(1);
+});
+
+test("selects long file names and sends multiple complete notes above the old aggregate limit", async ({ page }) => {
+  const name = "chapter-".repeat(10) + "end.md";
+  await seed(page, "light", [
+    { path: "/notes/参考/" + name, text: "a".repeat(40_000) + "第一篇结尾" },
+    { path: "/notes/参考/资料.md", text: "b".repeat(40_000) + "第二篇结尾" },
+  ]);
+  await shortcut(page);
+  await input(page).fill("比较 @" + name);
+  await expect(page.getByRole("option", { name: new RegExp(name) })).toBeVisible();
+  await input(page).press("Enter");
+  await expect(button(page, "移除引用 " + name)).toBeVisible();
+  await input(page).fill("比较 @资料");
+  await page.getByRole("option", { name: /资料.md/ }).click();
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  await requestReferences(page, [1, 2]);
+  const prompt = await requestReferences(page, [1, 2], 1);
+  expect(prompt).toContain("第一篇结尾");
+  expect(prompt).toContain("第二篇结尾");
+  expect(prompt).not.toContain("/notes/");
+});
+
+test("lets the user select the end of an oversized reference instead of truncating or sending the file", async ({ page }) => {
+  const text = "未授权的开头\n" + "大段资料不发送。\n".repeat(40_000) + "应当引用的尾段 🌊";
+  await seed(page, "dark", [{ path: "/notes/参考/年鉴.md", text }]);
+  await shortcut(page);
+  await input(page).fill("解释 @年鉴");
+  await page.getByRole("option", { name: /年鉴.md/ }).click();
+  await button(page, "预览引用 年鉴.md").click();
+  const preview = page.getByRole("dialog", { name: "引用预览" });
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("选中");
+  await expect(button(page, "引用选区")).toBeDisabled();
+  expect(await page.evaluate(() => window.chatCalls.length)).toBe(0);
+  const content = preview.getByRole("textbox", { name: "引用内容" });
+  await content.press("ControlOrMeta+End");
+  await content.press("Shift+Home");
+  const selection = preview.locator(".cm-selectionBackground").first();
+  await expect(selection).toHaveCSS("background-color", "rgba(255, 255, 255, 0.2)");
+  await button(page, "引用选区").click();
+  await expect(preview).toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+  await expect(button(page, "预览引用 年鉴.md")).toContainText("片段");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  expect(await page.evaluate(() => window.chatCalls[0].prompt)).not.toContain("应当引用");
+  const prompt = await requestReferences(page, [1]);
+  expect(prompt).toContain("应当引用的尾段 🌊");
+  expect(prompt).not.toMatch(/未授权|不发送|\/notes\//);
+  expect(JSON.parse(prompt.split("\n").at(-1)!).用户请求).toBe("解释");
+});
+
+test("opens oversized references locally, finds a passage and sends only that excerpt on request", async ({ page }) => {
+  const first = "甲".repeat(12_000);
+  const filename = "A long file name with spaces.md";
+  const second = "乙\n".repeat(170_000) + "末尾的浪花 Wave";
+  await page.setViewportSize({ width: 680, height: 480 });
+  await seed(page, "light", [
+    { path: "/notes/甲.md", text: first }, { path: "/notes/参考/" + filename, text: second },
+  ]);
+  await shortcut(page);
+  await input(page).fill("对比 @甲");
+  await page.getByRole("option", { name: /甲.md/ }).click();
+  await input(page).fill("对比 @参考/" + filename);
+  await page.getByRole("option", { name: /long file/ }).click();
+  await button(page, "预览引用 " + filename).click();
+  const preview = page.getByRole("dialog", { name: "引用预览" });
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  const content = preview.getByRole("textbox", { name: "引用内容" });
+  await content.press("ControlOrMeta+a");
+  await button(page, "引用选区").click();
+  await expect(preview).toContainText("选区仍然过长");
+  await button(page, "查找引用内容").click();
+  const search = preview.getByRole("textbox", { name: "查找" });
+  // CodeMirror commits the query on keyup, before the Enter keydown.
+  await search.pressSequentially("Wave");
+  await search.press("Enter");
+  await expect(button(page, "引用选区")).toBeEnabled();
+  await button(page, "引用选区").click();
+  await expect(button(page, "预览引用 " + filename)).toContainText("片段");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  const data = JSON.parse((await requestReferences(page, [1, 2])).split("\n").at(-1)!);
+  expect(data.引用[0].text === first).toBe(true);
+  expect(data.引用[1]).toEqual({ id: 2, path: "参考/" + filename, name: filename, text: "Wave", 范围: "片段" });
+  expect(data.用户请求).toBe("对比");
+});
+
+test("a slow preview cannot replace a newer query or reattach a removed file", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await page.evaluate(() => {
+    const port = window.__E2E_PORT__!;
+    const open = port.readReference.bind(port);
+    port.readReference = async (root, path) => {
+      const file = await open(root, path);
+      await new Promise<void>(resume => window.completeChat.push(() => resume()));
+      return file;
+    };
+  });
+  await input(page).fill("旧问题 @观");
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await button(page, "预览引用 观测.md").click();
+  await expect.poll(() => page.evaluate(() => window.completeChat.length)).toBe(1);
+  await button(page, "移除引用 观测.md").click();
+  await input(page).fill("新问题 @观测");
+  await finish(page, "resume");
+  await expect(page.getByRole("dialog", { name: "引用预览" })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: /观测.md/ })).toBeEnabled();
+  await expect(input(page)).toHaveValue("新问题 @观测");
+  await expect(button(page, "移除引用 观测.md")).toHaveCount(0);
+  await input(page).fill("新问题 @日记");
+  await input(page).press("Enter");
+  await expect(button(page, "预览引用 日记.md")).toBeVisible();
+});
+
+test("preview can narrow an attachment, ignores presentation shortcuts and keeps remove separate", async ({ page }) => {
+  await seed(page, "light", [{ path: "/notes/资料.md", text: "第一行\n仅这一段\n最后一行" }]);
+  await shortcut(page);
+  await input(page).fill("请核对 @资料");
+  await page.getByRole("option", { name: /资料.md/ }).click();
+  await button(page, "预览引用 资料.md").click();
+  const preview = page.getByRole("dialog", { name: "引用预览" });
+  const content = preview.getByRole("textbox", { name: "引用内容" });
+  await content.press("ControlOrMeta+Shift+Enter");
+  await expect(page.locator(".presentation-overlay")).toHaveCount(0);
+  await expect(preview).toBeVisible();
+  await content.press("ControlOrMeta+Home");
+  await content.press("ArrowDown");
+  await content.press("Shift+End");
+  await button(page, "引用选区").click();
+  await expect(button(page, "预览引用 资料.md")).toContainText("片段");
+  await button(page, "预览引用 资料.md").click();
+  await expect(content).toHaveText("仅这一段");
+  await button(page, "关闭预览").click();
+  await button(page, "移除引用 资料.md").click();
+  await expect(button(page, "预览引用 资料.md")).toHaveCount(0);
+  await expect(input(page)).toHaveValue("请核对 ");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+});
+
+test("a missing original selection is never reported as an oversized reference", async ({ page }) => {
+  await seed(page);
+  const line = editor(page).locator(".cm-line").filter({ hasText: "涨潮" });
+  await line.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await shortcut(page);
+  await input(page).fill("比较两段");
+  await line.click();
+  await expect(panel(page).locator(".assistant-choice span")).toHaveText("请重新选择");
+  await input(page).fill("比较两段 @观测");
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await expect(page.getByRole("dialog", { name: "引用预览" })).toHaveCount(0);
+  await expect(button(page, "预览引用 观测.md")).toBeVisible();
+  await input(page).press("Enter");
+  await expect(panel(page).getByRole("alert")).toContainText("选中");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+});
+
+test("keeps a small attachment when only the active note exceeds the limit, then sends without that note", async ({ page }) => {
+  await seed(page, "light", [{ path: "/notes/超长正文.md", text: "正文".repeat(14).concat("\n").repeat(10_000) }]);
+  await page.getByRole("treeitem", { name: /超长正文.md/ }).locator(".file-tree-name").click();
+  await expect(page.getByRole("tab", { name: /超长正文/ })).toHaveAttribute("aria-selected", "true");
+  await shortcut(page);
+  await input(page).fill("简单介绍 @观测");
+  await page.getByRole("option", { name: /观测.md/ }).click();
+  await expect(button(page, "预览引用 观测.md")).toBeVisible();
+  await panel(page).getByRole("combobox", { name: "发送范围" }).selectOption("document");
+  await input(page).press("Enter");
+  await expect(panel(page).getByRole("alert")).toContainText("不附正文");
+  await expect(input(page)).toHaveValue("简单介绍 ");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+  await panel(page).getByRole("combobox", { name: "发送范围" }).selectOption("none");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  const data = JSON.parse((await requestReferences(page, [1])).split("\n").at(-1)!);
+  expect(data.正文).toBeUndefined();
+  expect(data.引用).toEqual([{ id: 1, name: "观测.md", path: "参考/观测.md", text: "日出时间是六点。" }]);
 });
 
 test("shows separately readable versions of the sentence and ignores composing Enter", async ({ page }) => {
@@ -248,7 +970,7 @@ test("shows separately readable versions of the sentence and ignores composing E
   await input(page).press("Shift+Enter");
   await expect(input(page)).toHaveValue("压缩为一段\n");
   await input(page).press("Enter");
-  await expect(panel(page)).toContainText("正在回答");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
   await finish(page, "涨潮时礁石没入水中。");
   await expect(panel(page).getByLabel("修改前", { exact: true })).toHaveText(initial);
   await expect(panel(page).getByLabel("修改后", { exact: true })).toHaveText("涨潮时礁石没入水中。");
@@ -298,7 +1020,7 @@ test("never expands a selected passage to the full note while a question is bein
   await page.getByRole("menuitem", { name: /询问选中内容/ }).click();
   await expect(input(page)).toHaveValue("分析这段话");
   await input(page).press("Enter");
-  await expect(panel(page)).toContainText("正在回答");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
   const call = await page.evaluate(() => window.chatCalls[0]);
   expect(call.prompt).toContain("涨潮");
   expect(call.prompt).not.toContain("内部备注");
@@ -317,36 +1039,39 @@ test("assistant keeps unsent text during provider selection, previous note attac
   await choose(page, "OpenCode");
   await expect(input(page)).toHaveValue("找出共同点 ");
   await input(page).press("Enter");
-  await expect(panel(page)).toContainText("正在回答");
-  expect((await page.evaluate(() => window.chatCalls[0])).prompt).toContain("draft_from_other");
-  await finish(page,"两篇笔记都提到海岸。");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  expect((await page.evaluate(() => window.chatCalls[0])).prompt).not.toContain("draft_from_other");
+  expect(await requestReferences(page, [1])).toContain("draft_from_other");
+  await finish(page,"两篇笔记都提到海岸。", 1);
   await send(page, "继续");
-  expect((await page.evaluate(() => window.chatCalls[1])).prompt).not.toContain("draft_from_other");
+  expect((await page.evaluate(() => window.chatCalls[2])).prompt).not.toContain("draft_from_other");
   await button(page, "停止生成").click();
   await expect(panel(page)).toContainText("已停止");
 });
 
-test("pins model labels to turns, stores choices per agent and resolves the new model's own levels", async ({ page }) => {
+test("keeps models in the picker and history, stores per-agent choices and resolves each model's levels", async ({ page }) => {
   await seed(page);
   await choose(page, "Codex");
   expect(await page.evaluate(() => window.modelCalls)).toEqual([]);
   await railButton(page).click();
   await expect(modelPicker(page)).toContainText("Alpha");
-  await expect(modelPicker(page)).toContainText("Medium");
+  await expect(modelPicker(page)).toContainText("medium");
   await modelPicker(page).click();
-  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "medium");
   await effortSlider(page).press("ArrowRight");
-  await expect(modelPicker(page)).toContainText("High");
+  await expect(modelPicker(page)).toContainText("high");
   await send(page, "分析段落");
   await openModels(page);
   await page.getByRole("option", { name: "Beta" }).click();
-  await expect(modelPicker(page)).toContainText("Low");
+  await expect(modelPicker(page)).toContainText("low");
   await finish(page, "这是一份观测记录。");
-  await expect(panel(page).locator(".assistant-byline")).toContainText("Alpha");
+  await expect(panel(page).locator(".assistant-markdown")).toHaveText("这是一份观测记录。");
+  await expect(panel(page).locator(".assistant-feed")).not.toContainText(/Alpha|Beta/);
   await expect(panel(page)).not.toContainText("Codex");
   await send(page, "简短一点");
   await finish(page, "记录。", 1);
-  await expect(panel(page).locator(".assistant-byline").last()).toContainText("Beta");
+  await expect(panel(page).locator(".assistant-markdown").last()).toHaveText("记录。");
+  await expect(panel(page).locator(".assistant-feed")).not.toContainText(/Alpha|Beta/);
   const calls = await page.evaluate(() => window.chatCalls);
   expect(calls[0]).toMatchObject({ provider:"codex", model:"alpha", effort:"high" });
   expect(calls[1]).toMatchObject({ provider:"codex", model:"beta", effort:"low" });
@@ -354,7 +1079,7 @@ test("pins model labels to turns, stores choices per agent and resolves the new 
   await expect(modelPicker(page)).toContainText("K2");
   await openModels(page);
   await page.getByRole("option", { name: "K3", exact: true }).click();
-  await expect(modelPicker(page)).toContainText("Max");
+  await expect(modelPicker(page)).toContainText("max");
   await send(page, "另一个问题");
   expect(await page.evaluate(() => window.chatCalls[2])).toMatchObject({ provider:"kimi", model:"k3", effort:"max" });
   await finish(page, "只属于这里。", 2);
@@ -388,9 +1113,28 @@ test("works from the welcome screen without fabricating a note or attaching an o
   await expect(panel(page).getByRole("combobox", { name:"发送范围" })).toHaveCount(0);
   await send(page, "写个提纲");
   expect(await page.evaluate(() => window.chatCalls[0].prompt)).not.toContain("内部备注");
+  await narrowPanel(page);
+  await page.evaluate(() => window.usageChat[0]({
+    usedTokens: Number.MAX_SAFE_INTEGER - 1, contextWindow: Number.MAX_SAFE_INTEGER,
+  }));
+  await meter(page).hover();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText(">99% 已用（剩余 <1%）");
+  await expect(meter(page)).toHaveAccessibleName(/9,007,199,254,740,991/);
+  await expectUsageInsideInput(page);
+  await input(page).hover();
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 120000, contextWindow: 1000000 }));
   await finish(page, "示例提纲");
   await expect(panel(page)).toContainText("示例提纲");
   await expect(panel(page).getByRole("button", {name:"改写"})).toHaveCount(0);
+  await input(page).fill("未发送的草稿");
+  await meter(page).hover();
+  await expect(tip).toContainText("已用 120k 标记，共 1M");
+  await expectUsageInsideInput(page);
+  await expect(input(page)).toBeFocused();
+  await expect(input(page)).toHaveValue("未发送的草稿");
+  await input(page).hover();
+  await expect(tip).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
   await railButton(page).click();
   await expect(panel(page)).toHaveCount(0);
@@ -477,34 +1221,184 @@ test("displays full English reasoning labels even at the minimum chat width", as
   await page.evaluate(() => {
     window.__E2E_PORT__!.listAssistantModels = async () => ({
       currentModel: "one", models: [{
-        id: "one", name: "A model with a long title and context window", defaultEffort: "xhigh",
+        id: "one", name: "A model with a long title and context window", defaultEffort: "xhigh", supportsFast: true,
         efforts: ["low","medium","high","xhigh","max","ultra"].map(id => ({ id, name: "本地化名称" })),
       }],
     });
   });
   await railButton(page).click();
-  const resize = page.getByRole("slider", { name:"调整助手宽度" });
-  for (let i=0; i<5; i++) await resize.press("ArrowRight");
-  await expect(panel(page)).toHaveCSS("width","288px");
-  await expect(modelPicker(page)).toContainText("XHigh");
+  await narrowPanel(page);
+  await expect(modelPicker(page)).toContainText("xhigh");
   const label = modelPicker(page).locator(".assistant-chip-effort");
   expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await modelPicker(page).click();
   const slider = effortSlider(page);
-  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(panel(page).locator(".assistant-model-chip .assistant-fast")).toHaveCount(0);
+  const bolt = panel(page).locator(".effort-heading .assistant-fast");
+  await expect(bolt).toHaveAttribute("title", /额度/);
+  await bolt.click();
+  await expect(panel(page).locator(".assistant-model-chip .assistant-fast")).toBeVisible();
+  await expect(slider).toHaveAttribute("aria-valuetext", "xhigh");
   await expect(slider).toHaveAttribute("max", "5");
   await slider.press("Home");
-  for (const name of ["Low", "Medium", "High", "XHigh", "Max", "Ultra"]) {
+  for (const name of ["low", "medium", "high", "xhigh", "max", "ultra"]) {
     await expect(slider).toHaveAttribute("aria-valuetext", name);
     await expect(label).toHaveText(name);
     expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    if (name !== "Ultra") await slider.press("ArrowRight");
+    if (name !== "ultra") await slider.press("ArrowRight");
   }
   await button(page, "恢复默认思考程度").click();
-  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(slider).toHaveAttribute("aria-valuetext", "xhigh");
   await page.keyboard.press("Escape");
   await send(page, "测试档位");
   expect(await page.evaluate(() => window.chatCalls[0].effort)).toBe("xhigh");
+});
+
+test("shows a plain solid Fast bolt on the launcher only while enabled", async ({ page }) => {
+  await seed(page);
+  await railButton(page).click();
+  await expect(modelPicker(page)).toContainText("Alpha");
+  const bolt = panel(page).locator(".assistant-model-chip").getByRole("button", { name: "Fast 模式" });
+  const card = page.getByRole("dialog", { name: "模型与思考程度" });
+  const cardBolt = card.getByRole("button", { name: "Fast 模式" });
+  await expect(bolt).toHaveCount(0);
+  await input(page).fill("保留我的草稿");
+  await modelPicker(page).click();
+  await expect(cardBolt).toHaveAttribute("aria-pressed", "false");
+  await expect(cardBolt).toHaveAccessibleDescription(/额度/);
+  await expect(cardBolt.locator("svg")).toHaveCSS("fill", "none");
+  await cardBolt.hover();
+  await expect(cardBolt).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await cardBolt.click();
+  await expect(bolt).toHaveAttribute("aria-pressed", "true");
+  for (const control of [cardBolt, bolt]) {
+    await control.hover();
+    await expect(control).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(control).toHaveCSS("box-shadow", "none");
+    await expect(control.locator("svg")).toHaveCSS("fill", "rgb(0, 0, 0)");
+  }
+  await expect(input(page)).toHaveValue("保留我的草稿");
+  await expect(cardBolt).toHaveAttribute("aria-pressed", "true");
+  await effortSlider(page).press("End");
+  await expect(cardBolt).toHaveAttribute("aria-pressed", "true");
+  await cardBolt.press("Space");
+  await expect(bolt).toHaveCount(0);
+  await expect(cardBolt).toHaveAttribute("aria-pressed", "false");
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "high");
+  await cardBolt.click();
+  await button(page, "恢复默认思考程度").click();
+  await expect(cardBolt).toHaveAttribute("aria-pressed", "true");
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "medium");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  await bolt.press("Enter");
+  await expect(bolt).toHaveCount(0);
+  await expect(modelPicker(page)).toBeFocused();
+  await expect(card).toHaveCount(0);
+  await finish(page, "完成");
+  await send(page, "再说一次");
+  const requests = await page.evaluate(() => window.chatCalls);
+  expect(requests[0]).toMatchObject({ provider: "codex", model: "alpha", effort: "medium", fast: true });
+  expect(requests[1]).toMatchObject({ provider: "codex", model: "alpha", effort: "medium", fast: false });
+});
+
+test("hides Fast on unsupported models and agents and clears it on model changes", async ({ page }) => {
+  await seed(page);
+  const bolts = panel(page).getByRole("button", { name: "Fast 模式" });
+  await railButton(page).click();
+  await modelPicker(page).click();
+  await bolts.click();
+  await openModels(page);
+  await page.getByRole("option", { name: "Beta" }).click();
+  await expect(modelLink(page)).toContainText("Beta");
+  await expect(bolts).toHaveCount(0);
+  await expect(page.locator(".effort-heading > svg, .assistant-model-button > svg")).toHaveCount(0);
+  await openModels(page);
+  await page.getByRole("option", { name: "Alpha" }).click();
+  await expect(bolts).toHaveCount(1);
+  await expect(bolts).toHaveAttribute("aria-pressed", "false");
+  await bolts.click();
+  await page.keyboard.press("Escape");
+  for (const other of ["Kimi Code", "Claude Code", "Antigravity", "Gemini CLI", "OpenCode"]) {
+    await choose(page, other);
+    await expect(modelPicker(page)).toBeEnabled();
+    await expect(bolts).toHaveCount(0);
+    await modelPicker(page).click();
+    await expect(bolts).toHaveCount(0);
+    await page.keyboard.press("Escape");
+  }
+  await send(page, "普通请求");
+  expect(await page.evaluate(() => window.chatCalls[0].fast)).toBeUndefined();
+  await finish(page, "普通回答");
+  await choose(page, "Codex");
+  await expect(bolts).toHaveCount(0);
+  await modelPicker(page).click();
+  await expect(bolts).toHaveAttribute("aria-pressed", "false");
+});
+
+test("Fast works without an effort slider and follows capability changes on refresh", async ({ page }) => {
+  await seed(page);
+  await page.evaluate(() => {
+    let lookups = 0;
+    window.__E2E_PORT__!.listAssistantModels = async () => ({
+      currentModel: "fixed",
+      models: [
+        { id: "fixed", name: "Fixed", efforts: [], supportsFast: true },
+        { id: "other", name: "Other", efforts: [], supportsFast: ++lookups !== 2 },
+      ],
+    });
+  });
+  await railButton(page).click();
+  const bolt = page.locator(".assistant-picker").getByRole("button", { name: "Fast 模式" });
+  const active = page.locator(".assistant-model-chip .assistant-fast");
+  await expect(active).toHaveCount(0);
+  await modelPicker(page).click();
+  await bolt.click();
+  await expect(bolt).toHaveAttribute("aria-pressed", "true");
+  await expect(active).toBeVisible();
+  await expect(effortSlider(page)).toHaveCount(0);
+  await page.getByRole("option", { name: "Other" }).click();
+  await expect(active).toHaveCount(0);
+  await modelPicker(page).click();
+  await expect(bolt).toHaveAttribute("aria-pressed", "false");
+  await bolt.press("Enter");
+  await expect(bolt).toHaveAttribute("aria-pressed", "true");
+  await button(page, "刷新模型列表").click();
+  await expect(modelPicker(page)).toHaveText("Other");
+  await expect(active).toHaveCount(0);
+  await modelPicker(page).click();
+  await expect(bolt).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await send(page, "测试刷新");
+  expect(await page.evaluate(() => window.chatCalls[0].fast)).toBeUndefined();
+  await finish(page, "已刷新");
+  await modelPicker(page).click();
+  await button(page, "刷新模型列表").click();
+  await modelPicker(page).click();
+  await expect(bolt).toHaveAttribute("aria-pressed", "false");
+});
+
+test("the track drifts continuously only when motion is enabled", async ({ page }) => {
+  await seed(page);
+  await railButton(page).click();
+  await modelPicker(page).click();
+  const track = page.locator(".effort-track");
+  const animations = () => track.evaluate(el => el.getAnimations({ subtree: true })
+    .filter(a => a.effect?.getTiming().iterations === Infinity && a.playState === "running").length);
+  expect(await animations()).toBe(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(animations).toBeGreaterThan(0);
+  await expect(track.locator(".effort-stars--near")).toHaveCSS("animation-name", "effort-drift");
+  const stars = track.locator(".effort-stars").first();
+  const position = () => stars.evaluate(el => getComputedStyle(el).transform);
+  const initialPosition = await position();
+  await expect.poll(position).not.toBe(initialPosition);
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "medium");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(animations).toBe(0);
+  await expect(stars).toHaveCSS("transform", "none");
 });
 
 test("one chip opens the effort card, supports real dragging, nested model selection and reset", async ({ page }) => {
@@ -512,12 +1406,12 @@ test("one chip opens the effort card, supports real dragging, nested model selec
   await railButton(page).click();
   const chip = modelPicker(page);
   await expect(chip).toContainText("Alpha");
-  await expect(panel(page).locator(".assistant-model-controls > button")).toHaveCount(1);
+  await expect(panel(page).locator(".assistant-model-button")).toHaveCount(1);
   await input(page).fill("保留我的问题");
   await chip.click();
   const slider = effortSlider(page);
   await expect(slider).toBeFocused();
-  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(slider).toHaveAttribute("aria-valuetext", "medium");
   await expect(page.getByRole("listbox", { name: "模型" })).toHaveCount(0);
   const box = (await slider.boundingBox())!;
   const y = box.y + box.height / 2;
@@ -525,12 +1419,12 @@ test("one chip opens the effort card, supports real dragging, nested model selec
   await page.mouse.down();
   await page.mouse.move(box.x + box.width + 5, y, {steps: 7});
   await page.mouse.up();
-  await expect(slider).toHaveAttribute("aria-valuetext", "High");
-  await expect(chip).toContainText("High");
+  await expect(slider).toHaveAttribute("aria-valuetext", "high");
+  await expect(chip).toContainText("high");
   await slider.click({position:{x:8, y:box.height/2}});
-  await expect(chip).toContainText("Low");
+  await expect(chip).toContainText("low");
   await button(page, "恢复默认思考程度").click();
-  await expect(chip).toContainText("Medium");
+  await expect(chip).toContainText("medium");
   await modelLink(page).click();
   await expect(slider).toBeVisible();
   const choices = page.getByRole("listbox", { name: "模型" });
@@ -543,15 +1437,15 @@ test("one chip opens the effort card, supports real dragging, nested model selec
   await choices.getByRole("option", {name:"Beta"}).click();
   await expect(modelLink(page)).toContainText("Beta");
   await expect(slider).toHaveAttribute("max", "1");
-  await expect(slider).toHaveAttribute("aria-valuetext", "Low");
+  await expect(slider).toHaveAttribute("aria-valuetext", "low");
   await slider.press("End");
-  await expect(chip).toContainText("Medium");
+  await expect(chip).toContainText("medium");
   await panel(page).locator(".assistant-start h3").click();
   await expect(slider).toHaveCount(0);
   await expect(input(page)).toHaveValue("保留我的问题");
   expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
   await input(page).press("Enter");
-  await expect(panel(page)).toContainText("正在回答");
+  await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
   expect(await page.evaluate(() => window.chatCalls[0])).toMatchObject({model:"beta",effort:"medium"});
 });
 
@@ -613,7 +1507,7 @@ test("thumb follows the pointer between discrete levels then snaps to the chosen
   await page.mouse.move(pointer, y, {steps:8});
   const left = await thumb.evaluate(el => el.getBoundingClientRect().left);
   expect(Math.abs(left + knob.width / 2 - pointer)).toBeLessThan(2);
-  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "medium");
   await page.mouse.up();
   await expect.poll(async () => Math.abs((await thumb.boundingBox())!.x - knob.x)).toBeLessThan(1);
 });

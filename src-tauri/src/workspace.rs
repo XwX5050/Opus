@@ -1,4 +1,7 @@
+mod references;
 mod search_index;
+pub use references::ReferenceFiles;
+pub(crate) use references::{reference_files, reference_path};
 pub(crate) use search_index::WorkspaceSearch;
 use std::collections::HashSet;
 use std::fmt;

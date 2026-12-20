@@ -1,4 +1,4 @@
-//! Project only model/effort IDs and labels from each CLI. Never forward
+//! Project only model/effort IDs, labels and Fast support. Never forward
 //! config layers, provider credentials, accounts or arbitrary ACP controls.
 use super::{Failure, Provider};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,8 @@ use serde_json::Value;
 pub struct Choice {
     pub model: String,
     pub effort: Option<String>,
+    // None keeps clients without speed selection compatible.
+    pub fast: Option<bool>,
 }
 
 pub(super) enum Task<'a> {
@@ -57,6 +59,7 @@ fn claude_effort(id: &str) -> bool {
 impl Choice {
     pub(super) fn validate(&self, provider: Provider) -> Result<(), Failure> {
         if (!self.model.is_empty() && !valid_id(&self.model))
+            || (self.fast.is_some() && (provider != Provider::Codex || self.model.is_empty()))
             || self.effort.as_ref().is_some_and(|level| {
                 self.model.is_empty()
                     || !valid_id(level)
@@ -100,6 +103,7 @@ pub(super) struct Model {
     pub name: String,
     pub efforts: Vec<Level>,
     pub default_effort: Option<String>,
+    pub supports_fast: bool,
     // Only session-scoped agents need a second lookup for a different model.
     pub dynamic: bool,
 }
@@ -138,6 +142,7 @@ impl Model {
             name: name(label, id),
             efforts: Vec::new(),
             default_effort: None,
+            supports_fast: false,
             dynamic: false,
         })
     }
@@ -145,6 +150,24 @@ impl Model {
         self.default_effort = current
             .filter(|id| self.efforts.iter().any(|level| level.id == *id))
             .map(str::to_owned);
+    }
+}
+
+pub(super) fn is_fast_tier(id: &Value) -> bool {
+    matches!(id.as_str(), Some("priority" | "fast"))
+}
+
+fn codex_has_fast(model: &Value) -> bool {
+    // Use protocol IDs, since display names and descriptions may be localized.
+    // Older servers used additionalSpeedTiers.
+    if model["serviceTiers"].is_null() {
+        array(&model["additionalSpeedTiers"])
+            .iter()
+            .any(is_fast_tier)
+    } else {
+        array(&model["serviceTiers"])
+            .iter()
+            .any(|tier| is_fast_tier(&tier["id"]))
     }
 }
 
@@ -185,6 +208,7 @@ impl Catalog {
                 .filter_map(|v| {
                     let id = v["model"].as_str().or_else(|| v["id"].as_str())?;
                     let mut m = Model::new(id, &v["displayName"])?;
+                    m.supports_fast = config["features"]["fast_mode"] != false && codex_has_fast(v);
                     m.efforts = array(&v["supportedReasoningEfforts"])
                         .iter()
                         .filter_map(|row| level(row["reasoningEffort"].as_str()?, &Value::Null))

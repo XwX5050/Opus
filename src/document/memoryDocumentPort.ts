@@ -10,6 +10,7 @@ import {
 } from "./DocumentPort";
 import { normalizeAssistantPreferences, type ModelQuery, type ModelCatalog } from "../assistant/types";
 import { normalizePathKey } from "./documentReducer";
+import { isReferencePath, workspacePrefix } from "./referencePath";
 import type {
   DiskEvent,
   OpenedFile,
@@ -166,6 +167,7 @@ export class MemoryDocumentPort implements DocumentPort {
   readonly #clipboardImageSaves: MemoryClipboardImageSave[] = [];
   readonly #scopeCalls: MemoryScopeCall[] = [];
   readonly #directories = new Map<string, string>();
+  #referenceRoot: string | null = null;
   readonly #listCalls: { root: string; relative: string }[] = [];
   readonly #watchCalls: MemoryWatchCall[] = [];
   readonly #drafts = new Map<string, { record: RecoveryDraft; updatedUnixMs: number }>();
@@ -427,6 +429,7 @@ export class MemoryDocumentPort implements DocumentPort {
   }
 
   async chooseWorkspace(): Promise<WorkspaceRoot | null> {
+    if (this.#options.workspace) this.#referenceRoot = this.#key(this.#options.workspace.path);
     return this.#options.workspace ? { ...this.#options.workspace } : null;
   }
 
@@ -435,12 +438,35 @@ export class MemoryDocumentPort implements DocumentPort {
     if (!directory) {
       throw new DocumentPortError("not_found", `Workspace not found: ${path}`);
     }
+    this.#referenceRoot = this.#key(directory);
     const name = directory.split("/").at(-1) ?? directory;
     return { path: directory, title: name };
   }
 
-  /** No-op: the in-memory port has no backend workspace anchor to clear. */
-  async closeWorkspace(): Promise<void> {}
+  async closeWorkspace(): Promise<void> { this.#referenceRoot = null; }
+
+  async listReferenceFiles(root: string) {
+    if (this.#key(root) !== this.#referenceRoot) throw new DocumentPortError("permission_denied", "Workspace changed");
+    const prefix = workspacePrefix(root, this.#pathPlatform);
+    const paths: string[] = [];
+    for (const [key, file] of this.#files) {
+      if (!key.startsWith(prefix)) continue;
+      const parts = key.slice(prefix.length).split(this.#pathPlatform === "windows" ? "\\" : "/");
+      const path = this.#pathPlatform === "windows" ? file.path.replaceAll("\\", "/") : file.path;
+      const relative = path.split("/").slice(-parts.length).join("/");
+      if (isReferencePath(relative)) paths.push(relative);
+    }
+    return { paths: paths.sort().slice(0, 50_000), truncated: paths.length > 50_000 };
+  }
+
+  async readReference(root: string, relative: string) {
+    if (this.#key(root) !== this.#referenceRoot || !isReferencePath(relative)) {
+      throw new DocumentPortError("permission_denied", "Invalid reference");
+    }
+    const file = this.#files.get(this.#key(root + "/" + relative));
+    if (!file) throw new DocumentPortError("not_found", "Reference not found");
+    return file.text;
+  }
 
   #resolveDirectory(root: string, relative: string): string {
     if (!relative && !this.#directories.has(this.#key(root))) {

@@ -78,6 +78,9 @@
 .assistant-start button:is(:hover, :focus-visible) { color: var(--text-primary); }
 
 .assistant-compose {
+  /* Reserve three lines in the input so showing usage never moves the toolbar. */
+  --context-line: 20px;
+  --context-height: calc(3 * var(--context-line) + 2 * var(--space-1) + 2px);
   flex: none;
   position: relative;
   display: flex;
@@ -102,7 +105,10 @@
   gap: var(--space-1);
 }
 .assistant-options { justify-content: space-between; }
-.assistant-compose-bottom { position: relative; }
+.assistant-compose-bottom {
+  position: relative;
+  --composer-control-size: 32px;
+}
 
 .assistant-choice, .assistant-compose .assistant-edit-toggle, .assistant-files button {
   display: inline-flex;
@@ -140,10 +146,66 @@
 }
 
 .assistant-files { flex-wrap: wrap; max-height: 64px; overflow: auto; }
-.assistant-files button { max-width: 100%; background: var(--surface-panel); }
+.assistant-file {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface-panel);
+  border-radius: var(--radius-medium);
+}
+.assistant-file button { outline-offset: -2px; padding-right: var(--space-1); }
+.assistant-file button:last-child { flex: none; padding-inline: 5px; }
+
+.reference-preview {
+  width: min(680px, 92vw);
+  height: min(680px, 82vh);
+  padding: 0;
+  margin: auto;
+  overflow: hidden;
+  background: var(--canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-large);
+  box-shadow: var(--shadow-dialog);
+}
+.reference-preview[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.reference-preview::backdrop { background: var(--backdrop); }
+.reference-preview :is(header, footer) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.reference-preview header { border-bottom: 1px solid var(--divider); }
+.reference-preview header strong {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reference-preview footer {
+  justify-content: space-between;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--divider);
+  font-size: var(--font-ui-size-small);
+}
+.reference-preview footer button { flex: none; min-height: 30px; }
+.reference-preview .reference-text { min-width: 0; min-height: 0; }
+.reference-text .cm-editor { height: 100%; outline: none; }
+.reference-text .cm-editor .cm-scroller {
+  overflow: auto;
+  overscroll-behavior: contain;
+  font: var(--font-ui-size-large)/1.75 var(--font-ui);
+}
+.reference-text .cm-scroller .cm-content { padding: var(--space-4); }
 .assistant-compose textarea {
   width: 100%;
-  min-height: 52px;
+  min-height: var(--context-height);
   max-height: min(25vh, 190px);
   resize: none;
   overflow-y: auto;
@@ -158,16 +220,17 @@
 }
 .assistant-compose textarea::placeholder { color: var(--text-muted); }
 .assistant-compose-bottom > button {
+  flex: none;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--composer-control-size);
+  height: var(--composer-control-size);
+  padding: 0;
 }
 .assistant-compose-bottom .assistant-send {
   border-radius: 50%;
   color: var(--canvas);
   margin-left: auto;
   background: var(--accent);
-  flex: none;
 }
 .assistant-compose-bottom .assistant-send:hover:not(:disabled) {
   background: var(--accent-hover, var(--text-secondary));
@@ -176,6 +239,48 @@
   background: var(--surface-active);
   color: var(--text-muted);
   opacity: 1;
+}
+
+.assistant-compose-bottom .assistant-context-meter {
+  width: 26px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.assistant-compose-bottom .assistant-context-meter:is(:hover, :active, :focus-visible) {
+  background: transparent;
+  color: var(--text-primary);
+}
+.assistant-context-track { opacity: .25; }
+.assistant-context-track[stroke-dasharray] { opacity: .45; }
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-context-fill { transition: stroke-dashoffset var(--anim-moderate) ease-out; }
+}
+
+/* Keep the card just above the ring, bounded by the text field. */
+.assistant-context-info {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-1));
+  z-index: 4;
+  display: grid;
+  align-content: center;
+  width: max-content;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid var(--context-card-border);
+  border-radius: var(--space-4);
+  box-shadow: var(--context-card-shadow);
+  background: var(--context-card);
+  color: var(--context-card-text);
+  text-align: center;
+  font-size: var(--font-ui-size);
+  line-height: var(--context-line);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.assistant-context-info > div {
+  color: var(--context-card-heading);
+  font-weight: 500;
 }
 
 .assistant-menu {
@@ -222,18 +327,64 @@
   background: var(--surface-active);
   border-radius: var(--radius-large) var(--radius-large) var(--radius-small) var(--radius-large);
 }
-.assistant-question small { display: block; color: var(--text-secondary); font-size: var(--font-ui-size-small); }
-.assistant-question div, .assistant-partial, .assistant-diff, .assistant-markdown p { white-space: pre-wrap; }
-.assistant-byline {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
+.assistant-question:has(+ .assistant-question-caption) { margin-bottom: var(--space-1); }
+.assistant-question-caption {
+  display: block;
+  width: fit-content;
+  max-width: 92%;
+  margin: 0 var(--space-1) var(--space-4) auto;
   font-size: var(--font-ui-size-small);
+  line-height: 1.45;
   color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.assistant-byline b { color: var(--text-primary); font-size: var(--font-ui-size); font-weight: 600; }
-.assistant-working::after { content: "…"; }
+.assistant-question, .assistant-partial, .assistant-diff, .assistant-markdown p { white-space: pre-wrap; }
+/* The indicator occupies the first answer line. Only the letterforms
+   change tone, so the first streamed word takes over in place. */
+.assistant-thinking {
+  width: fit-content;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--thinking-ink);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (prefers-contrast: more) {
+  .assistant-thinking {
+    --thinking-ink: var(--text-secondary);
+    --thinking-highlight: var(--text-primary);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .assistant-thinking {
+    animation: assistant-thinking-in var(--anim-fast) ease-out var(--anim-fast) backwards;
+  }
+  @supports ((background-clip: text) or (-webkit-background-clip: text)) {
+    .assistant-thinking {
+      background-image: linear-gradient(105deg,
+        var(--thinking-ink) 34%, var(--thinking-highlight) 50%, var(--thinking-ink) 66%);
+      background-size: 300% 100%;
+      background-position: 100% 50%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: assistant-thinking-in var(--anim-fast) ease-out var(--anim-fast) backwards,
+        assistant-shimmer var(--anim-thinking) linear var(--anim-fast) infinite;
+    }
+  }
+}
+@keyframes assistant-thinking-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes assistant-shimmer {
+  from { background-position-x: 100%; }
+  to { background-position-x: 0%; }
+}
 .assistant-problem {
   color: var(--text-secondary);
   font-size: var(--font-ui-size);
@@ -254,6 +405,7 @@
   min-height: 28px;
 }
 .assistant-answer-actions button { color: var(--text-muted); }
+.assistant-answer-actions > [role="status"] { color: var(--text-muted); margin-inline-end: var(--space-1); }
 .assistant-answer-actions button:hover { color: var(--text-primary); }
 .assistant-review {
   border: 1px solid var(--divider);
@@ -317,6 +469,10 @@
 
 @container (max-width: 322px) {
   .assistant-panel { --chat-inset: var(--space-2); }
+  .assistant-choice, .assistant-compose .assistant-edit-toggle {
+    gap: var(--space-0-5);
+    padding-inline: var(--space-1);
+  }
   .assistant-answer-actions { gap: 0; }
 }
 @media (max-height: 580px) {

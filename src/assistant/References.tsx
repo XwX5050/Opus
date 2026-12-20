@@ -1,18 +1,10 @@
-import { useEffect, useState } from "react";
-import { collectWorkspaceFiles } from "../app/fileSwitcher";
+import { useEffect } from "react";
 import type { DocumentPort } from "../document/DocumentPort";
 import type { DocumentSnapshot } from "../document/types";
-import { normalizePathKey } from "../document/documentReducer";
 import { detectPathPlatform } from "../document/platform";
 import Glyph from "./AssistantGlyph";
-import { MAX_CONTEXT, type Reference } from "./content";
-
-interface Choice {
-  name: string;
-  tab?: string;
-  path?: string;
-  description: string;
-}
+import { relativeKey, type useReferenceIndex } from "./referenceIndex";
+import type { ReferenceLink } from "./content";
 
 export interface Sources {
   tabId: string;
@@ -21,74 +13,70 @@ export interface Sources {
   workspace: string | null;
 }
 
-const key = (path: string) => normalizePathKey(path, detectPathPlatform());
+export type ReferenceIndex = ReturnType<typeof useReferenceIndex>;
 
-function choices(source: Sources, files: string[]) {
-  const tabs = source.documents();
-  const paths = new Set(tabs.flatMap(t => t.path ? [key(t.path)] : []));
-  const items: Choice[] = tabs.filter(t => t.id !== source.tabId)
-    .map(t => ({ name: t.title, tab: t.id, description: "已打开" }));
-  for (const path of files) {
-    if (paths.has(key(path))) continue;
-    const relative = path.slice((source.workspace?.length ?? 0) + 1).split(/[\\/]/);
-    const name = relative.pop()!;
-    items.push({ name, path, description: relative.join("/") || "工作区" });
+// Pin unsaved buffers at send time. A new edit while the assistant decides
+// what to read must not silently change an authorized reference.
+export function referenceReader(source: Sources, files: readonly ReferenceLink[]) {
+  const { workspace, port } = source;
+  const snapshots = new Map<string, string>();
+  if (workspace && files.length) {
+    const platform = detectPathPlatform();
+    const selected = new Map(files.filter(file => file.excerpt === undefined)
+      .map(file => [relativeKey(workspace, workspace + "/" + file.path, platform), file.path]));
+    for (const doc of source.documents()) {
+      if (!doc.path || doc.status === "missing") continue;
+      const key = relativeKey(workspace, doc.path, platform);
+      const path = key && selected.get(key);
+      if (path) snapshots.set(path, doc.text);
+    }
   }
-  return items;
+  return async (path: string) => {
+    if (!workspace || !files.some(file => file.path === path && file.excerpt === undefined)) throw "referenceRead";
+    const snapshot = snapshots.get(path);
+    if (snapshot !== undefined) return snapshot;
+    try { return await port.readReference(workspace, path); }
+    catch { throw "referenceRead"; }
+  };
 }
 
-export default function References({ source, query, cursor, onPick, onError }: {
-  source: Sources; query: string; cursor: number;
-  onPick: (file: Reference) => void; onError: (message: string) => void;
+export default function References({ source, index, attached, query, cursor, onPick }: {
+  source: Sources; index: ReferenceIndex; attached: readonly ReferenceLink[];
+  query: string; cursor: number; onPick: (file: ReferenceLink) => void;
 }) {
-  const { port, workspace, tabId } = source;
-  const [files, setFiles] = useState<string[]>([]);
-  const [error, setError] = useState(false);
-  const [reading, setReading] = useState(false);
-  useEffect(() => {
-    if (!workspace) return;
-    let cancelled = false;
-    void collectWorkspaceFiles(port, workspace, 1000, () => cancelled).then(
-      list => { if (!cancelled) setFiles(list); },
-      () => { if (!cancelled) setError(true); },
-    );
-    return () => { cancelled = true; };
-  }, [port, workspace, tabId]);
-
-  const items = choices(source, files).filter(item =>
-    (item.name + " " + item.description).toLowerCase().includes(query.toLowerCase())).slice(0, 24);
-  const index = items.length ? ((cursor % items.length) + items.length) % items.length : 0;
+  const { workspace, tabId } = source;
+  const open = new Set<string>();
+  const omit = new Set<string>();
+  if (workspace) {
+    const platform = detectPathPlatform();
+    for (const tab of source.documents()) {
+      const key = tab.path && relativeKey(workspace, tab.path, platform);
+      if (key) (tab.id === tabId ? omit : open).add(key);
+    }
+    for (const file of attached) {
+      const key = relativeKey(workspace, workspace + "/" + file.path, platform);
+      if (key) omit.add(key);
+    }
+  }
+  const items = index?.search(query, omit, open) ?? [];
+  const active = items.length ? ((cursor % items.length) + items.length) % items.length : 0;
   useEffect(() => {
     document.getElementById("assistant-candidate")?.scrollIntoView?.({ block: "nearest" });
-  }, [index, query]);
-
-  const pick = async (choice: Choice, button: HTMLButtonElement) => {
-    if (reading) return;
-    setReading(true);
-    try {
-      const doc = choice.tab ? source.documents().find(t => t.id === choice.tab) : await port.openPath(choice.path!);
-      // Discard a slow file read after Escape, a tab change or a new query.
-      if (!button.isConnected) return;
-      if (!doc) onError("这篇笔记已关闭，请重新选择。");
-      else if (doc.text.length > MAX_CONTEXT) onError("这篇笔记过长，请在正文里选中要引用的段落。");
-      else onPick({ name: choice.name, text: doc.text });
-    } catch {
-      if (button.isConnected) onError("无法读取这篇笔记，请检查文件后重试。");
-    } finally {
-      if (button.isConnected) setReading(false);
-    }
-  };
+  }, [active, query, index]);
 
   return (
     <div className="assistant-menu assistant-references" role="listbox" id="assistant-references" aria-label="引用笔记">
-      {items.length === 0 && <p>{error ? "无法列出工作区文件" : "没有匹配的笔记"}</p>}
+      {!items.length && <p>{!workspace ? "请先打开文件夹，再引用工作区中的笔记。"
+        : index === undefined ? "正在查找笔记…" : !index ? "无法列出工作区文件，请重新打开助手。"
+        : "没有匹配的笔记"}</p>}
       {items.map((item, i) => (
-        <button type="button" key={item.path ?? item.tab} role="option" aria-selected={i === index}
-          id={i === index ? "assistant-candidate" : undefined} disabled={reading}
-          onMouseDown={e => e.preventDefault()} onClick={event => void pick(item, event.currentTarget)}>
-          <Glyph icon="doc" /><span>{item.name}</span><small>{item.description}</small>
+        <button type="button" key={item.path} role="option" aria-selected={i === active} title={item.path}
+          id={i === active ? "assistant-candidate" : undefined}
+          onMouseDown={e => e.preventDefault()} onClick={() => onPick({ path: item.path })}>
+          <Glyph icon="doc" /><span>{item.name}</span><small>{item.folder || (open.has(item.key) ? "已打开" : "工作区")}</small>
         </button>
       ))}
+      {index?.truncated && <p>工作区较大，仅列出部分笔记。</p>}
     </div>
   );
 }

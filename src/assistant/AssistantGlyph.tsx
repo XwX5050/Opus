@@ -7,7 +7,7 @@ const icons = {
   reset: "M4 4v5h5M4 9a8.5 8.5 0 1 1-.1 6",
   send: "M12 19V5m-6 6 6-6 6 6",
   down: "m6 9 6 6 6-6",
-  attach: "M20 11.5 12 19.5a5.65 5.65 0 1 1-8-8l8.5-8.5a3.85 3.85 0 0 1 5.5 5.4L9.5 17A2 2 0 0 1 6.7 14L15 5.8",
+  attach: "M20 12 12 20a5.65 5.65 0 1 1-8-8l8.5-8.5a3.85 3.85 0 0 1 5.5 5.4L9.5 17.5A2 2 0 0 1 6.7 14.5L15 6.3",
   remove: "m6 6 12 12M18 6 6 18",
   stop: "M7 7h10v10H7Z",
   summary: "M4 5h16M4 10h16M4 15h9M4 20h5",
@@ -25,7 +25,7 @@ export type GlyphName = keyof typeof icons;
 export default function Glyph({ icon, size = 16 }: { icon: GlyphName; size?: number }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24"
-      stroke="currentColor" strokeWidth="1.75" fill={icon === "stop" || icon === "bolt" ? "currentColor" : "none"}
+      stroke="currentColor" strokeWidth="1.75" fill={icon === "stop" ? "currentColor" : "none"}
       strokeLinejoin="round" strokeLinecap="round">
       <path d={icons[icon]} />
     </svg>

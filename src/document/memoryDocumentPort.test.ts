@@ -2,6 +2,24 @@ import { describe, expect, it } from "vitest";
 import { MemoryDocumentPort } from "./memoryDocumentPort";
 import type { OpenedFile } from "./types";
 
+it("only lists relative paths under the active workspace and clears access on close", async () => {
+  const paths = ["/notes/one.md", "/notes/dir/two.markdown", "/notes/.secret/a.md", "/notes/file.txt", "/notes2/one.md"];
+  const port = new MemoryDocumentPort(new Map(paths.map(path => [path, {
+    path, text: "body:" + path, hasUtf8Bom: false, newline: "lf", modifiedUnixMs: 0, version: "one",
+  }])));
+  await expect(port.listReferenceFiles("/notes")).rejects.toMatchObject({ code: "permission_denied" });
+  await port.openWorkspacePath("/notes");
+  expect(await port.listReferenceFiles("/notes")).toEqual({ paths: ["dir/two.markdown", "one.md"], truncated: false });
+  expect(await port.readReference("/notes", "dir/two.markdown")).toBe("body:/notes/dir/two.markdown");
+  for (const relative of ["../notes2/one.md", ".secret/a.md", "dir/../one.md", "file.txt", "/notes/one.md"]) {
+    await expect(port.readReference("/notes", relative)).rejects.toMatchObject({ code: "permission_denied" });
+  }
+  await port.openWorkspacePath("/notes2");
+  await expect(port.readReference("/notes", "one.md")).rejects.toMatchObject({ code: "permission_denied" });
+  await port.closeWorkspace();
+  await expect(port.readReference("/notes2", "one.md")).rejects.toMatchObject({ code: "permission_denied" });
+});
+
 describe("MemoryDocumentPort clipboard images and asset scopes", () => {
   it("records clipboard image saves with copied bytes and returns the configured path", async () => {
     const port = new MemoryDocumentPort(new Map(), {

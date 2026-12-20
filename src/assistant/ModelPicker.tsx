@@ -29,9 +29,26 @@ export default function ModelPicker({ controls, dismissReferences, blocked }: {
   const levelName = stops.length ? effortName(stops[index]) : "";
   const adjustable = stops.length > 1;
   const expanded = !!layer && !blocked;
+  const cardOpen = expanded && adjustable;
   const listOpen = expanded && (layer === "list" || layer === "preview");
   const summary = levelName && !loading ? label + " " + levelName : label;
   const cancelHover = () => window.clearTimeout(hover.current);
+  const fastToggle = (launcher = false) => controls.fast !== undefined && (
+    <button type="button" className="assistant-fast" aria-label="Fast 模式"
+      aria-pressed={controls.fast} disabled={loading || blocked}
+      title={controls.fast ? "关闭 Fast，恢复标准速度" : "开启 Fast，可能消耗更多额度"}
+      onMouseDown={event => event.preventDefault()}
+      onClick={event => {
+        cancelHover();
+        dismissReferences();
+        if (listOpen && adjustable) setLayer("card");
+        // Disabling Fast removes the launcher shortcut. Keep keyboard focus.
+        if (launcher && document.activeElement === event.currentTarget) trigger.current?.focus({ preventScroll: true });
+        controls.toggleFast();
+      }}>
+      <Glyph icon="bolt" size={launcher ? 15 : 17} />
+    </button>
+  );
 
   const close = () => {
     cancelHover();
@@ -103,25 +120,27 @@ export default function ModelPicker({ controls, dismissReferences, blocked }: {
 
   return (
     <div className="assistant-model-controls" ref={root} onKeyDown={navigate}>
-      <button type="button" className="assistant-model-button" ref={trigger}
-        aria-label={`选择模型与思考程度，${summary}`} title={summary}
-        aria-haspopup={adjustable ? "dialog" : "listbox"} aria-expanded={expanded}
-        aria-controls={expanded ? adjustable ? id : listId : undefined}
-        disabled={loading} aria-busy={loading}
-        onClick={() => {
-          if (expanded) { close(); return; }
-          dismissReferences();
-          setLayer(adjustable ? "card" : "list");
-        }}>
-        <Glyph icon="bolt" size={15} />
-        <span className="assistant-chip-model">{label}</span>
-        {levelName && !loading && <span className="assistant-chip-effort">{levelName}</span>}
-      </button>
-      {expanded && adjustable && (
+      <div className="assistant-model-chip">
+        {controls.fast && fastToggle(true)}
+        <button type="button" className="assistant-model-button" ref={trigger}
+          aria-label={`选择模型与思考程度，${summary}`} title={summary}
+          aria-haspopup={adjustable ? "dialog" : "listbox"} aria-expanded={expanded}
+          aria-controls={expanded ? adjustable ? id : listId : undefined}
+          disabled={loading} aria-busy={loading}
+          onClick={() => {
+            if (expanded) { close(); return; }
+            dismissReferences();
+            setLayer(adjustable ? "card" : "list");
+          }}>
+          <span className="assistant-chip-model">{label}</span>
+          {levelName && !loading && <span className="assistant-chip-effort">{levelName}</span>}
+        </button>
+      </div>
+      {cardOpen && (
         <div ref={card} className="assistant-effort-card" role="dialog" id={id}
           aria-label="模型与思考程度" aria-busy={loading}>
           <div className="effort-heading">
-            <Glyph icon="bolt" size={17} />
+            {fastToggle()}
             <div className="effort-title">
               <strong>{levelName}</strong>
               <button type="button" className="effort-model-link" title={label} ref={modelLink}
@@ -157,6 +176,7 @@ export default function ModelPicker({ controls, dismissReferences, blocked }: {
       {listOpen && (
         <ModelMenu id={listId} controls={controls} anchor={adjustable ? card : trigger}
           popup={popup} nested={adjustable} focus={layer === "list"}
+          speedControl={!adjustable && fastToggle()}
           onBack={back} onChoose={choose} onRefresh={() => { close(); refresh(); }} />
       )}
     </div>

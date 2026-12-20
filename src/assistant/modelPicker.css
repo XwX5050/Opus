@@ -6,22 +6,71 @@
   align-items: center;
 }
 
+.assistant-model-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface-panel);
+  border-radius: var(--radius-pill);
+}
+
+.assistant-model-chip:has([aria-expanded="true"]) {
+  background: var(--surface-hover);
+}
+
 .assistant-model-controls .assistant-model-button {
   display: inline-flex;
   align-items: center;
   min-width: 0;
   max-width: 100%;
   gap: 5px;
-  min-height: 30px;
-  padding: var(--space-1) 10px;
+  min-height: var(--composer-control-size);
+  /* Lift the baseline by 1px while keeping descenders inside the line box. */
+  padding: 0 10px var(--space-0-5);
+  line-height: 18px;
   color: var(--text-primary);
   font-weight: 500;
   border-radius: var(--radius-pill);
-  background: var(--surface-panel);
 }
 
-.assistant-model-controls .assistant-model-button[aria-expanded="true"] {
+.assistant-model-controls .assistant-model-button:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.assistant-model-controls .assistant-fast + .assistant-model-button {
+  padding-inline-start: var(--space-1);
+}
+
+/* Keep a comfortable hit target. Only the glyph indicates speed. */
+:is(.assistant-model-controls, .assistant-picker-heading) button.assistant-fast {
+  flex: none;
+  position: relative;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  border-radius: 0;
+  transform: none;
+  cursor: pointer;
+  transition: none;
+}
+
+.assistant-model-chip .assistant-fast { margin-inline-start: 2px; }
+.effort-heading .assistant-fast { margin: -3px 0 0 -5px; }
+:is(.assistant-model-controls, .assistant-picker-heading) .assistant-fast:is(:hover, [aria-pressed="true"]) {
+  color: var(--fast-ink);
+}
+.assistant-fast[aria-pressed="true"] svg { fill: currentColor; }
+.assistant-fast:focus-visible { outline: none; }
+.assistant-fast:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: auto 5px 1px;
+  border-bottom: 2px solid currentColor;
 }
 
 .assistant-chip-model, .assistant-chip-effort, .effort-model-link span {
@@ -29,8 +78,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-
-.assistant-model-button > svg { color: var(--accent); }
 
 .assistant-chip-effort {
   flex: none;
@@ -64,12 +111,8 @@
   align-items: start;
 }
 
-.effort-heading > svg {
-  color: var(--accent);
-  margin-top: 3px;
-}
-
 .effort-title {
+  grid-column: 2;
   min-width: 0;
   text-align: center;
 }
@@ -144,7 +187,7 @@
 
 .effort-stars {
   inset: 0;
-  width: 100%;
+  width: 200%;
   height: 100%;
   fill: var(--text-on-accent);
 }
@@ -273,13 +316,35 @@
   .effort-fill { transition: clip-path 130ms ease-out; }
   .effort-slider[data-dragging] .effort-thumb,
   .effort-slider[data-dragging] .effort-fill { transition: none; }
-  .effort-stars { animation: effort-illuminate 550ms ease-out; }
+  /* Each strip repeats twice. Only the two SVG layers move, never each dot. */
+  .effort-stars {
+    animation: effort-drift 24s linear infinite;
+  }
+  .effort-stars--near {
+    animation-duration: 13s;
+  }
+  .effort-fill::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: var(--travel);
+    width: 94px;
+    height: 100%;
+    transform: translateX(calc(var(--thumb) / 2 - 100%));
+    background: radial-gradient(ellipse 90% 90% at 100% 55%, var(--text-on-accent), transparent);
+    opacity: .09;
+    transition: left 130ms ease-out, opacity 200ms ease-out;
+  }
+  .effort-slider[data-dragging] .effort-fill::after {
+    opacity: .34;
+    transition: opacity 100ms ease-out;
+  }
 }
 @keyframes effort-appear {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
 }
-@keyframes effort-illuminate {
-  from { opacity: .35; }
-  to { opacity: 1; }
+@keyframes effort-drift {
+  from { transform: translateX(-50%); }
+  to { transform: translateX(0); }
 }

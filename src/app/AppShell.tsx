@@ -380,7 +380,7 @@ export default function AppShell({
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [showAssistant, setShowAssistant] = useState(false);
-  const [assistantFocus, setAssistantFocus] = useState(0);
+  const [assistantAutofocus, setAssistantAutofocus] = useState<AbortController | null>(null);
   const assistant = controller.assistantPreferences ?? defaultAssistant;
   const rightMin = showAssistant ? ASSISTANT_MIN : SIDEBAR_MIN_WIDTH;
   const [outlineResizing, setOutlineResizing] = useState(false);
@@ -428,7 +428,7 @@ export default function AppShell({
     const width = chat ? assistantWidth : outline.width;
     if (!sidebar.collapsed) setSidebarAutoHidden(sidebar.width + width > panelDisplay.room);
     setShowAssistant(chat);
-    if (chat) setAssistantFocus(n => n + 1);
+    if (chat) setAssistantAutofocus(new AbortController());
     setOutlineOpen(true);
   };
   const openOutlinePanel = () => openRightPanel(false);
@@ -1680,7 +1680,7 @@ export default function AppShell({
   menuActionHandlerRef.current = (action: string) => {
     // Menu accelerators bypass the inert background, so gate them like the
     // shell keyboard shortcuts: no file actions while a modal dialog is up.
-    if (anyDialogOpen || fileSwitcherOpen) return;
+    if (anyDialogOpen || fileSwitcherOpen || document.querySelector("dialog[open]")) return;
     if (presenting) {
       if (action === "menu.close_tab" && active) controller.closePresentation(active.id);
       return;
@@ -1833,7 +1833,8 @@ export default function AppShell({
     if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
         !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" ||
         stageOpen || anyDialogOpen || fileSwitcherOpen || contextMenu ||
-        translationProgress || activeEditorViewRef.current?.compositionStarted) return;
+        translationProgress || activeEditorViewRef.current?.compositionStarted ||
+        document.querySelector("dialog[open]")) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) openAssistant();
@@ -2022,12 +2023,16 @@ export default function AppShell({
       className="app-shell"
       data-translating={showTranslationProgress && translationProgress && !translationProgress.compact ? "true" : undefined}
       data-motion-shell="true"
+      // The lazy chat may still be loading when the user returns to the
+      // editor. A newer interaction takes precedence over its focus request.
+      onPointerDownCapture={() => assistantAutofocus?.abort()}
       onKeyDownCapture={event => {
+        assistantAutofocus?.abort();
         if (!active || stageOpen || anyDialogOpen || fileSwitcherOpen || contextMenu ||
             event.nativeEvent.isComposing || event.altKey || translationProgress) return;
         const modified = (event.metaKey || event.ctrlKey) && event.shiftKey;
         const key = event.key.toLowerCase();
-        if (!modified || (key !== "enter" && key !== "e")) return;
+        if (!modified || (key !== "enter" && key !== "e") || document.querySelector("dialog[open]")) return;
         event.preventDefault();
         event.stopPropagation();
         startPresentation(key === "e" ? "reading" : "talk");
@@ -2611,11 +2616,11 @@ export default function AppShell({
                   width: outlineOpen ? panelDisplay.outlineWidth : rightWidth,
                 }}
               >
-                {assistantFocus > 0 && (
+                {assistantAutofocus && (
                   <Suspense fallback={showAssistant ? <div role="status" className="outline-message">正在打开助手…</div> : null}>
                     <AssistantPanel
                       visible={showAssistant && outlineOpen}
-                      focusRequest={assistantFocus}
+                      focusRequest={assistantAutofocus.signal}
                       port={port}
                       tabId={active?.id ?? "welcome"}
                       tabIds={tabIdsKey}

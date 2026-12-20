@@ -1,14 +1,21 @@
 import { expect, it } from "vitest";
-import { effortName } from "./types";
+import { assistantError, effortName } from "./types";
 
-it("labels reasoning levels in English independent of a CLI's localized option name", () => {
+it("distinguishes an input limit from an incomplete response", () => {
+  expect(assistantError("contextTooLong")).toMatch(/模型.*引用/);
+  expect(assistantError("tooLarge")).toContain("回复");
+});
+
+it("labels reasoning levels in lowercase English independent of the CLI's capitalization", () => {
   expect(["low", "medium", "high", "xhigh", "max", "ultra"].map(id =>
-    effortName({ id, name: "本地名称" }))).toEqual(["Low", "Medium", "High", "XHigh", "Max", "Ultra"]);
+    effortName({ id, name: "本地名称" }))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
   expect(["default", "minimal", "disabled", "enabled", "auto"].map(id =>
-    effortName({ id, name: id }))).toEqual(["Default", "Minimal", "Off", "On", "Auto"]);
-  expect(effortName({ id: "xhigh", name: "Extra High" })).toBe("XHigh");
-  expect(effortName({ id: "extra-high", name: "Extra High" })).toBe("XHigh");
-  expect(effortName({ id:"reasoning_plus", name:"深入思考" })).toBe("Reasoning Plus");
+    effortName({ id, name: id }))).toEqual(["default", "minimal", "off", "on", "auto"]);
+  expect(effortName({ id: "xhigh", name: "Extra High" })).toBe("xhigh");
+  expect(effortName({ id: "extra-high", name: "Extra High" })).toBe("xhigh");
+  expect(effortName({ id: "reasoning_plus", name: "深入思考" })).toBe("reasoning plus");
+  expect(effortName({ id: "custom", name: "DEEP Thought" })).toBe("deep thought");
+  expect(effortName({ id: "PERSISTENT", name: "已本地化" })).toBe("persistent");
 });
 
 it("orders known effort stops by their strength and preserves the wire IDs", async () => {
@@ -19,4 +26,7 @@ it("orders known effort stops by their strength and preserves the wire IDs", asy
   expect(options[0].id).toBe("max");
   expect(effortStops({id:"fixed",name:"Fixed",efforts:[]})).toEqual([]);
   expect(effortStops({id:"a",name:"A",efforts:options}).map(x=>x.id)[0]).toBe("");
+  expect(effortStops({ id: "b", name: "B", efforts: [
+    { id: "XHigh", name: "EXTRA HIGH" }, { id: "Default", name: "DEFAULT" },
+  ] }).map(x => x.id)).toEqual(["Default", "XHigh"]);
 });

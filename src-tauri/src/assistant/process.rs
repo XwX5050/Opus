@@ -1,4 +1,4 @@
-use super::{protocol, Failure, Provider, Reply, Task};
+use super::{protocol, AssistantEvent, Failure, Provider, Reply, Task};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -165,7 +165,7 @@ pub(super) async fn execute(
     paths: &[PathBuf],
     task: Task<'_>,
     cancel: &mut oneshot::Receiver<()>,
-    emit: impl FnMut(String) -> Result<(), Failure>,
+    emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
 ) -> Result<Reply, Failure> {
     task.validate(provider)?;
     let mut command = resolve(provider, paths).ok_or(Failure::Unavailable)?;
@@ -245,7 +245,7 @@ pub(super) async fn execute(
                 n = errors.read(&mut buf), if errors_open => match n {
                     Ok(n) if n > 0 => {
                         let kind = protocol::classify(&String::from_utf8_lossy(&buf[..n]));
-                        if matches!(kind, Failure::Auth | Failure::Limit) { hint = kind; }
+                        if matches!(kind, Failure::Auth | Failure::Limit | Failure::ContextTooLong) { hint = kind; }
                     },
                     _ => errors_open = false,
                 }
@@ -266,7 +266,10 @@ pub(super) async fn execute(
                     break;
                 }
                 let kind = protocol::classify(&String::from_utf8_lossy(&buf[..n]));
-                if matches!(kind, Failure::Auth | Failure::Limit) {
+                if matches!(
+                    kind,
+                    Failure::Auth | Failure::Limit | Failure::ContextTooLong
+                ) {
                     hint = kind;
                 }
             }

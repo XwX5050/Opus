@@ -7,20 +7,34 @@ async fn exchange(
     provider: Provider,
     parts: Vec<Value>,
 ) -> (Result<String, Failure>, Vec<Value>, String) {
+    let (result, calls, visible, _) = exchange_with_usage(provider, parts).await;
+    (result, calls, visible)
+}
+
+async fn exchange_with_usage(
+    provider: Provider,
+    parts: Vec<Value>,
+) -> (Result<String, Failure>, Vec<Value>, String, Vec<Value>) {
     let input = parts
         .iter()
         .map(|item| format!("{item}\n"))
         .collect::<String>();
     let mut sent = Vec::new();
     let mut visible = String::new();
+    let mut samples = Vec::new();
     let result = protocol::run(
         provider,
         Path::new("/empty"),
         Task::Chat(PROMPT, Choice::default()),
         input.as_bytes(),
         &mut sent,
-        |s| {
-            visible.push_str(&s);
+        |event| {
+            let data = serde_json::to_value(event).unwrap();
+            if let Some(s) = data.as_str() {
+                visible.push_str(s);
+            } else {
+                samples.push(data);
+            }
             Ok(())
         },
     )
@@ -35,7 +49,102 @@ async fn exchange(
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     };
-    (result, calls, visible)
+    (result, calls, visible, samples)
+}
+
+#[tokio::test]
+async fn codex_context_uses_last_request_in_this_turn_and_never_account_totals() {
+    let usage = |thread: &str, turn: &str, used: Value, window: Value| {
+        json!({
+            "method":"thread/tokenUsage/updated","params":{"threadId":thread,"turnId":turn,
+                "tokenUsage":{"last":{"totalTokens":used,"cachedInputTokens":9000,"reasoningOutputTokens":123},
+                    "total":{"totalTokens":900000},"modelContextWindow":window,"secret":"redacted"}}
+        })
+    };
+    let (result, _, visible, samples) = exchange_with_usage(Provider::Codex, vec![
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"thread":{"id":"t"}}}),
+        json!({"id":3,"result":{"turn":{"id":"x"}}}),
+        usage("other","x",json!(5),json!(10)),
+        usage("t","other",json!(9),json!(15)),
+        usage("t","x",json!(-5),json!(500)),
+        usage("t","x",json!(8000),Value::Null),
+        usage("t","x",json!(16000),json!(64000)),
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","delta":"ok"}}),
+        json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"x","status":"completed"}}}),
+    ]).await;
+    assert_eq!(result.unwrap(), "ok");
+    assert!(!visible.contains("redacted"));
+    assert_eq!(
+        samples,
+        [
+            json!({"usedTokens":8000}),
+            json!({"usedTokens":16000,"contextWindow":64000})
+        ]
+    );
+}
+
+#[tokio::test]
+async fn acp_context_checks_session_and_replaces_instead_of_accumulating() {
+    for provider in [
+        Provider::Gemini,
+        Provider::Kimi,
+        Provider::Antigravity,
+        Provider::Opencode,
+    ] {
+        let usage = |session: &str, used: Value| {
+            json!({"method":"session/update",
+            "params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","size":100000,
+                "used":used,"cost":{"amount":400,"currency":"USD"},"_meta":{"key":"private"}}}})
+        };
+        let (result, _, visible, samples) = exchange_with_usage(
+            provider,
+            vec![
+                json!({"id":1,"result":{"protocolVersion":1}}),
+                json!({"id":2,"result":{"sessionId":"s"}}),
+                usage("other", json!(15)),
+                usage("s", json!("200")),
+                usage("s", json!(17100)),
+                usage("s", json!(17100)),
+                usage("s", json!(12000)),
+                json!({"method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}),
+                json!({"id":3,"result":{"stopReason":"end_turn","usage":{"totalTokens":88000}}}),
+            ],
+        )
+        .await;
+        assert_eq!(result.unwrap(), "ok");
+        assert_eq!(visible, "ok");
+        assert_eq!(
+            samples,
+            [
+                json!({"usedTokens":17100,"contextWindow":100000}),
+                json!({"usedTokens":12000,"contextWindow":100000})
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn claude_context_counts_cached_input_once_and_matches_the_latest_main_message() {
+    let (result, _, visible, samples) = exchange_with_usage(Provider::Claude, vec![
+        json!({"type":"stream_event","event":{"type":"message_start","message":{
+            "model":"sonnet-v","usage":{"input_tokens":80,"cache_read_input_tokens":1000,"cache_creation_input_tokens":210,"output_tokens":1}}}}),
+        json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":10}}}),
+        json!({"type":"assistant","parent_tool_use_id":"sub","message":{"model":"other","usage":{"input_tokens":4800}}}),
+        json!({"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":89000},
+            "modelUsage":{"sonnet-v":{"contextWindow":200000,"inputTokens":600000,"costUSD":100},"other":{"contextWindow":90000}}}),
+    ]).await;
+    assert_eq!(result.unwrap(), "ok");
+    assert!(visible.is_empty());
+    assert_eq!(
+        samples,
+        [
+            json!({"usedTokens":1291}),
+            json!({"usedTokens":1300}),
+            json!({"usedTokens":1300,"contextWindow":200000})
+        ]
+    );
 }
 
 #[tokio::test]
@@ -142,6 +251,26 @@ async fn rejects_empty_truncated_or_unfinished_answers_and_never_returns_stderr_
         .0,
         Err(Failure::Auth)
     );
+}
+
+#[test]
+fn distinguishes_oversize_prompts_from_limits_and_incomplete_answers() {
+    for message in [
+        "prompt is too long: 142901 tokens",
+        "context_length_exceeded",
+        "ContextWindowExceeded",
+        "input exceeds the context window of this model",
+        "This model's maximum context length is 8192 tokens",
+        "输入内容过长",
+    ] {
+        assert_eq!(
+            serde_json::to_value(protocol::classify(message)).unwrap(),
+            "contextTooLong",
+            "{message}"
+        );
+    }
+    assert_eq!(protocol::classify("429 quota exhausted"), Failure::Limit);
+    assert_eq!(protocol::classify("output too long"), Failure::Provider);
 }
 
 #[test]
@@ -318,7 +447,7 @@ async fn a_completed_cli_can_flush_before_cleanup() {
 
 #[tokio::test]
 async fn codex_does_not_offer_progress_as_a_completed_edit() {
-    let (result,_,_) = exchange(Provider::Codex, vec![
+    let (result,_,visible) = exchange(Provider::Codex, vec![
         json!({"id":1,"result":{}}),
         json!({"id":2,"result":{"thread":{"id":"t"}}}),
         json!({"id":3,"result":{"turn":{"id":"x"}}}),
@@ -327,6 +456,68 @@ async fn codex_does_not_offer_progress_as_a_completed_edit() {
         json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"x","status":"completed"}}}),
     ]).await;
     assert_eq!(result, Err(Failure::Empty));
+    assert!(
+        visible.is_empty(),
+        "unclassified progress leaked into the chat"
+    );
+}
+
+#[tokio::test]
+async fn codex_streams_answers_without_interleaved_commentary_or_reasoning() {
+    let (result, _, visible) = exchange(Provider::Codex, vec![
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"thread":{"id":"t"}}}),
+        json!({"id":3,"result":{"turn":{"id":"x"}}}),
+        json!({"method":"item/started","params":{"threadId":"t","turnId":"x","item":{"type":"agentMessage","id":"p","phase":"commentary"}}}),
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","itemId":"p","delta":"正在检查文件"}}),
+        json!({"method":"item/reasoning/summaryTextDelta","params":{"threadId":"t","turnId":"x","delta":"private"}}),
+        json!({"method":"item/completed","params":{"threadId":"t","turnId":"x","item":{"type":"agentMessage","text":"正在检查文件","id":"p","phase":"commentary"}}}),
+        json!({"method":"item/started","params":{"threadId":"t","turnId":"x","item":{"type":"agentMessage","id":"a","phase":"final_answer"}}}),
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","itemId":"a","delta":"答"}}),
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","itemId":"p","delta":"旧进度"}}),
+        json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","itemId":"a","delta":"案"}}),
+        json!({"method":"item/completed","params":{"threadId":"t","turnId":"x","item":{"type":"agentMessage","id":"a","phase":"final_answer","text":"答案。"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"x","status":"completed"}}}),
+    ]).await;
+    assert_eq!(visible, "答案");
+    assert_eq!(result.unwrap(), "答案。");
+}
+
+#[tokio::test]
+async fn escaped_codex_prompt_echo_is_discarded_without_relaxing_the_answer_limit() {
+    // The prompt fits 768 KiB, but its JSON envelope exceeds 1 MiB.
+    let prompt = "\\n".repeat(360_000);
+    let echo = |method: &str, text: &str| {
+        json!({"method":method,"params":{"threadId":"t","turnId":"x","item":{
+            "type":"userMessage","content":[{"type":"text","text":text}]
+        }}})
+    };
+    let mut changed = prompt.clone();
+    changed.push('!');
+    for (message, expected) in [
+        (
+            echo("item/completed", &prompt),
+            Ok(Reply::Text("ok".into())),
+        ),
+        (echo("item/completed", &changed), Err(Failure::TooLarge)),
+        (echo("unexpected", &prompt), Err(Failure::TooLarge)),
+        (
+            json!({"method":"item/completed","params":{"threadId":"t","turnId":"x","item":{
+                "type":"agentMessage","text":prompt
+            }}}),
+            Err(Failure::TooLarge),
+        ),
+    ] {
+        let (result, _) = transaction(Provider::Codex, Task::Chat(&prompt, Choice::default()), vec![
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":"t"}}}),
+            json!({"id":3,"result":{"turn":{"id":"x"}}}),
+            echo("item/started", &prompt), message,
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"x","delta":"ok"}}),
+            json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"x","status":"completed"}}}),
+        ]).await;
+        assert_eq!(result, expected);
+    }
 }
 
 #[tokio::test]
@@ -409,7 +600,7 @@ async fn codex_metadata_respects_selected_config_and_never_exposes_config_or_sta
 
 #[tokio::test]
 async fn codex_sends_the_selected_model_and_effort_on_the_correct_turn() {
-    let (result,sent)=transaction(Provider::Codex,Task::Chat(PROMPT,Choice{model:"m2".into(),effort:Some("xhigh".into())}),vec![
+    let (result,sent)=transaction(Provider::Codex,Task::Chat(PROMPT,Choice{model:"m2".into(),effort:Some("xhigh".into()),..Choice::default()}),vec![
         json!({"id":1,"result":{}}),
         json!({"id":2,"result":{"thread":{"id":"a"}}}),
         json!({"id":3,"result":{"turn":{"id":"b"}}}),
@@ -420,7 +611,96 @@ async fn codex_sends_the_selected_model_and_effort_on_the_correct_turn() {
     assert_eq!(sent[2]["params"]["model"], "m2");
     assert_eq!(sent[3]["params"]["model"], "m2");
     assert_eq!(sent[3]["params"]["effort"], "xhigh");
+    assert!(sent[3]["params"].get("serviceTier").is_none());
     assert_eq!(sent[2]["params"]["sandbox"], "read-only");
+}
+
+#[test]
+fn codex_projects_fast_support_per_model_without_leaking_service_metadata() {
+    let rows = [
+        json!({"model":"gpt-one","serviceTiers":[{"id":"priority","description":"private"}]}),
+        json!({"model":"gpt-two","serviceTiers":[{"id":"fast"}]}),
+        json!({"model":"older","additionalSpeedTiers":["fast"]}),
+        json!({"model":"gpt-slow","serviceTiers":[{"id":"flex","name":"Fast"}]}),
+        json!({"model":"gpt-unknown","displayName":"Fast"}),
+        json!({"model":"gpt-other","serviceTiers":[],"additionalSpeedTiers":["fast"]}),
+    ];
+    let catalog = Catalog::codex(&rows, &json!({}));
+    let exposed = serde_json::to_value(&catalog).unwrap();
+    assert!(!exposed.to_string().contains("private"));
+    for (index, row) in exposed["models"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["supportsFast"], index < 3);
+    }
+    let disabled = Catalog::codex(&rows, &json!({"features":{"fast_mode":false}}));
+    for model in disabled.models {
+        assert_ne!(serde_json::to_value(model).unwrap()["supportsFast"], true);
+    }
+}
+
+#[tokio::test]
+async fn codex_fast_tier_and_standard_override_are_independent_of_effort() {
+    for (fast, tier) in [(true, "priority"), (false, "default")] {
+        let choice =
+            serde_json::from_value(json!({"model":"gpt-one","effort":"high","fast":fast})).unwrap();
+        let (result, sent) = transaction(Provider::Codex, Task::Chat(PROMPT, choice), vec![
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":"a"},"model":"gpt-one","serviceTier":tier}}),
+            json!({"id":3,"result":{"turn":{"id":"b"}}}),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"i","delta":"ok"}}),
+            json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}),
+        ]).await;
+        assert_eq!(result.unwrap().text().unwrap(), "ok");
+        assert_eq!(sent[2]["params"]["serviceTier"], tier);
+        assert_eq!(sent[3]["params"]["serviceTier"], tier);
+        assert_eq!(sent[3]["params"]["effort"], "high");
+        assert_eq!(sent[3]["params"]["input"][0]["text"], PROMPT);
+    }
+}
+
+#[test]
+fn fast_is_a_codex_only_boolean_for_a_named_model() {
+    let choice: Choice = serde_json::from_value(json!({"model":"gpt-one","fast":true})).unwrap();
+    for provider in Provider::ALL {
+        assert_eq!(
+            choice.validate(provider).is_ok(),
+            provider == Provider::Codex
+        );
+    }
+    let empty: Choice = serde_json::from_value(json!({"model":"","fast":true})).unwrap();
+    assert_eq!(empty.validate(Provider::Codex), Err(Failure::Selection));
+    for bad in [
+        json!({"model":"m","serviceTier":"priority"}),
+        json!({"model":"m","fast":"true"}),
+    ] {
+        assert!(serde_json::from_value::<Choice>(bad).is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_declined_fast_tier_stops_before_sending_note_text() {
+    let choice = serde_json::from_value(json!({"model":"gpt-one","fast":true})).unwrap();
+    let (result, sent) = transaction(
+        Provider::Codex,
+        Task::Chat(PROMPT, choice),
+        vec![
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":"a"},"serviceTier":null}}),
+        ],
+    )
+    .await;
+    assert_eq!(result, Err(Failure::FastUnavailable));
+    assert!(!sent.iter().any(|p| p["method"] == "turn/start"));
+}
+
+#[tokio::test]
+async fn a_missing_model_catalog_does_not_enable_fast_in_the_background() {
+    let (_, calls, _) = exchange(Provider::Codex, vec![
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"thread":{"id":"a"},"serviceTier":"priority"}}),
+        json!({"id":3,"result":{"turn":{"id":"b"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"interrupted"}}}),
+    ]).await;
+    assert_eq!(calls[3]["params"]["serviceTier"], "default");
 }
 
 fn config_options(model: &str, effort: &str) -> Value {
@@ -471,6 +751,7 @@ async fn acp_applies_model_before_thinking_and_never_dispatches_a_stale_choice()
                 Choice {
                     model: "b".into(),
                     effort: Some(effort.into()),
+                    ..Choice::default()
                 },
             ),
             frames,
@@ -501,7 +782,7 @@ async fn legacy_acp_model_switch_does_not_make_up_reasoning_support() {
             PROMPT,
             Choice {
                 model: "pro".into(),
-                effort: None,
+                ..Choice::default()
             },
         ),
         frames,
@@ -534,7 +815,7 @@ fn arguments_remain_data_and_cannot_introduce_flags_or_executable_paths() {
         assert!(
             Choice {
                 model: bad.into(),
-                effort: None
+                ..Choice::default()
             }
             .validate(Provider::Claude)
             .is_err(),
@@ -543,13 +824,15 @@ fn arguments_remain_data_and_cannot_introduce_flags_or_executable_paths() {
     }
     assert!(Choice {
         model: "a".into(),
-        effort: Some("--yolo".into())
+        effort: Some("--yolo".into()),
+        ..Choice::default()
     }
     .validate(Provider::Kimi)
     .is_err());
     assert!(Choice {
         model: "Local Service/remote-model".into(),
-        effort: Some("max".into())
+        effort: Some("max".into()),
+        ..Choice::default()
     }
     .validate(Provider::Kimi)
     .is_ok());
@@ -571,6 +854,7 @@ async fn claude_receives_the_requested_alias_and_level_as_distinct_arguments() {
         Choice {
             model: "sonnet".into(),
             effort: Some("high".into()),
+            ..Choice::default()
         },
     );
     let result = process::execute(

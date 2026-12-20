@@ -1497,9 +1497,9 @@ body.outline-resizing * {
 }
 
 /* Cover both the focused and unfocused CodeMirror selection rules. */
-:is(.markdown-editor, .presentation-slide-host) ::selection,
-:is(.markdown-editor, .presentation-slide-host) .cm-editor .cm-selectionBackground,
-:is(.markdown-editor, .presentation-slide-host)
+:is(.markdown-editor, .presentation-slide-host, .reference-text) ::selection,
+:is(.markdown-editor, .presentation-slide-host, .reference-text) .cm-editor .cm-selectionBackground,
+:is(.markdown-editor, .presentation-slide-host, .reference-text)
   .cm-editor.cm-focused
   > .cm-scroller
   > .cm-selectionLayer

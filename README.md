@@ -36,11 +36,21 @@ Opus reads the selected CLI's models when the chat opens. Use the button
 below the message field to adjust reasoning effort with the slider.
 Select the model name above the slider to switch models. Models with
 fixed reasoning budgets open the list directly.
+On supported Codex models, click the outlined lightning bolt inside the
+picker to enable Fast. A solid bolt then appears beside the model name.
+Click either bolt to turn it off. Fast may use more of your allowance. The setting
+resets when you switch models or assistants, or restart Opus.
+Hover over or click the ring beside Send to check the selected model's
+reported context usage. A dashed ring means no percentage is available.
 Only sending a message shares the chosen note content with the CLI and
 its configured service. The welcome screen also supports independent chat.
 
-Select a passage for a focused question, use **@** to reference notes,
-or choose **改写** to review changes before applying them. Each accepted edit
+Select a passage for a focused question. Open a folder and use **@** to
+reference Markdown files below it. Opus sends their relative paths first.
+The assistant can request individual files or pages over multiple rounds,
+which may use additional quota. Click an attached name to preview the
+text locally or restrict access to a passage with **引用选区**.
+Choose **改写** to review changes before applying them. Each accepted edit
 can be undone in one step. See the [assistant guide](docs/assistant.md) for
 scope, CLI requirements, keyboard controls and conversation lifetime.
 

@@ -94,6 +94,8 @@ pub fn run() {
             document_commands::open_workspace,
             document_commands::close_workspace,
             document_commands::list_directory,
+            document_commands::list_reference_files,
+            document_commands::read_reference,
             document_commands::search_workspace,
             document_commands::cancel_workspace_search,
             document_commands::create_markdown_file,

@@ -1,9 +1,27 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { EditorView } from "@codemirror/view";
 import AnswerMarkdown from "./AnswerMarkdown";
 import Glyph from "./AssistantGlyph";
 import { compareText, proposal, type Change } from "./content";
 import type { Turn } from "./useConversations";
+
+const waitingPhrases = ["Thinking…", "Pondering…", "Considering…", "Reflecting…", "Musing…", "Reasoning…"];
+
+function Thinking({ turnId }: { turnId: number }) {
+  const [index, setIndex] = useState(() => (turnId - 1) % waitingPhrases.length);
+  const sweeps = useRef(0);
+  // Change wording between sweeps, when every letter is the same shade.
+  // With reduced motion there are no iterations and no timer to disable.
+  return (
+    <div role="status" aria-label="Thinking" lang="en" className="assistant-thinking"
+      onAnimationIteration={event => {
+        if (event.animationName !== "assistant-shimmer") return;
+        if (++sweeps.current % 2 === 0) setIndex(i => (i + 1) % waitingPhrases.length);
+      }}>
+      <span aria-hidden="true">{waitingPhrases[index]}</span>
+    </div>
+  );
+}
 
 function Review({ change, current, onApply, onDismiss }: {
   change: Change; current: boolean; onApply: () => void; onDismiss: () => void;
@@ -48,7 +66,7 @@ interface Props {
 export default function Answer({ turn, editor, editable, onApply, onRetry, onError }: Props) {
   const [copied, setCopied] = useState(false);
   const [action, setAction] = useState<"insert" | "replace" | null>(turn.intent === "edit" ? "replace" : null);
-  const { status, answer, context, question, label } = turn;
+  const { status, answer, context, question, caption } = turn;
   const target = editable && status === "done" ? context : undefined;
   const change = useMemo(() => action && target && proposal(target, answer, action), [target, action, answer]);
   const copy = async () => {
@@ -61,26 +79,29 @@ export default function Answer({ turn, editor, editable, onApply, onRetry, onErr
     }
   };
 
+  let response: ReactNode;
+  if (status === "streaming" && !/\S/.test(answer)) {
+    response = <Thinking turnId={turn.id} />;
+  } else if (status === "failed") {
+    response = <p className="assistant-problem" role="alert">{turn.error}</p>;
+  } else if (status === "streaming" || status === "stopped") {
+    response = answer && <div className="assistant-partial">{answer}</div>;
+  } else if (change) {
+    response = <Review change={change} current={!!editor && editor.state.doc.eq(change.doc)}
+      onApply={() => onApply(change)} onDismiss={() => setAction(null)} />;
+  } else {
+    response = <AnswerMarkdown text={answer} />;
+  }
+
   return (
     <article className="assistant-turn">
-      <div className="assistant-question">
-        <small>{label}</small>
-        <div>{question}</div>
-      </div>
-      <div className="assistant-byline">
-        <b>{turn.modelName}</b>
-        {status === "streaming" && <span role="status" className="assistant-working">{answer ? "生成中" : "正在连接"}</span>}
-        {status === "stopped" && <span>已停止</span>}
-        {status === "applied" && <span>已应用</span>}
-      </div>
-      {status === "failed" ? <p className="assistant-problem" role="alert">{turn.error}</p> :
-        status === "streaming" || status === "stopped"
-          ? <div className="assistant-partial">{answer}</div>
-          : change ? <Review change={change} current={!!editor && editor.state.doc.eq(change.doc)}
-              onApply={() => onApply(change)} onDismiss={() => setAction(null)} />
-          : <AnswerMarkdown text={answer} />}
+      <div className="assistant-question">{question}</div>
+      {caption && <small className="assistant-question-caption" title={caption}>{caption}</small>}
+      {response}
       {status !== "streaming" && (
         <div className="assistant-answer-actions">
+          {status === "stopped" && <span role="status">已停止</span>}
+          {status === "applied" && <span role="status">已应用</span>}
           {!!answer && <button type="button" onClick={() => void copy()} title="复制 Markdown">
             <Glyph icon={copied ? "check" : "copy"} size={14} />{copied ? "已复制" : "复制"}
           </button>}

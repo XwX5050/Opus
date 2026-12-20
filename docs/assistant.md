@@ -35,9 +35,9 @@ Opening chat queries the chosen CLI in an empty directory. Select the
 combined model and effort button under the message field. The slider
 follows a drag, snaps to the nearest supported level and also accepts
 clicks, arrow keys, Home and End. Use the circular arrow to restore the
-model's default. Level labels use English spelling such as `Low`, `Medium`,
-`High`, `XHigh`, `Max` and `Ultra`. A displayed `XHigh` retains the CLI's
-original ID such as `xhigh` on the wire.
+model's default. Labels use lowercase English such as `low`, `medium`,
+`high`, `xhigh`, `max` and `ultra`. The CLI receives its original ID,
+even when `extra-high` appears as `xhigh`.
 
 Click the model name above the slider or hover briefly to open its submenu.
 Selecting an adjustable model returns to its slider. A fixed-budget model
@@ -46,8 +46,31 @@ Escape returns one level at a time. Arrow Down on the combined button opens
 the list directly. Lists with more than ten entries have a search field.
 The refresh button in the list reads the model catalog again.
 
+### Fast mode in Codex
+
+Only Codex models that advertise Fast have a lightning button. Open the
+picker and click the outlined bolt above the slider to enable Fast.
+For a fixed-effort model, look in the model list header. While Fast is
+on, the bolt fills in and a solid bolt appears beside the model name
+under the message field. Click either bolt to switch back to Standard.
+The switch affects the next request. It leaves the draft, reasoning
+level and any reply already in progress alone.
+
+Fast can use more of your allowance. [Rates vary by model and plan](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast).
+Opus starts with Fast off, keeps the setting in memory and clears it when
+the model or agent changes, or the refreshed catalog drops support. Changing
+the speed in Opus leaves the CLI's own preferences alone.
+
+### Native model selection
+
 - Codex uses `model/list` and the configured default. Selected IDs go to
   `thread/start` and `turn/start`. The latter also receives `effort`.
+  The native adapter reads Fast support from `serviceTiers` (legacy
+  `additionalSpeedTiers`) and respects an explicit `features.fast_mode = false`.
+  It maps the switch to `serviceTier` on the ephemeral thread and turn,
+  using `priority` for Fast and `default` for Standard. If the thread
+  does not confirm Fast, Opus stops before sending the prompt. When
+  discovery is unavailable, an inherited Fast tier is reset on the turn.
 - Claude Code uses an initialization-only control message for the list.
   The chat command uses validated `--model` and `--effort` arguments.
 - ACP uses the session's [configuration options](https://agentclientprotocol.com/protocol/session-config-options).
@@ -59,30 +82,104 @@ No question, document content or previous conversation is included in
 a model lookup. The CLI may contact its own backend or create session
 metadata. Failure to load the list leaves the last explicit choice or the
 CLI default in place. Retry from the model picker. A failed switch keeps
-the previous model. An in-flight reply keeps the model label it began with.
+the previous model. Recent chats retain the model that started the last turn.
+The message bubble contains only your question. For a selected passage,
+the scope picker shows a short quote. Long selections show up to five
+characters at each end with an ellipsis between them. The assistant
+receives the entire selection. The quote and any reference names stay
+below the question as they appeared when you sent it.
+
+The waiting indicator varies between short English phrases such as
+**Thinking…** and **Pondering…**. For longer waits, the wording changes after every two
+passes of the gray shimmer. With reduced motion, the phrase stays still
+for the entire wait. The first visible answer text replaces it in place.
+
+## Context ring
+
+Hover over the ring beside Send, click it, or focus it with Tab. Details
+appear over the text field inside the composer. Escape closes them.
+The ring follows the reported fraction of the context window in use.
+The dark tooltip shows the percentages used and remaining, with compact
+token counts such as **已用 185k 标记，共 828k**. The accessible name includes
+the exact counts and whether they belong to the current or last request.
+When the provider omits capacity, the ring stays dashed and the tooltip
+shows any available token count without guessing percentages.
+
+The numbers belong to the selected model in this document and conversation.
+Each reference follow-up starts a fresh request and replaces the counters.
+Draft edits do not trigger network calls. The ring does not estimate
+unsent text, sum earlier turns or report the remaining account quota.
+
+- [Codex App Server](https://learn.chatgpt.com/docs/app-server) reports
+  `thread/tokenUsage/updated`. Opus reads `last.totalTokens` and
+  `modelContextWindow` for the matching thread and turn.
+- [Claude Code](https://code.claude.com/docs/en/agent-sdk/typescript)
+  reports message usage and a per-model `contextWindow`. Opus counts
+  input, cache reads, cache creation and output once for the latest
+  main message.
+- [ACP](https://agentclientprotocol.com/protocol/v1/schema) adapters use
+  the selected session's `usage_update` when available. Support depends
+  on the installed CLI and model.
 
 ## Ask a question or review changes
 
-1. Choose **当前选区**, **当前文档** or **不附正文**. The default follows
+1. Choose the quoted selection, **当前文档** or **不附正文**. The default follows
    the active selection. Once a draft targets a selection, clearing that
    selection cannot silently expand the draft to include the entire note.
    **不附正文** leaves out the active note. Start **新对话** to omit earlier
    turns as well.
-2. Type `@` or use the paperclip to reference a note. The picker lists other
-   open tabs and up to 1,000 workspace Markdown paths. A choice captures
-   the in-memory text of an open tab or reads the selected saved file
-   through `DocumentPort`. Up to four references can accompany one message.
-   Attachments are snapshots. Remove and reattach one to refresh it.
+2. Open a folder. Its top level is the workspace root. Use `@` at the
+   caret or the paperclip to select up to four other Markdown files in
+   that folder or its subfolders. Unrelated tabs and unsaved untitled
+   documents are excluded. A regular question with references defaults to
+   **不附正文** unless you selected text or chose another scope. Follow-ups
+   in a detached chat keep that scope until you choose a new target. You can
+   still attach the current document explicitly or use it as an edit target.
+   Click an attachment to preview it locally. Use **Cmd/Ctrl+F** to search.
+   **引用选区** limits the reference to the selected **片段**. Use **×** to remove it.
 3. Ask a question, or enable **改写** for replacement text. The suggestions
    prepare a draft. **Enter** sends, **Shift+Enter** inserts a newline
-   and **Esc** in the field cancels generation. A selection and references
-   together can contain up to 65,536 UTF-16 code units. For longer notes,
-   select a passage. Opus does not silently truncate the source.
+   and **Esc** in the field cancels generation. Opus checks the final UTF-8
+   prompt against a 768 KiB limit, including instructions, question, history,
+   chosen text, requested pages and JSON escaping. If the combined
+   material exceeds the budget, narrow the references in the preview
+   or choose **不附正文**. Opus checks each request and never silently
+   truncates the source.
+   The selected model can also impose its own token limit.
 4. Review the original and proposed text, then choose **应用修改**.
    Ordinary replies can also be copied or previewed for insertion.
    A completed edit is a single CodeMirror undo step. It stays unsaved until
    the usual save flow runs. Read-only views and translations support
    questions and copying. Return to editing to apply changes to the source.
+
+## How workspace references work
+
+Opening chat warms a local index of relative paths. Opus narrows the
+previous matches as you type, coalesces folder changes and skips reindexing
+when only an existing note's contents changed. The picker shows up to
+24 results. A scan can cover 50,000 names, 8 MiB of paths or 250,000
+directory entries, whichever limit comes first. A partial index is
+marked in the picker. Names are checked again on disk access. Hidden
+entries, symlinks and paths outside the open folder are excluded.
+
+The first request identifies references by number and workspace-relative
+path. If the assistant needs text, it returns a standalone `OPUS_READ [1,2]`
+request for the corresponding attachments. Opus validates the whole list
+before reading. Open notes use the in-memory revision at send time.
+Other notes are read on first request. A chosen excerpt is the entire
+authorized source for that attachment.
+
+Long sources are divided into pages of up to 32,768 UTF-16 code units.
+The assistant can request more notes, continue with the next page or
+jump to a page using `OPUS_READ [{"id":1,"page":3}]`. Each request must add
+information. A repeated request with no new material stops the loop.
+The same model, effort and speed apply across rounds. Each CLI call is
+independent, so follow-ups include previously requested pages within that
+turn and can cost additional quota. Only the final answer enters chat
+history and edit review. Reference requests share the same waiting
+indicator and never add a read status to the answer. Closing or
+switching the workspace clears draft references
+and stops outstanding reference requests.
 
 ## Data boundaries
 
@@ -102,17 +199,24 @@ Closing a tab releases its in-memory conversations and cancels its work.
 This does not delete records the CLI or provider may have retained.
 
 The main window supplies an allowlisted provider ID, model and effort
-identifiers, and text for a message turn. Rust owns the
-executable, arguments and a fresh empty working directory. Text goes through
-stdin. No webview-supplied shell command, executable path, folder, credentials
-or HTTP listener is needed. Opus advertises no filesystem or terminal tools,
+identifiers, an optional Codex Fast boolean, and text for a message turn.
+Rust owns the executable, arguments and a fresh empty working directory.
+Text goes through stdin. No webview-supplied shell command, executable
+path, folder, credentials or HTTP listener is needed. Opus advertises no
+filesystem or terminal tools,
 declines permission requests and requests plan mode from ACP servers that
 offer it. These controls do not constitute a system sandbox for third-party
 executables. Run only trusted CLI installations. The audience window cannot
 invoke any assistant command.
 
-A chat turn stops after 180 seconds and a model lookup after 18 seconds. Individual frames, total wire traffic and
-completed answers are bounded at 1 MiB, 16 MiB and 256 KiB respectively.
-Only visible response text crosses the streaming channel. The validated
+Each assistant CLI call stops after 180 seconds and a model lookup after 18 seconds.
+Incoming frames, total incoming traffic and completed answers are bounded
+at 1 MiB, 16 MiB and 256 KiB respectively. The Codex adapter can read and
+discard an oversized `userMessage` echo when its sole text item matches
+the prompt exactly. It allows up to twice the prompt size plus 4 KiB for
+JSON escaping and metadata. Echoes count toward the total traffic limit.
+Codex commentary and reasoning stay out of the streaming channel. If an
+older client supplies no message phase, text can appear only at item or
+turn completion. The validated
 final result takes precedence over queued updates. Partial output from an
 aborted or failed response cannot become a proposed edit.

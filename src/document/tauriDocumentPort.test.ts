@@ -378,6 +378,17 @@ describe("tauri document port clipboard images and asset scopes", () => {
 describe("tauri document port workspace commands", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it("lists only reference paths and reads only a named workspace-relative note", async () => {
+    const port = createTauriDocumentPort();
+    const files = { paths: ["folder/one.md", "two.md"], truncated: false };
+    invoke.mockResolvedValueOnce(files).mockResolvedValueOnce("text");
+    expect(await port.listReferenceFiles("/ws")).toEqual(files);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("list_reference_files", { root: "/ws" });
+    expect(await port.readReference("/ws", "folder/one.md")).toBe("text");
+    expect(invoke).toHaveBeenLastCalledWith("read_reference", { root: "/ws", relative: "folder/one.md" });
+  });
+
   it("maps list_directory DTOs to camelCase entries", async () => {
     invoke.mockResolvedValue([
       { name: "notes", path: "/ws/notes", is_directory: true },
@@ -1511,6 +1522,24 @@ describe("tauri document port translation", () => {
 
 describe("assistant transport", () => {
   beforeEach(() => vi.resetAllMocks());
+  it("keeps context out of text, reconciles the final counts, and ignores stale packets", async () => {
+    let finish!: (data: unknown) => void;
+    invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const onUsage = vi.fn();
+    const onDelta = vi.fn();
+    const result = createTauriDocumentPort().runAssistant({
+      provider: "codex", prompt: "question", signal: new AbortController().signal, onDelta, onUsage,
+    });
+    const { onDelta: channel } = invoke.mock.calls[0][1];
+    channel.onmessage({ usedTokens: -1, contextWindow: 500 });
+    channel.onmessage({ usedTokens: 10, contextWindow: 1000, private: "never forward" });
+    channel.onmessage("answer");
+    finish({ text: "answer", usage: { usedTokens: 23, contextWindow: 1000 } });
+    await expect(result).resolves.toBe("answer");
+    channel.onmessage({ usedTokens: 99, contextWindow: 1000 });
+    expect(onDelta.mock.calls).toEqual([["answer"]]);
+    expect(onUsage.mock.calls).toEqual([[{ usedTokens: 10, contextWindow: 1000 }], [{ usedTokens: 23, contextWindow: 1000 }]]);
+  });
   it("runs only on demand, stops a pending request and ignores stale chunks", async () => {
     const port = createTauriDocumentPort();
     expect(invoke).not.toHaveBeenCalled();
@@ -1543,6 +1572,23 @@ describe("assistant transport", () => {
 
 describe("side chat model transport", () => {
   beforeEach(() => vi.resetAllMocks());
+  it("passes explicit Fast and Standard choices only to Codex", async () => {
+    const port = createTauriDocumentPort();
+    invoke.mockResolvedValue("answer");
+    const request = {
+      model: "gpt-one", effort: "medium", prompt: "hello",
+      signal: new AbortController().signal, onDelta() {},
+    };
+    for (const fast of [true, false]) {
+      await port.runAssistant({ ...request, provider: "codex", fast });
+      expect(invoke.mock.calls.at(-1)![1].selection).toEqual({ model: "gpt-one", effort: "medium", fast });
+    }
+    for (const provider of ["claude", "antigravity", "kimi", "gemini", "opencode"] as const) {
+      await port.runAssistant({ ...request, provider, fast: true });
+      expect(invoke.mock.calls.at(-1)![1].selection).toEqual({ model: "gpt-one", effort: "medium" });
+    }
+  });
+
   it("keeps discovery independent of note data and sends an explicit selection on the next turn", async () => {
     const port = createTauriDocumentPort();
     invoke.mockResolvedValueOnce({ currentModel:"pro", models:[] }).mockResolvedValueOnce("answer");

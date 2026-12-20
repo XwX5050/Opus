@@ -1,6 +1,9 @@
 //! Minimal stdio clients. No server sockets, session files or credential APIs.
 //! Ignore unrecognized notifications. Never render reasoning or raw tool output.
-use super::{models, Catalog, Choice, Failure, Provider, Reply, Task};
+use super::{
+    models, usage::ClaudeUsage, AssistantEvent, Catalog, ContextUsage, Failure, Provider, Reply,
+    Task,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -12,31 +15,54 @@ const MAX_ANSWER: usize = 256 * 1024;
 pub(super) fn classify(raw: &str) -> Failure {
     let lower = raw.to_ascii_lowercase();
     let has = |terms: &[&str]| terms.iter().any(|s| lower.contains(s));
+    // Token counts can contain the digits of HTTP statuses, e.g. 142901.
+    let status = |code: &str| {
+        lower
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|s| s == code)
+    };
     if has(&[
-        "429",
-        "rate_limit",
-        "rate limit",
-        "usage limit",
-        "too many requests",
-        "quota",
-        "insufficient balance",
-        "配额",
-        "额度",
+        "context_length_exceeded",
+        "contextwindowexceeded",
+        "context_window_exceeded",
+        "maximum context length",
+        "exceeds the context window",
+        "exceeds the model's context",
+        "prompt is too long",
+        "prompt too long",
+        "input is too long",
+        "input too long",
+        "输入内容过长",
+        "上下文过长",
     ]) {
+        Failure::ContextTooLong
+    } else if status("429")
+        || has(&[
+            "rate_limit",
+            "rate limit",
+            "usage limit",
+            "too many requests",
+            "quota",
+            "insufficient balance",
+            "配额",
+            "额度",
+        ])
+    {
         Failure::Limit
-    } else if has(&[
-        "401",
-        "unauthorized",
-        "login",
-        "log in",
-        "sign in",
-        "not logged",
-        "authentication",
-        "auth_required",
-        "api key",
-        "api_key",
-        "登录",
-    ]) {
+    } else if status("401")
+        || has(&[
+            "unauthorized",
+            "login",
+            "log in",
+            "sign in",
+            "not logged",
+            "authentication",
+            "auth_required",
+            "api key",
+            "api_key",
+            "登录",
+        ])
+    {
         Failure::Auth
     } else {
         Failure::Provider
@@ -53,24 +79,61 @@ fn checked(answer: String) -> Result<String, Failure> {
     }
 }
 
-struct Wire<R, W, F> {
+// Codex echoes the prompt inside JSON. A heavily escaped prompt can fit
+// run_assistant but produce a userMessage larger than an answer frame.
+// The only over-limit packets we discard are exact copies of our own input.
+fn prompt_echo(data: &[u8], prompt: &str) -> bool {
+    let Ok(packet) = serde_json::from_slice::<Value>(data) else {
+        return false;
+    };
+    let item = &packet["params"]["item"];
+    packet.get("id").is_none()
+        && matches!(
+            packet["method"].as_str(),
+            Some("item/started" | "item/completed")
+        )
+        && item["type"] == "userMessage"
+        && item["content"].as_array().is_some_and(|parts| {
+            parts.len() == 1 && parts[0]["type"] == "text" && parts[0]["text"] == prompt
+        })
+}
+
+struct Wire<'a, R, W, F> {
     read: R,
     write: Option<W>,
     emit: F,
     received: usize,
     streamed: String,
+    last_usage: Option<ContextUsage>,
+    codex_prompt: Option<&'a str>,
 }
 
-impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<(), Failure>>
-    Wire<R, W, F>
+impl<
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+        F: FnMut(AssistantEvent) -> Result<(), Failure>,
+    > Wire<'_, R, W, F>
 {
+    fn usage(&mut self, sample: Option<ContextUsage>) -> Result<(), Failure> {
+        if let Some(usage) = sample.filter(|s| Some(*s) != self.last_usage) {
+            self.last_usage = Some(usage);
+            (self.emit)(AssistantEvent::Usage(usage))?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, s: &str) -> Result<(), Failure> {
+        if self.streamed.len() + s.len() > MAX_ANSWER {
+            return Err(Failure::TooLarge);
+        }
+        self.streamed.push_str(s);
+        Ok(())
+    }
+
     fn delta(&mut self, value: &Value) -> Result<(), Failure> {
         if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
-            if self.streamed.len() + s.len() > MAX_ANSWER {
-                return Err(Failure::TooLarge);
-            }
-            self.streamed.push_str(s);
-            (self.emit)(s.to_owned())?;
+            self.append(s)?;
+            (self.emit)(AssistantEvent::Text(s.to_owned()))?;
         }
         Ok(())
     }
@@ -87,11 +150,15 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
     }
 
     async fn next(&mut self) -> Result<Value, Failure> {
+        // Quotes and backslashes can each double in size, plus the envelope.
+        let limit = self
+            .codex_prompt
+            .map_or(MAX_FRAME, |prompt| MAX_FRAME.max(2 * prompt.len() + 4096));
         let mut data = Vec::new();
         loop {
             data.clear();
             let n = (&mut self.read)
-                .take(MAX_FRAME as u64 + 1)
+                .take(limit as u64 + 1)
                 .read_until(b'\n', &mut data)
                 .await
                 .map_err(|_| Failure::Protocol)?;
@@ -99,7 +166,16 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
                 return Err(Failure::Protocol);
             }
             self.received += n;
-            if n > MAX_FRAME || self.received > MAX_WIRE {
+            if n > limit || self.received > MAX_WIRE {
+                return Err(Failure::TooLarge);
+            }
+            if n > MAX_FRAME {
+                if self
+                    .codex_prompt
+                    .is_some_and(|text| prompt_echo(&data, text))
+                {
+                    continue;
+                }
                 return Err(Failure::TooLarge);
             }
             // A launcher may print a banner. Ignore it, but fail closed on
@@ -261,12 +337,15 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
             }
             let params = &msg["params"];
             let update = &params["update"];
-            if msg["method"] == "session/update"
-                && params["sessionId"] == id
-                && update["sessionUpdate"] == "agent_message_chunk"
-                && update["content"]["type"] == "text"
-            {
-                self.delta(&update["content"]["text"])?;
+            if msg["method"] != "session/update" || params["sessionId"] != id {
+                continue;
+            }
+            match update["sessionUpdate"].as_str() {
+                Some("usage_update") => self.usage(ContextUsage::acp(update))?,
+                Some("agent_message_chunk") if update["content"]["type"] == "text" => {
+                    self.delta(&update["content"]["text"])?;
+                }
+                _ => {}
             }
         }
     }
@@ -301,33 +380,53 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
         self.expect(1).await?;
         self.send(json!({"method":"initialized","params":{}}))
             .await?;
-        let Task::Chat(prompt, Choice { model, effort }) = task else {
+        let Task::Chat(prompt, choice) = task else {
             return self.codex_models().await.map(Reply::Models);
         };
         let mut start = json!({
             "cwd":cwd,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never",
             "developerInstructions":"You are a Markdown writing assistant in Opus. Use only the text in the request. Do not use tools or access files. Return your answer directly to the user."
         });
-        if !model.is_empty() {
-            start["model"] = json!(model);
+        if !choice.model.is_empty() {
+            start["model"] = json!(choice.model);
+        }
+        // Each Opus reply owns an ephemeral thread. An explicit "default"
+        // overrides a CLI-wide Fast preference without writing the config.
+        let tier = choice
+            .fast
+            .map(|on| if on { "priority" } else { "default" });
+        if let Some(tier) = tier {
+            start["serviceTier"] = json!(tier);
         }
         self.send(json!({"id":2,"method":"thread/start","params":start}))
             .await?;
         let thread = self.expect(2).await?;
         let id = thread["thread"]["id"].as_str().ok_or(Failure::Protocol)?;
+        let priority = models::is_fast_tier(&thread["serviceTier"]);
+        if choice.fast == Some(true) && !priority {
+            return Err(Failure::FastUnavailable);
+        }
         let mut params =
             json!({"threadId":id,"input":[{"type":"text","text":prompt,"text_elements":[]}]});
-        if !model.is_empty() {
-            params["model"] = json!(model);
+        if !choice.model.is_empty() {
+            params["model"] = json!(choice.model);
         }
-        if let Some(level) = effort {
+        if let Some(level) = choice.effort {
             params["effort"] = json!(level);
+        }
+        // If discovery failed, don't invisibly inherit a paid speed tier.
+        if let Some(tier) = tier.or(priority.then_some("default")) {
+            params["serviceTier"] = json!(tier);
         }
         self.send(json!({"id":3,"method":"turn/start","params":params}))
             .await?;
         let turn = self.expect(3).await?;
         let turn_id = turn["turn"]["id"].as_str().ok_or(Failure::Protocol)?;
         let mut final_text = None;
+        // Deltas have an item ID but no phase. Only stream a positively
+        // identified answer. Older CLIs may only classify the completed item.
+        let mut message_id = None;
+        let mut phase = None;
         loop {
             let msg = self.next().await?;
             let p = &msg["params"];
@@ -336,15 +435,47 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
             }
             let item = &p["item"];
             match msg["method"].as_str().unwrap_or("") {
-                "item/agentMessage/delta" => self.delta(&p["delta"])?,
-                "item/completed" if item["type"] == "agentMessage" => {
-                    if item["phase"] == "commentary" {
-                        // Progress can stream before the phase is known. It
-                        // never stands in for a missing final answer.
-                        self.streamed.clear();
-                    } else {
-                        final_text = item["text"].as_str().map(str::to_owned);
+                "thread/tokenUsage/updated" if p["turnId"] == turn_id => {
+                    self.usage(ContextUsage::codex(&p["tokenUsage"]))?;
+                }
+                "item/started" if item["type"] == "agentMessage" => {
+                    message_id = item["id"].as_str().map(str::to_owned);
+                    phase = item["phase"].as_str().map(str::to_owned);
+                    self.streamed.clear();
+                }
+                "item/agentMessage/delta" => {
+                    if message_id.as_deref().is_some_and(|id| p["itemId"] != id) {
+                        continue;
                     }
+                    match phase.as_deref() {
+                        Some("commentary") => continue,
+                        Some("final_answer" | "partial_answer") => self.delta(&p["delta"])?,
+                        _ => {
+                            if let Some(text) = p["delta"].as_str() {
+                                self.append(text)?;
+                            }
+                        }
+                    }
+                }
+                "item/completed" if item["type"] == "agentMessage" => {
+                    if message_id.as_deref().is_some_and(|id| item["id"] != id) {
+                        continue;
+                    }
+                    if phase.as_deref() != Some("commentary") && item["phase"] != "commentary" {
+                        let text = item["text"].as_str().unwrap_or(&self.streamed);
+                        if text.len() > MAX_ANSWER {
+                            return Err(Failure::TooLarge);
+                        }
+                        if !matches!(phase.as_deref(), Some("final_answer" | "partial_answer"))
+                            && !text.is_empty()
+                        {
+                            (self.emit)(AssistantEvent::Text(text.to_owned()))?;
+                        }
+                        final_text = Some(text.to_owned());
+                    }
+                    self.streamed.clear();
+                    message_id = None;
+                    phase = None;
                 }
                 "turn/completed" if p["turn"]["id"] == turn_id => {
                     return match p["turn"]["status"].as_str() {
@@ -386,8 +517,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(String) -> Result<
         // ChildStdin::shutdown alone does not signal EOF on Unix.
         write.flush().await.map_err(|_| Failure::Protocol)?;
         drop(write);
+        let mut usage = ClaudeUsage::default();
         loop {
             let msg = self.next().await?;
+            self.usage(usage.observe(&msg))?;
             if msg["type"] == "result" {
                 if msg["is_error"] == true || msg["subtype"] != "success" {
                     return Err(classify(&msg.to_string()));
@@ -419,7 +552,7 @@ pub(super) async fn run(
     task: Task<'_>,
     read: impl AsyncBufRead + Unpin,
     write: impl AsyncWrite + Unpin,
-    emit: impl FnMut(String) -> Result<(), Failure>,
+    emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
 ) -> Result<Reply, Failure> {
     let mut wire = Wire {
         read,
@@ -427,6 +560,11 @@ pub(super) async fn run(
         emit,
         received: 0,
         streamed: String::new(),
+        last_usage: None,
+        codex_prompt: match (provider, &task) {
+            (Provider::Codex, Task::Chat(prompt, _)) => Some(*prompt),
+            _ => None,
+        },
     };
     match provider {
         Provider::Codex => wire.codex(cwd, task).await,

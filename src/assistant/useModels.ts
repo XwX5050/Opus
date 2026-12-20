@@ -25,6 +25,7 @@ export function useModels(
   const cache = useRef(new Map<Provider, ModelCatalog>());
   const inflight = useRef<AbortController | null>(null);
   const [lookup, setLookup] = useState<Lookup | null>(null);
+  const [fast, setFast] = useState(false);
   const state = lookup?.provider === provider ? lookup : null;
   const catalog = cache.current.get(provider);
   const options = catalog?.models ?? [];
@@ -32,6 +33,13 @@ export function useModels(
     options.find(m => m.id === catalog?.currentModel) ?? options[0];
   const choice = actual ? choiceFor(actual, saved) : saved;
   const loading = state?.pending !== undefined;
+  const supportsFast = provider === "codex" && actual?.supportsFast === true;
+
+  // Speed is an explicit, potentially higher-usage choice for this model.
+  // Never restore it from disk or carry it over to another model or agent.
+  useLayoutEffect(() => {
+    setFast(false);
+  }, [provider, actual?.id, supportsFast]);
 
   const load = async (target?: string, commit = false) => {
     inflight.current?.abort();
@@ -81,6 +89,10 @@ export function useModels(
   return {
     label, options, choice, loading, failed: state?.failed,
     model: actual,
+    fast: supportsFast ? fast : undefined,
+    toggleFast() {
+      if (supportsFast && !loading) setFast(on => !on);
+    },
     selectModel(model: ModelOption) {
       if (choice?.model === model.id) return;
       if (model.dynamic) void load(model.id, true);

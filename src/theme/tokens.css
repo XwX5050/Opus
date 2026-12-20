@@ -42,6 +42,13 @@
   --radius-panel: 32px;
   --radius-pill: 999px;
 
+  /* The context readout keeps a dark surface in either theme. */
+  --context-card: #1b1c1e;
+  --context-card-text: #ffffff;
+  --context-card-heading: #aeaeb0;
+  --context-card-border: rgba(255, 255, 255, 0.1);
+  --context-card-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+
   /* Editor reading column; overridden per preference by useTheme. */
   --editor-content-width: 760px;
   --editor-body-size: 16px;
@@ -59,6 +66,7 @@
   --anim-moderate: 320ms;
   --anim-slow: 480ms;
   --anim-translation-reveal: 720ms;
+  --anim-thinking: 2.3s;
 }
 
 /* Dark (default) */
@@ -74,6 +82,7 @@
   --chrome-primary: #ededed;
   --chrome-secondary: #bbbbbb;
   --chat-input: #171717;
+  --fast-ink: #ffffff;
   --surface: #292929;
   /* Panels (sidebars, activity rail, top bar): a clearly separated lighter
      charcoal tone above the recessed canvas, without gradients. */
@@ -93,6 +102,8 @@
   --text-secondary: #b4b6c0;
   /* Muted copy stays >= 4.5:1 on canvas, panel, surface and hover. */
   --text-muted: #a6a6a6;
+  --thinking-ink: #949494;
+  --thinking-highlight: #b8b8b8;
   --divider: rgba(255, 255, 255, 0.08);
   --resize-indicator-core: #d0d0d0;
   --resize-indicator-glow:
@@ -143,6 +154,7 @@
   --chrome-primary: #252525;
   --chrome-secondary: #565656;
   --chat-input: #ffffff;
+  --fast-ink: #000000;
   --surface: #f5f5f5;
   /* Panels (sidebars): flat tone, one step below the white canvas. */
   --surface-panel: #f7f7f7;
@@ -159,6 +171,8 @@
   --text-secondary: #55575f;
   /* Muted copy stays >= 4.5:1 on canvas, panel, surface and hover. */
   --text-muted: #646464;
+  --thinking-ink: #8a8a8a;
+  --thinking-highlight: #666666;
   --divider: rgba(0, 0, 0, 0.08);
   --resize-indicator-core: #b8b8b8;
   --resize-indicator-glow:
