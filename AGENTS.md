@@ -182,7 +182,8 @@ Platform behavior is intentionally different:
   - `useTabTranslations.ts` owns the per-tab translation run, cancellation
     during credential lookup and requests, and source/settings binding.
   - `TabList.tsx` owns keyboard navigation and horizontal overflow for document
-    tabs. Dirty/conflict/missing status is distinct from the selected tab.
+    tabs. `TabButton.tsx` fits both ends of a filename within 160 px and shows
+    truncated names on hover. Keep full accessible names and distinct status.
   - `WelcomeScreen.tsx` is a single-column launch/recent view with platform
     shortcuts, five visible recent entries, and a native `更多…` disclosure.
   - `FileQuickSwitcher.tsx` provides a native-dialog combobox over recursive
@@ -248,6 +249,13 @@ Platform behavior is intentionally different:
     caches catalogs in memory. Avoid running CLIs on app launch or inside
     settings. Keep metadata requests separate from message turns. Recheck
     dynamic levels on model changes and ignore stale responses.
+  - `Composer.tsx` collapses to a single row when idle. The slash menu
+    requests local metadata only when opened. `SkillField.tsx` treats
+    confirmed skills as atomic inline chips. Literal slash text never
+    selects a skill. Preserve plain draft text when switching agents and
+    clear incompatible skill IDs. The same explicit IDs apply to all
+    reference follow-ups in that turn only. Keep the draft label centered.
+    Reveal its remove action over the softened right edge on hover or focus.
   - `referenceIndex.ts` caches Markdown paths from the currently opened
     folder while chat is visible. Only indexed workspace entries may appear
     in `@`. Neither matching nor attaching reads a body. `ReferencePreview.tsx`
@@ -262,6 +270,10 @@ Platform behavior is intentionally different:
     the native 768 KiB UTF-8 limit. No stale, partial or
     read-only output may become a write. Apply reviewed changes in one
     undoable transaction through the existing editor.
+  - `reply.ts` defines the common automatic proposal protocol. Only a
+    complete replacement or insertion can open review. The editor owns
+    the target, and the user must approve it. Keep ordinary Markdown replies
+    and manual preview actions independent of a composer mode.
   - `ContextMeter.tsx` shows the current or last reported context for the
     active document, conversation, provider and model. New requests replace
     the previous sample, including reference follow-ups. Never derive a
@@ -279,6 +291,8 @@ Platform behavior is intentionally different:
     and read counts.
   - `AnswerMarkdown.tsx` renders inert Markdown via Lezer, the safe inline
     renderer and KaTeX. Never insert raw HTML or fetch model-supplied URLs.
+    `AnswerTable.tsx` shares the editor's table styles and horizontal
+    slider. Only chat opts into mouse panning over cell text.
 - **`src/document/`**
   - `DocumentPort.ts` defines document, workspace, search, translation,
     credential, watch, draft, session, and close-event operations.
@@ -307,6 +321,7 @@ Platform behavior is intentionally different:
   - Extensions cover live preview, GFM tables, math, images, image paste/drop,
     frontmatter, highlight markers, outline extraction/navigation, localized
     find/replace, and syntax-tree-gated fenced-code typing assists.
+    Fenced-code language labels sit at the top right in rendered views.
   - Keep preview work bounded to visible ranges and selection endpoints
     (`previewRanges.ts`). The full selection still determines source reveal.
     Text emitted to the controller reuses immutable CodeMirror branches and
@@ -314,8 +329,9 @@ Platform behavior is intentionally different:
   - Rendered tables support native cell editing/clipboard/history behavior.
     Use one neutral inset glow for the focused cell. Forced colors use
     a single system outline.
-    `tableHorizontalScroll.ts` owns overflow measurement and the accessible
-    slider synchronized with horizontal scrolling.
+    Keep table surfaces transparent, with horizontal rules between rows.
+    `tableHorizontalScroll.ts` owns overflow measurement, proportional
+    thumb sizing and the accessible slider synchronized with scrolling.
     `tableInline.ts` uses the Markdown grammar for formatted cells and
     creates text nodes and known spans only. Focus returns to raw cell text.
   - `mathRender.ts` loads `katexRenderer.ts`, its stylesheet, and mhchem on
@@ -479,6 +495,10 @@ Platform behavior is intentionally different:
   synchronization to avoid white resize flashes.
 - `assistant/` runs allowlisted local CLIs through the main-window
   `assistant_models`, `run_assistant` and `cancel_assistant` commands.
+  `assistant_skills` lists metadata from fixed per-agent and global
+  user directories without launching a CLI. `skills.rs` revalidates opaque
+  IDs on send. Only selected SKILL.md text joins the bounded prompt.
+  Never use a webview-provided path or execute a skill's scripts.
   Codex uses App Server,
   Claude Code uses print mode, and Antigravity, Kimi Code, Gemini CLI and
   OpenCode use ACP. Keep arguments and fresh temporary working directories

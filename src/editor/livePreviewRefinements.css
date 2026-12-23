@@ -89,16 +89,18 @@
   font-size: 0.9em;
 }
 
-/* The label hugs the block's top-left corner. `max()` keeps it at least
- * 11px in the editor while letting it scale with presentation type. */
+/* Keep the language in the reserved fence line, clear of the first statement. */
 :is(.markdown-editor, .presentation-slide-host)
   .cm-live-preview-code-lang-badge {
   position: absolute;
   top: calc(var(--md-block-inset-y) - 2px);
-  left: var(--md-block-inset-x);
-  right: auto;
+  right: var(--md-block-inset-x);
+  left: auto;
+  max-width: calc(100% - 2 * var(--md-block-inset-x));
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--md-code-font);
-  font-size: max(11px, 0.55em);
+  font-size: max(13px, 0.72em);
   font-weight: 500;
   line-height: 1.25;
   letter-spacing: 0.04em;
@@ -231,5 +233,9 @@
 }
 
 .markdown-editor .cm-content .md-table-frame {
-  margin-block: var(--md-block-gap);
+  /* Keep CodeMirror's zero-width caret buffers on the same line as the
+     widget. A block between them adds a blank line above and below. */
+  display: inline-block;
+  vertical-align: top;
+  margin-block: var(--md-block-inset-y);
 }

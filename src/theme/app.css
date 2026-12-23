@@ -666,7 +666,6 @@ input[type="number"]::-webkit-inner-spin-button {
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior: none;
-  scroll-snap-type: inline proximity;
   scrollbar-width: none;
   -webkit-app-region: drag;
 }
@@ -681,22 +680,22 @@ input[type="number"]::-webkit-inner-spin-button {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 0 1 auto;
-  min-width: 112px;
-  max-width: 200px;
+  flex: 0 0 160px;
+  min-width: 0;
   height: 34px;
   border: none;
   border-radius: 10px 10px 0 0;
   background: transparent;
-  scroll-snap-align: start;
   color: var(--text-secondary);
   -webkit-app-region: no-drag;
-  transition: margin-right var(--anim-fast) var(--anim-easing);
 }
 
-.tab-item:has(.tab-create):hover,
-.tab-item:has(.tab-create):focus-within {
-  margin-right: 28px;
+/* Reserve the create button's destination even before it springs into view.
+   Otherwise restoring the last tab leaves half the button outside the strip. */
+.tab-item:has(.tab-create) {
+  --create-space: calc(var(--space-5) + var(--space-1));
+  margin-inline-end: var(--create-space);
+  scroll-margin-inline-end: var(--create-space);
 }
 
 .tab-item:hover {
@@ -711,8 +710,6 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .tab-item:has(.tab[aria-selected="true"]) {
   z-index: 1;
-  flex-shrink: 0;
-  min-width: max-content;
   background: var(--canvas);
   color: var(--text-primary);
 }
@@ -747,17 +744,43 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .tab {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   flex: 1;
   min-width: 0;
+  height: 100%;
   padding: 0 var(--space-1) 0 var(--space-3);
-  text-align: left;
   border: none;
   border-radius: 9px 9px 0 0;
   background: transparent;
   color: inherit;
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  white-space: pre;
+}
+
+.tab-tooltip {
+  position: fixed;
+  z-index: 5;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 2 * var(--space-2)));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--font-ui-size-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tab-close {
@@ -809,8 +832,8 @@ input[type="number"]::-webkit-inner-spin-button {
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: var(--space-5);
+  height: var(--space-5);
   margin-left: var(--space-1);
   padding: 0;
   border: none;
@@ -851,14 +874,15 @@ input[type="number"]::-webkit-inner-spin-button {
 /* Status dots: dirty follows the accent, conflict the danger color, and a
  * missing file fades back to muted. */
 .tab-dirty {
+  flex: none;
   color: var(--accent);
 }
 
-.tab-dirty-conflict {
+.tab-dirty[data-status="conflict"] {
   color: var(--danger);
 }
 
-.tab-dirty-missing {
+.tab-dirty[data-status="missing"] {
   color: var(--text-muted);
 }
 
@@ -1455,6 +1479,8 @@ body.outline-resizing * {
 
 .markdown-editor .cm-editor {
   flex: 1;
+  /* A wide table scrolls inside the reading column, never under a sidebar. */
+  min-width: 0;
   min-height: 0;
   background: transparent;
   font-size: var(--editor-body-size);
@@ -2493,88 +2519,133 @@ body.outline-resizing * {
   display: none;
 }
 
-.md-table-horizontal-slider {
+/* Keep the full 20px hit area while drawing only a fine track and rounded
+   thumb. Match the specificity of the shared input rules above. */
+input[type="range"].md-table-horizontal-slider {
+  --slider-height: 20px;
+  --thumb-ink: var(--scrollbar);
+  --thumb-inset: var(--space-2);
   appearance: none;
   -webkit-appearance: none;
   display: block;
   width: 100%;
-  height: var(--space-4);
-  margin: var(--space-1) 0 0;
+  height: var(--slider-height);
+  margin: 0;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-pill);
   background: transparent;
   cursor: pointer;
 }
 
-.md-table-horizontal-slider[hidden] {
+input[type="range"].md-table-horizontal-slider[hidden] {
   display: none;
 }
 
+input.md-table-horizontal-slider[data-mouse-focus]:focus-visible {
+  outline: none;
+}
+
+input.md-table-horizontal-slider:is(:hover, :active),
+input.md-table-horizontal-slider:focus-visible:not([data-mouse-focus]) {
+  --thumb-ink: var(--scrollbar-hover);
+  --thumb-inset: 7px;
+}
+
 .md-table-horizontal-slider::-webkit-slider-runnable-track {
-  height: var(--space-1);
-  border-radius: 999px;
-  background: var(--surface-active);
+  height: var(--space-0-5);
+  border-radius: var(--radius-pill);
+  background: var(--divider);
 }
 
 .md-table-horizontal-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: var(--space-5);
-  height: var(--space-2);
-  margin-top: calc(var(--space-0-5) * -1);
+  box-sizing: border-box;
+  width: var(--table-thumb-width);
+  height: var(--slider-height);
+  margin-top: calc((var(--space-0-5) - var(--slider-height)) / 2);
   border: 0;
-  border-radius: 999px;
-  background: var(--text-muted);
+  border-block: var(--thumb-inset) solid transparent;
+  border-radius: calc(var(--slider-height) / 2 - var(--thumb-inset)) / 50%;
+  background: var(--thumb-ink) padding-box;
+  transition: background-color var(--transition-fast), border-width var(--transition-fast);
+  cursor: grab;
 }
 
 .md-table-horizontal-slider::-moz-range-track {
-  height: var(--space-1);
-  border-radius: 999px;
-  background: var(--surface-active);
+  height: var(--space-0-5);
+  border-radius: var(--radius-pill);
+  background: var(--divider);
 }
 
 .md-table-horizontal-slider::-moz-range-thumb {
-  width: var(--space-5);
-  height: var(--space-2);
+  box-sizing: border-box;
+  width: var(--table-thumb-width);
+  height: var(--slider-height);
   border: 0;
-  border-radius: 999px;
-  background: var(--text-muted);
+  border-block: var(--thumb-inset) solid transparent;
+  border-radius: calc(var(--slider-height) / 2 - var(--thumb-inset)) / 50%;
+  background: var(--thumb-ink) padding-box;
+  transition: background-color var(--transition-fast), border-width var(--transition-fast);
+  cursor: grab;
 }
 
-.md-table-horizontal-slider:hover::-webkit-slider-thumb,
-.md-table-horizontal-slider:focus-visible::-webkit-slider-thumb {
-  background: var(--text-secondary);
+.md-table-horizontal-slider:active::-webkit-slider-thumb {
+  cursor: grabbing;
 }
 
-.md-table-horizontal-slider:hover::-moz-range-thumb,
-.md-table-horizontal-slider:focus-visible::-moz-range-thumb {
-  background: var(--text-secondary);
+.md-table-horizontal-slider:active::-moz-range-thumb {
+  cursor: grabbing;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .md-table-horizontal-slider {
+    --transition-fast: 0s;
+  }
+}
+
+@media (forced-colors: active) {
+  input[type="range"].md-table-horizontal-slider {
+    forced-color-adjust: none;
+    --scrollbar: ButtonText;
+    --scrollbar-hover: ButtonText;
+    --divider: GrayText;
+    outline-color: Highlight;
+  }
+}
+
+/* Retain natural column widths even in a narrow chat. Only lengthy prose
+   wraps so a single cell cannot stretch the table across dozens of screens. */
 .md-table {
   width: 100%;
   min-width: max-content;
-  overflow: hidden;
-  border: 1px solid var(--divider);
   border-spacing: 0;
-  border-radius: var(--radius-medium);
-  background: var(--surface-table);
   color: var(--text-primary);
 }
 
 .md-table th,
 .md-table td {
-  min-width: calc(var(--space-5) * 4);
-  padding: var(--space-2) var(--space-3);
-  border-right: 1px solid var(--divider);
+  min-width: 6em;
+  max-width: 32em;
+  padding: 0.6em var(--space-3);
   border-bottom: 1px solid var(--divider);
-  color: var(--text-primary);
+  text-align: start;
+  vertical-align: top;
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
+.md-table tr > :first-child {
+  padding-inline-start: var(--space-1);
+}
+
+.md-table tr > :last-child {
+  padding-inline-end: var(--space-1);
+}
+
 .md-table th {
   font-weight: 600;
-  background: var(--surface-table-header);
+  border-bottom-color: var(--table-header-rule);
 }
 
 /* Draw inside the cell so the first/last column and the horizontal
@@ -2605,32 +2676,9 @@ body.outline-resizing * {
   text-align: right;
 }
 
-.md-table tr > :last-child {
-  border-right: 0;
-}
-
-.md-table tbody tr:last-child > * {
-  border-bottom: 0;
-}
-
+.md-table tbody tr:last-child > *,
 .md-table-no-body thead tr:last-child > * {
   border-bottom: 0;
-}
-
-.md-table thead:first-child tr:first-child > :first-child {
-  border-top-left-radius: var(--radius-medium);
-}
-
-.md-table thead:first-child tr:first-child > :last-child {
-  border-top-right-radius: var(--radius-medium);
-}
-
-.md-table tbody:last-child tr:last-child > :first-child {
-  border-bottom-left-radius: var(--radius-medium);
-}
-
-.md-table tbody:last-child tr:last-child > :last-child {
-  border-bottom-right-radius: var(--radius-medium);
 }
 
 .cm-line.cm-table-continuation {

@@ -566,7 +566,10 @@ pub fn assistant_fixture() {
                     || packet["params"]["effort"] != "high"
                     || packet["params"]["serviceTier"] != "priority"
                     || body["正文"]["内容"] != "OPUS-SELECTION"
-                    || body["用户请求"] != "OPUS-QUESTION"
+                    || body["用户请求"] != "OPUS-QUESTION /fixture-style"
+                    || !text.contains("<opus-replace>")
+                    || !text.contains("OPUS-SELECTED-GUIDANCE")
+                    || text.contains("OPUS-UNUSED-GUIDANCE")
                     || text.contains("opus-native-e2e-")
                 {
                     return;
@@ -603,7 +606,7 @@ pub fn assistant_fixture() {
                     }
                 }
                 let deltas = if received == reference {
-                    ["新", "段落"]
+                    ["<opus-replace>新", "段落</opus-replace>"]
                 } else {
                     ["OPUS_", "READ [1]"]
                 };

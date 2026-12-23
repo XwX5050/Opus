@@ -7,6 +7,49 @@ outline. Each panel has its own width. Right-click a selection for
 **询问选中内容**. On the welcome screen chat has no active note, so
 note edits and automatic attachments are unavailable.
 
+Wide tables in a reply scroll within the chat. Drag the table left or right
+to read more columns. Hold **Option** on macOS or **Alt** on Windows/Linux
+while dragging to select text. The slider under the table shows the visible
+fraction. Hold **Shift** when starting a slider drag for fine control.
+
+## Composer and local skills
+
+The composer folds into one row when it loses focus. Click the field to
+resume the draft. Type `/` where you want a skill and filter by name or
+description. Click a choice or use the arrow keys and Enter or Tab. Repeat
+to combine skills. Confirmed chips show the skill name without the slash.
+Hover a draft chip or focus its remove button to reveal × over the right
+edge. Its label stays centered while the covered letters gradually blur.
+Escape dismisses the menu and keeps the typed text. Pasting a name alone
+never confirms a skill.
+
+Opus checks the selected agent's directories first, then the shared
+`~/.agents/skills` and `~/.config/agents/skills` directories. A matching
+agent entry takes precedence over a global name.
+
+| Agent | Directories under the user's home |
+| --- | --- |
+| Codex | `.codex/skills`, `.codex/skills/.system` |
+| Claude Code | `.claude/skills` |
+| Kimi Code | `.kimi/skills` |
+| Gemini CLI | `.gemini/skills` |
+| Antigravity | `.gemini/antigravity/skills`, `.gemini/antigravity-cli/skills` |
+| OpenCode | `.config/opencode/skills`, `.opencode/skills` |
+
+Each direct child directory supplies a name and a UTF-8 `SKILL.md` of up
+to 128 KiB. Symlinks are skipped. Discovery is bounded to 512 skills and
+16 MiB of definitions. It does not search the open workspace or launch
+an agent. The picker receives only metadata and content-bound IDs.
+
+**Sending includes the selected SKILL.md text in the request to the
+chosen agent.** Choose only skills you trust and are willing to share
+with that provider. Opus treats them as guidance for this turn, including
+its reference follow-ups. It does not run scripts, resolve companion files
+or add tools. A changed or missing definition requires reselection. The
+combined prompt still has a 768 KiB limit. History can show skill names
+but does not store their definitions. Changing agents clears the draft's
+skill selections and keeps the surrounding question.
+
 ## Choose an assistant
 
 Choose a CLI in **设置 → 侧边聊天**. All six choices appear immediately.
@@ -137,8 +180,10 @@ unsent text, sum earlier turns or report the remaining account quota.
    still attach the current document explicitly or use it as an edit target.
    Click an attachment to preview it locally. Use **Cmd/Ctrl+F** to search.
    **引用选区** limits the reference to the selected **片段**. Use **×** to remove it.
-3. Ask a question, or enable **改写** for replacement text. The suggestions
-   prepare a draft. **Enter** sends, **Shift+Enter** inserts a newline
+3. Ask a question or describe the edit directly. For example, “这段怎么改更好？”
+   asks for advice and “请把这段改得更自然” asks for a replacement.
+   **润色选区** and **润色全文** prepare a draft without sending it.
+   **Enter** sends, **Shift+Enter** inserts a newline
    and **Esc** in the field cancels generation. Opus checks the final UTF-8
    prompt against a 768 KiB limit, including instructions, question, history,
    chosen text, requested pages and JSON escaping. If the combined
@@ -146,11 +191,27 @@ unsent text, sum earlier turns or report the remaining account quota.
    or choose **不附正文**. Opus checks each request and never silently
    truncates the source.
    The selected model can also impose its own token limit.
-4. Review the original and proposed text, then choose **应用修改**.
-   Ordinary replies can also be copied or previewed for insertion.
+4. Review the target and the proposed change, then choose **应用修改**.
+   **取消** keeps the reply in chat. Ordinary replies can also be copied
+   or manually previewed for insertion or replacement.
    A completed edit is a single CodeMirror undo step. It stays unsaved until
    the usual save flow runs. Read-only views and translations support
    questions and copying. Return to editing to apply changes to the source.
+
+### Reply handling
+
+All six adapters use the same Markdown instructions. The agent can answer
+normally, ask a clarifying question, or propose a change. The editor fixes
+the target at send time. A replacement covers the selection or entire
+attached note. Insertion adds text below the selection, at the end of the
+note, or at the captured caret for **不附正文**. References are never targets.
+
+Opus accepts a single complete `<opus-replace>…</opus-replace>` or
+`<opus-insert>…</opus-insert>` reply for an allowed target. It holds these
+frames until completion, removes the envelope before review and history,
+and rejects empty, malformed and out-of-scope proposals. Plain answers
+still stream. The agent cannot name a path or choose an arbitrary range.
+If the note has changed, generate the edit again before applying it.
 
 ## How workspace references work
 

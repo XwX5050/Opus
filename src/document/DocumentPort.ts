@@ -82,6 +82,8 @@ export interface TranslateSegmentsOptions {
 }
 
 export interface DocumentPort {
+  /** Local skill metadata only. Only explicit selections are resolved at send time. */
+  listAssistantSkills(provider: import("../assistant/types").Provider): Promise<readonly import("../assistant/types").AssistantSkill[]>;
   /** Model metadata only. No active document or chat history is supplied. */
   listAssistantModels(request: import("../assistant/types").ModelQuery): Promise<import("../assistant/types").ModelCatalog>;
   /** Explicit user prompt. The native side owns all CLI discovery and credentials. */

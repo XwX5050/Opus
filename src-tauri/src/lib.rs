@@ -110,6 +110,7 @@ pub fn run() {
             document_commands::read_recovery_draft,
             document_commands::discard_recovery_draft,
             assistant::assistant_models,
+            assistant::assistant_skills,
             assistant::run_assistant,
             assistant::cancel_assistant,
             translate::translate_segments,

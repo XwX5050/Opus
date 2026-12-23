@@ -530,12 +530,15 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     async unwatch(consumerId: string): Promise<void> {
       try { await invoke("unwatch", { consumerId }); } catch (error) { throw failure(error); }
     },
+    listAssistantSkills(provider) {
+      return invoke("assistant_skills", { provider });
+    },
     listAssistantModels({ provider, model, signal }) {
       return assistantCall(signal, runId => invoke<ModelCatalog>("assistant_models", {
         runId, provider, ...(model && { model }),
       }));
     },
-    async runAssistant({ provider, model, effort, fast, prompt, signal, onDelta, onUsage }) {
+    async runAssistant({ provider, model, effort, fast, skillIds, prompt, signal, onDelta, onUsage }) {
       let active = true;
       let last: ContextUsage | undefined;
       const publish = (value: unknown) => {
@@ -549,6 +552,7 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
         type Result = string | { text: string; usage?: ContextUsage | null };
         const result = await assistantCall(signal, runId => invoke<Result>("run_assistant", {
           runId, provider, prompt,
+          ...(skillIds?.length && { skillIds }),
           ...(model && { selection: {
             model, ...(effort && { effort }),
             ...(provider === "codex" && typeof fast === "boolean" && { fast }),

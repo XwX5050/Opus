@@ -1,21 +1,20 @@
 import { isReferencePath } from "../document/referencePath";
-import { makePrompt, PromptError, type Context, type Intent, type Reference, type ReferenceLink, type ReferenceOffer } from "./content";
+import { makePrompt, PromptError, type Context, type Reference, type ReferenceLink, type ReferenceOffer } from "./content";
 import type { AssistantRequest } from "./types";
 
 interface Input {
   question: string;
-  intent: Intent;
   context: Context;
   history: readonly { question: string; answer: string }[];
   files: readonly ReferenceLink[];
 }
 
 export function prepareTurn(input: Input) {
-  const { question, intent, context, history, files } = input;
+  const { question, context, history, files } = input;
   if (files.length > 4 || files.some(file => !isReferencePath(file.path))) {
     throw new PromptError("引用已失效，请重新选择工作区中的笔记。");
   }
-  return { ...input, first: makePrompt(question, intent, context, [], history, offers(files, new Map())) };
+  return { ...input, first: makePrompt(question, context, [], history, offers(files, new Map())) };
 }
 
 const marker = "OPUS_READ";
@@ -81,17 +80,33 @@ function requestedFiles(answer: string, files: readonly ReferenceLink[]) {
 function visibleDeltas(show: (s: string) => void) {
   let prefix = "";
   let visible = false;
+  let control = false;
   return (chunk: string) => {
+    if (control) return;
     if (visible) return show(chunk);
     prefix += chunk;
     let text = prefix.trimStart();
+    // Keep a proposed edit private until the complete reply is validated.
+    // Only retain a partial prefix, never a second copy of the whole draft.
+    const lead = text.slice(0, 7).toLowerCase();
+    if (lead.startsWith("<opus-") || lead.startsWith("</opus-")) {
+      control = true;
+      prefix = "";
+      return;
+    }
+    if ("<opus-".startsWith(lead) || "</opus-".startsWith(lead)) return;
     if ("```".startsWith(text)) return;
     if (text.startsWith("```")) {
       const language = text.slice(3).toLowerCase();
       if ("text".startsWith(language) || "json".startsWith(language)) return;
       text = text.replace(/^```(?:text|json)?\s*/i, "");
     }
-    if (marker.startsWith(text) || text.startsWith(marker)) return;
+    if (text.startsWith(marker)) {
+      control = true;
+      prefix = "";
+      return;
+    }
+    if (marker.startsWith(text)) return;
     visible = true;
     show(prefix);
     prefix = "";
@@ -105,10 +120,9 @@ export async function runReferenceTurn(
   read: (path: string) => Promise<string>,
   onRead: () => void,
 ) {
-  const { question, intent, context, history, files, first } = input;
+  const { question, context, history, files, first } = input;
   const { signal, onDelta } = options;
   signal.throwIfAborted();
-  if (!files.length) return run({ ...options, prompt: first });
   const ask = (prompt: string) => run({ ...options, prompt, onDelta: visibleDeltas(onDelta) });
   const cache = new Map<number, Pages>();
   const references: Reference[] = [];
@@ -142,6 +156,6 @@ export async function runReferenceTurn(
     // Require new information on every round. Keep earlier pages for
     // cross-file reasoning, subject to the same full-prompt byte budget.
     if (references.length === previous) throw "referenceRequest";
-    prompt = makePrompt(question, intent, context, references, history, offers(files, cache));
+    prompt = makePrompt(question, context, references, history, offers(files, cache));
   }
 }

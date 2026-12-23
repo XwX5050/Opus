@@ -4,6 +4,7 @@ mod models;
 use models::{Catalog, Choice, Reply, Task};
 mod process;
 mod protocol;
+mod skills;
 mod usage;
 use usage::ContextUsage;
 #[cfg(test)]
@@ -14,6 +15,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use tauri::Manager;
 use tokio::sync::oneshot;
+
+const MAX_PROMPT_BYTES: usize = 768 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -103,6 +106,7 @@ pub enum Failure {
     Invalid,
     Selection,
     FastUnavailable,
+    SkillUnavailable,
     Protocol,
     Provider,
     Auth,
@@ -201,7 +205,29 @@ pub struct AssistantReply {
     usage: Option<ContextUsage>,
 }
 
+fn assistant_home(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    // Windows' known profile folder ignores the isolated test HOME.
+    #[cfg(feature = "native-e2e")]
+    if std::env::var_os(crate::native_e2e::ENV_SCENARIO).is_some() {
+        return std::env::var_os("HOME").map(std::path::PathBuf::from);
+    }
+    app.path().home_dir().ok()
+}
+
+/// Local metadata only. Opening the menu never starts a CLI.
 #[tauri::command]
+pub async fn assistant_skills(
+    app: tauri::AppHandle,
+    provider: Provider,
+) -> Result<Vec<skills::Skill>, Failure> {
+    let home = assistant_home(&app).ok_or(Failure::SkillUnavailable)?;
+    tokio::task::spawn_blocking(move || skills::list(&home, provider))
+        .await
+        .map_err(|_| Failure::SkillUnavailable)?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_assistant(
     app: tauri::AppHandle,
     runs: tauri::State<'_, Runs>,
@@ -209,16 +235,30 @@ pub async fn run_assistant(
     provider: Provider,
     prompt: String,
     selection: Option<Choice>,
+    skill_ids: Option<Vec<String>>,
     on_delta: tauri::ipc::Channel<AssistantEvent>,
 ) -> Result<AssistantReply, Failure> {
-    if prompt.len() > 768 * 1024 {
+    if prompt.len() > MAX_PROMPT_BYTES {
         return Err(Failure::ContextTooLong);
     }
     if prompt.trim().is_empty() {
         return Err(Failure::Invalid);
     }
     let mut turn = runs.start(&run_id)?;
-    let paths = process::search_paths(app.path().home_dir().ok().as_deref());
+    let home = assistant_home(&app);
+    let paths = process::search_paths(home.as_deref());
+    let prompt = if let Some(ids) = skill_ids.filter(|ids| !ids.is_empty()) {
+        let home = home.ok_or(Failure::SkillUnavailable)?;
+        let expanded = tokio::task::spawn_blocking(move || {
+            skills::with_instructions(&home, provider, &ids, prompt)
+        });
+        tokio::select! {
+            _ = &mut turn.cancel => return Err(Failure::Cancelled),
+            result = expanded => result.map_err(|_| Failure::SkillUnavailable)??,
+        }
+    } else {
+        prompt
+    };
     let mut usage = None;
     let text = process::execute(
         provider,

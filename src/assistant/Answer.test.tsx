@@ -5,11 +5,11 @@ import type { Turn } from "./useConversations";
 
 const turn: Turn = {
   id: 1, modelName: "Gemini Hydrogen", question: "测试，回复 1", answer: "",
-  intent: "chat", scope: "none", status: "streaming",
+  scope: "none", status: "streaming",
 };
 const reply = (changes: Partial<Turn> = {}) => (
   <Answer turn={{ ...turn, ...changes }} editor={null} editable={false}
-    onApply={() => {}} onRetry={() => {}} onError={() => {}} />
+    onReview={() => {}} onApply={() => {}} onRetry={() => {}} onError={() => {}} />
 );
 
 it("only shows the question in the bubble and puts an optional caption underneath", () => {

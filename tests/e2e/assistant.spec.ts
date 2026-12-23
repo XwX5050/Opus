@@ -14,7 +14,8 @@ const shortcut = (page: Page) => page.keyboard.press("ControlOrMeta+k");
 declare global {
   interface Window {
     modelCalls: string[];
-    chatCalls: { provider: string; prompt: string; stopped: boolean; model?: string; effort?: string; fast?: boolean }[];
+    skillLookups: string[];
+    chatCalls: { skillIds?: readonly string[]; provider: string; prompt: string; stopped: boolean; model?: string; effort?: string; fast?: boolean }[];
     completeChat: ((text: string) => void)[];
     streamChat: ((text: string) => void)[];
     usageChat: ((value: { usedTokens: number; contextWindow?: number }) => void)[];
@@ -63,8 +64,8 @@ async function seed(page: Page, theme: "dark" | "light" = "light", extra: E2eFix
       // Even an unexpected capability flag must never expose Fast on another provider.
       return { currentModel:"abc", models:[{id:"abc",name:"Gamma", efforts:[], supportsFast:true}] };
     };
-    window.__E2E_PORT__!.runAssistant = ({ provider, prompt, signal, onDelta, onUsage, model, effort, fast }) => new Promise((resolve, reject) => {
-      const record = { provider, prompt, stopped: false, model, effort, fast };
+    window.__E2E_PORT__!.runAssistant = ({ provider, prompt, signal, onDelta, onUsage, model, effort, fast, skillIds }) => new Promise((resolve, reject) => {
+      const record = { provider, prompt, stopped: false, model, effort, fast, skillIds };
       window.chatCalls.push(record);
       window.streamChat.push(onDelta);
       window.usageChat.push(value => onUsage?.(value));
@@ -165,7 +166,7 @@ test("reviews an unsaved selection, preserves adjacent text and undoes only the 
   await page.keyboard.press("Shift+Home");
   await shortcut(page);
   await expect(panel(page).locator(".assistant-choice span")).toHaveText("“old draft”");
-  await button(page, "改写").click();
+  await expect(button(page, "改写")).toHaveCount(0);
   await send(page, "翻译成中文");
   const bubble = panel(page).locator(".assistant-question");
   await expect(bubble).toHaveText("翻译成中文");
@@ -183,7 +184,7 @@ test("reviews an unsaved selection, preserves adjacent text and undoes only the 
   expect(first.prompt).not.toContain("内部备注");
   expect(first.prompt).not.toContain("/notes/");
   await expect(button(page, "应用修改")).toHaveCount(0);
-  await finish(page, "旧草稿");
+  await finish(page, "<opus-replace>旧草稿</opus-replace>");
   await expect(panel(page).locator("del")).toContainText("old draft");
   await expect(panel(page).locator("ins")).toContainText("旧草稿");
   await expect(editor(page)).toContainText("old draft");
@@ -222,6 +223,65 @@ test("opening chat slowly never takes focus back from a newer editor selection",
   } finally {
     release();
   }
+});
+
+test("pans wide answer tables without squeezing Chinese labels or scrolling the chat", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await narrowPanel(page);
+  await send(page, "列出复习安排");
+  await finish(page, [
+    "| 学习安排 | 阅读章节 | 配套练习 | 建议时间 | 复习重点 |",
+    "| --- | --- | --- | --- | --- |",
+    "| 第一次 | 第 01～04 章 | 编程 2、3、4、7、31、35 | 1～1.5 小时 | 数据结构 |",
+    "",
+    "| 算法 | 判断标准 |", "| --- | --- |", "| ID3 | 信息增益 |",
+  ].join("\n"));
+  const tables = panel(page).locator(".assistant-table");
+  const wide = tables.first();
+  const slider = panel(page).getByRole("slider", { name: "横向滚动表格" });
+  await expect(slider).toHaveCount(1);
+  await expect(wide).toHaveCSS("cursor", "grab");
+  const first = wide.getByRole("columnheader").first();
+  await expect(first).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(first).toHaveCSS("border-right-width", "0px");
+  await expect(first).toHaveCSS("border-bottom-width", "1px");
+  await expect(wide.locator("td").first()).toHaveCSS("border-bottom-width", "0px");
+  expect(await wide.locator("th,td").evaluateAll(cells => cells.every(cell => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    return range.getBoundingClientRect().height <= parseFloat(getComputedStyle(cell).lineHeight);
+  }))).toBe(true);
+
+  const box = (await wide.boundingBox())!;
+  const drag = async (from: number, to: number) => {
+    await page.mouse.move(box.x + from, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + to, box.y + box.height / 2, { steps: 6 });
+    await page.mouse.up();
+  };
+  await drag(175, 75);
+  await expect(slider).toHaveValue("100");
+  expect(await wide.evaluate(el => el.scrollLeft)).toBe(100);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+  await drag(60, 120);
+  await expect(slider).toHaveValue("40");
+  await slider.press("End");
+  await expect(wide.getByText("数据结构", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(wide).not.toHaveAttribute("data-more-right");
+  expect(await tables.last().evaluate(el => el.scrollLeft)).toBe(0);
+  expect(await panel(page).locator(".assistant-feed").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+  await slider.press("Home");
+  const label = (await first.locator("span").boundingBox())!;
+  await page.keyboard.down("Alt");
+  await page.mouse.move(label.x + 1, label.y + label.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(label.x + label.width - 1, label.y + label.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toContain("学习安排");
+  await expect(slider).toHaveValue("0");
 });
 
 test("previews both ends of the live selection and keeps the sent quote with its own question", async ({ page }) => {
@@ -541,12 +601,12 @@ test("streams independent chats, keeps provider context private, and can stop an
 test("rejects stale replacements after edits and releases runs when tabs close", async ({ page }) => {
   await seed(page);
   await shortcut(page);
-  await button(page, "改写").click();
+  await expect(button(page, "改写")).toHaveCount(0);
   await send(page, "缩短一些");
   await editor(page).click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type("NEW");
-  await finish(page, "过时的全文");
+  await finish(page, "<opus-replace>过时的全文</opus-replace>");
   await expect(panel(page)).toContainText("原文已变化");
   await expect(button(page, "应用修改")).toBeDisabled();
   await expect(editor(page)).toContainText("NEW");
@@ -660,6 +720,7 @@ test("references workspace Markdown only on request and works without the active
   await seed(page);
   await shortcut(page);
   await choose(page, "Claude Code");
+  await input(page).click();
   await panel(page).getByRole("combobox", { name: "发送范围" }).selectOption("none");
   await input(page).fill("@观测");
   await page.getByRole("option", { name: /观测.md/ }).click();
@@ -963,7 +1024,7 @@ test("keeps a small attachment when only the active note exceeds the limit, then
 test("shows separately readable versions of the sentence and ignores composing Enter", async ({ page }) => {
   await seed(page);
   await shortcut(page);
-  await button(page, "改写").click();
+  await expect(button(page, "改写")).toHaveCount(0);
   await input(page).fill("压缩为一段");
   await input(page).dispatchEvent("keydown", { key: "Enter", isComposing: true });
   expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
@@ -971,7 +1032,7 @@ test("shows separately readable versions of the sentence and ignores composing E
   await expect(input(page)).toHaveValue("压缩为一段\n");
   await input(page).press("Enter");
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
-  await finish(page, "涨潮时礁石没入水中。");
+  await finish(page, "<opus-replace>涨潮时礁石没入水中。</opus-replace>");
   await expect(panel(page).getByLabel("修改前", { exact: true })).toHaveText(initial);
   await expect(panel(page).getByLabel("修改后", { exact: true })).toHaveText("涨潮时礁石没入水中。");
   await button(page, "取消").click();
@@ -1228,8 +1289,12 @@ test("displays full English reasoning labels even at the minimum chat width", as
   });
   await railButton(page).click();
   await narrowPanel(page);
+  // Resizing moves focus to the divider. Reopen the composer before
+  // measuring the effort label, which is hidden in the idle pill.
+  await input(page).focus();
   await expect(modelPicker(page)).toContainText("xhigh");
   const label = modelPicker(page).locator(".assistant-chip-effort");
+  await expect(label).toBeVisible();
   expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await modelPicker(page).click();
   const slider = effortSlider(page);
@@ -1510,4 +1575,344 @@ test("thumb follows the pointer between discrete levels then snaps to the chosen
   await expect(effortSlider(page)).toHaveAttribute("aria-valuetext", "medium");
   await page.mouse.up();
   await expect.poll(async () => Math.abs((await thumb.boundingBox())!.x - knob.x)).toBeLessThan(1);
+});
+
+async function removeSkill(page: Page, name: string) {
+  const remove = button(page, "移除技能 " + name);
+  await remove.locator("..").hover();
+  await expect(remove).toHaveCSS("opacity", "1");
+  await remove.click();
+}
+
+async function skillFixture(page: Page) {
+  await seed(page);
+  await page.evaluate(() => {
+    const port = window.__E2E_PORT__!;
+    window.skillLookups = [];
+    port.listAssistantSkills = async provider => {
+      window.skillLookups.push(provider);
+      return [
+        { id: provider + "-review", name: "review", description: "审阅文章", global: false },
+        { id: "outline", name: "outline", description: "整理写作提纲", global: true },
+        { id: "extra", name: "more", description: "更多", global: true },
+      ];
+    };
+  });
+  await shortcut(page);
+  await expect(input(page)).toBeFocused();
+  await expect(modelPicker(page)).toContainText("Alpha");
+}
+
+test("collapses the idle composer to one row without losing a multiline draft", async ({ page }) => {
+  await skillFixture(page);
+  const host = panel(page).locator(".assistant-compose");
+  const text = "这是第一行\n这是第二行";
+  await input(page).fill(text);
+  await editor(page).click();
+  await expect(host).toHaveAttribute("data-compact", "true");
+  expect(await host.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+  expect((await host.boundingBox())!.height).toBeLessThanOrEqual(44);
+  await expect(button(page, "发送")).toBeInViewport();
+  await expect(modelPicker(page)).toBeInViewport();
+  await expect(input(page)).toHaveValue(text);
+  await input(page).click();
+  await expect(input(page)).toBeFocused();
+  await expect(host).toHaveAttribute("data-compact", "false");
+  const height = (await host.boundingBox())!.height;
+  expect(height).toBeGreaterThan(90);
+  expect(height).toBeLessThanOrEqual(112);
+  await expect(input(page)).toHaveValue(text);
+  expect(await page.evaluate(() => window.skillLookups)).toEqual([]);
+});
+
+test("floats the focused prompt above one toolbar without a dark focus border", async ({ page }) => {
+  await skillFixture(page);
+  const host = panel(page).locator(".assistant-compose");
+  const scope = host.getByRole("combobox", { name: "发送范围" });
+  const field = input(page);
+  await field.fill("请检查这段代码。");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(mode => { document.documentElement.dataset.theme = mode; }, theme);
+    await expect(field).toBeFocused();
+    await expect(host).toHaveCSS("border-width", "0px");
+    await expect(host).toHaveCSS("outline-style", "none");
+    await expect(host).not.toHaveCSS("box-shadow", "none");
+    expect((await host.boundingBox())!.height).toBeLessThanOrEqual(112);
+  }
+  await narrowPanel(page);
+  await field.focus();
+  await expect(scope).toHaveValue("document");
+  const toolbar = host.locator(".assistant-compose-bottom");
+  const bar = (await toolbar.boundingBox())!;
+  const box = (await field.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(bar.y);
+  expect(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(toolbar.getByRole("button", { name: "改写" })).toHaveCount(0);
+  await expect(toolbar.getByRole("button", { name: "发送", exact: true })).toBeInViewport({ ratio: 1 });
+  await field.fill("第一行\n第二行\n第三行\n第四行");
+  expect((await field.boundingBox())!.height).toBeGreaterThan(box.height);
+});
+
+test("animates the composer from the bottom and keeps the reader's scroll position", async ({ page }) => {
+  await skillFixture(page);
+  await send(page, "写一篇长文");
+  await finish(page, "正文段落。\n\n".repeat(50) + "最后一行");
+  await expect(panel(page).getByText("最后一行")).toBeInViewport();
+  const draft = "第一行\n第二行\n第三行\n第四行\n第五行";
+  await input(page).fill(draft);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const trace = (expand: boolean) => page.evaluate(async open => {
+    const host = document.querySelector(".assistant-compose")!;
+    const feed = document.querySelector(".assistant-feed")!;
+    const sample = () => {
+      const rect = host.getBoundingClientRect();
+      return { height: rect.height, bottom: rect.bottom };
+    };
+    const frames = [sample()];
+    document.querySelector<HTMLElement>(open ? ".assistant-entry textarea" : ".markdown-editor .cm-content")!.focus();
+    const start = performance.now();
+    do {
+      await new Promise(requestAnimationFrame);
+      frames.push(sample());
+    } while (performance.now() - start < 350);
+    return { frames, gap: feed.scrollHeight - feed.clientHeight - feed.scrollTop };
+  }, expand);
+  for (const open of [false, true]) {
+    const { frames, gap } = await trace(open);
+    const start = frames[0].height, end = frames.at(-1)!.height;
+    expect((end - start) * (open ? 1 : -1)).toBeGreaterThan(100);
+    expect(frames.some(({ height }) => height > Math.min(start, end) + 1 && height < Math.max(start, end) - 1)).toBe(true);
+    expect(frames.every(({ bottom }) => Math.abs(bottom - frames[0].bottom) <= 1)).toBe(true);
+    expect(Math.abs(gap)).toBeLessThanOrEqual(1);
+  }
+  const feed = panel(page).locator(".assistant-feed");
+  await feed.evaluate(el => { el.scrollTop = 100; });
+  await expect(panel(page).getByText("最后一行")).not.toBeInViewport();
+  await trace(false);
+  await trace(true);
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(100);
+  await expect(input(page)).toHaveValue(draft);
+});
+
+test("inserts slash skills at the caret, removes one and sends only confirmed IDs", async ({ page }) => {
+  await skillFixture(page);
+  const options = page.getByRole("listbox", { name: "选择技能" });
+  const chips = panel(page).locator(".assistant-entry .assistant-skill-chip");
+  await input(page).fill("请用审稿");
+  await input(page).press("ArrowLeft");
+  await input(page).press("ArrowLeft");
+  await page.keyboard.insertText("/rev");
+  await expect(options.getByRole("option")).toHaveCount(1);
+  await input(page).press("Enter");
+  await expect(input(page)).toBeFocused();
+  await expect(chips).toHaveCount(1);
+  await page.keyboard.insertText("和/");
+  await expect(options.getByRole("option", { name: "review" })).toHaveCount(0);
+  await expect(options.getByRole("option")).toHaveCount(2);
+  await input(page).press("ArrowDown");
+  await expect(options.getByRole("option", { name: "more" })).toHaveAttribute("aria-selected", "true");
+  await input(page).press("ArrowUp");
+  await input(page).press("Tab");
+  await expect(chips).toHaveCount(2);
+  await expect(input(page)).toHaveText("请用review和outline审稿");
+  await editor(page).click();
+  await expect(panel(page).locator(".assistant-compose")).toHaveAttribute("data-compact", "true");
+  await input(page).click();
+  await removeSkill(page, "review");
+  await expect(input(page)).toBeFocused();
+  await expect(chips).toHaveCount(1);
+  await input(page).press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  const first = await page.evaluate(() => window.chatCalls[0]);
+  expect(first.skillIds).toEqual(["outline"]);
+  expect(JSON.parse(first.prompt.split("\n").at(-1)!).用户请求).toBe("请用和/outline审稿");
+  expect(first.prompt).not.toContain("整理写作提纲");
+  await expect(chips).toHaveCount(0);
+  await expect(panel(page).locator(".assistant-question .assistant-skill-chip")).toHaveText("outline");
+  await expect(input(page)).toBeFocused();
+  await finish(page, "```java\nint a = 1;\n```");
+  await expect(panel(page).locator(".assistant-code-language")).toHaveText("java");
+  await expect(panel(page).locator("pre")).toHaveText("int a = 1;");
+  await send(page, "继续");
+  expect(await page.evaluate(() => window.chatCalls[1].skillIds)).toBeUndefined();
+});
+
+test("combines multiple skills with @ and preserves them through reference follow-ups", async ({ page }) => {
+  await skillFixture(page);
+  await narrowPanel(page);
+  await input(page).fill("/");
+  await page.getByRole("option", { name: "review" }).click();
+  await page.keyboard.insertText("/");
+  await page.getByRole("option", { name: "outline" }).click();
+  await page.keyboard.insertText(" 对比 @日记");
+  await page.getByRole("option", { name: /日记.md/ }).click();
+  await expect(button(page, "移除引用 日记.md")).toBeVisible();
+  expect(await panel(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await input(page).press("Enter");
+  await requestReferences(page, [1]);
+  const calls = await page.evaluate(() => window.chatCalls);
+  for (const call of calls) expect(call.skillIds).toEqual(["codex-review", "outline"]);
+  expect(calls[1].prompt).toContain("另一篇打开的笔记");
+  await finish(page, "好的", 1);
+  await expect(input(page)).toHaveValue("");
+});
+
+test("keeps ordinary slashes literal and discards old skill bindings on agent switch", async ({ page }) => {
+  await skillFixture(page);
+  await input(page).fill("https://example.com/abc 1/2 notes/readme");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  expect(await page.evaluate(() => window.skillLookups)).toEqual([]);
+  await input(page).fill("原文 /review");
+  await expect(page.getByRole("option", { name: "review" })).toBeVisible();
+  await input(page).press("Escape");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  expect(await page.evaluate(() => window.chatCalls[0].skillIds)).toBeUndefined();
+  await finish(page, "就绪");
+  await input(page).fill("新问题 /");
+  await page.getByRole("option", { name: "review" }).click();
+  await choose(page, "Kimi Code");
+  await expect(input(page)).toHaveValue("新问题 ");
+  await expect(button(page, "移除技能 review")).toHaveCount(0);
+  await input(page).fill("新问题 /");
+  await page.getByRole("option", { name: "review" }).click();
+  await input(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(2);
+  expect(await page.evaluate(() => window.chatCalls[1].skillIds)).toEqual(["kimi-review"]);
+});
+
+test("keeps skill chips atomic through keyboard edits, composition, and removing the last chip", async ({ page }) => {
+  await skillFixture(page);
+  const field = input(page);
+  await field.fill("请用/");
+  await page.getByRole("option", { name: "review" }).click();
+  await page.keyboard.insertText("/");
+  await page.getByRole("option", { name: "outline" }).click();
+  await field.press("Backspace");
+  await expect(button(page, "移除技能 outline")).toHaveCount(0);
+  await field.press("ControlOrMeta+z");
+  await expect(button(page, "移除技能 outline")).toBeVisible();
+  await field.dispatchEvent("compositionstart");
+  await field.dispatchEvent("keydown", { key: "Enter", isComposing: true, keyCode: 229 });
+  await field.dispatchEvent("compositionend");
+  expect(await page.evaluate(() => window.chatCalls)).toHaveLength(0);
+  await removeSkill(page, "review");
+  await removeSkill(page, "outline");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("请用");
+  await page.keyboard.insertText("原文");
+  await field.press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  const [call] = await page.evaluate(() => window.chatCalls);
+  expect(call.skillIds).toBeUndefined();
+  expect(JSON.parse(call.prompt.split("\n").at(-1)!).用户请求).toBe("请用原文");
+});
+
+test("reopens a long skill draft at minimum size and keeps a failed skill available for removal", async ({ page }) => {
+  await skillFixture(page);
+  await narrowPanel(page);
+  await page.setViewportSize({ width: 1050, height: 480 });
+  const field = input(page);
+  await field.fill("请用/");
+  await page.getByRole("option", { name: "review" }).click();
+  await page.keyboard.insertText("检查我写的草稿。".repeat(25) + "/");
+  await expect(panel(page).locator(".assistant-skills")).toBeInViewport({ ratio: 1 });
+  await field.press("Escape");
+  await editor(page).click();
+  await field.click();
+  await expect(field).toBeFocused();
+  await expect(panel(page).locator(".assistant-compose")).toHaveAttribute("data-compact", "false");
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.runAssistant = async () => { throw "skillUnavailable"; };
+  });
+  await field.press("Backspace");
+  await field.press("Enter");
+  await expect(panel(page).getByRole("alert")).toContainText("技能已更改");
+  await expect(button(page, "移除技能 review")).toHaveCount(1);
+  await removeSkill(page, "review");
+  await expect(field).toHaveValue("请用" + "检查我写的草稿。".repeat(25));
+});
+
+test("proposes an insertion only after a complete answer and keeps control text out of history", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await send(page, "在文末加一段总结");
+  const call = await page.evaluate(() => window.chatCalls[0]);
+  expect(call.prompt).toContain("<opus-insert>");
+  expect(call.prompt).toContain("文末");
+  await page.evaluate(() => {
+    window.streamChat[0]("<opu");
+    window.streamChat[0]("s-insert>没有写完");
+  });
+  await expect(waiting(page)).toBeVisible();
+  await expect(button(page, "应用修改")).toHaveCount(0);
+  await expect(panel(page)).not.toContainText("opus-insert");
+  await finish(page, "<opus-insert>总结：留意潮汐变化。</opus-insert>");
+  await expect(panel(page)).toContainText("插入文末 · 预览");
+  await expect(panel(page)).not.toContainText("opus-insert");
+  await expect(editor(page)).not.toContainText("留意潮汐变化");
+  await button(page, "应用修改").click();
+  await expect(editor(page)).toContainText("留意潮汐变化");
+  await expect(editor(page)).toContainText("内部备注");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(editor(page)).not.toContainText("留意潮汐变化");
+  await send(page, "为什么这样写？");
+  const history = await page.evaluate(() => JSON.parse(window.chatCalls[1].prompt.split("\n").at(-1)!).历史);
+  expect(history).toEqual([{ question: "在文末加一段总结", answer: "总结：留意潮汐变化。" }]);
+  await finish(page, "这样可以概括潮水的影响。", 1);
+  await expect(button(page, "应用修改")).toHaveCount(0);
+  await button(page, "替换全文").click();
+  await expect(panel(page)).toContainText("替换全文 · 预览");
+  await button(page, "取消").click();
+  await expect(editor(page)).toContainText("内部备注");
+});
+
+test("keeps the polish shortcut and never treats a clarification or incomplete proposal as an edit", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await button(page, "润色全文").click();
+  await expect(input(page)).toHaveValue(/请直接润色全文/);
+  await input(page).press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  await finish(page, "需要保留引言吗？");
+  await expect(panel(page)).toContainText("需要保留引言吗？");
+  await expect(button(page, "应用修改")).toHaveCount(0);
+  await send(page, "是，保留引言");
+  await finish(page, "<opus-replace>没有结束标记", 1);
+  await expect(panel(page).getByRole("alert")).toContainText("改稿格式不完整");
+  await expect(button(page, "应用修改")).toHaveCount(0);
+  await expect(panel(page)).not.toContainText("opus-replace");
+  await expect(editor(page)).toContainText("内部备注");
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+});
+
+test("optically centers a skill and blurs the right of its label only while showing the remove control", async ({ page }) => {
+  await skillFixture(page);
+  await input(page).fill("使用 /");
+  await page.getByRole("option", { name: "outline" }).click();
+  const chip = panel(page).locator(".assistant-entry .assistant-skill-chip");
+  const label = chip.locator("span").first();
+  const remove = button(page, "移除技能 outline");
+  const blur = chip.locator(".assistant-skill-blur");
+  await page.mouse.move(10, 10);
+  await expect(remove).toHaveCSS("opacity", "0");
+  await expect(blur).toBeHidden();
+  const initial = (await chip.boundingBox())!;
+  const text = (await label.boundingBox())!;
+  expect(Math.abs(text.x + text.width / 2 - initial.x - initial.width / 2)).toBeLessThan(1);
+  expect(text.y + text.height / 2 - initial.y - initial.height / 2).toBeCloseTo(-1, 0);
+  await chip.hover();
+  await expect(remove).toHaveCSS("opacity", "1");
+  await expect(blur).toBeVisible();
+  expect(await chip.boundingBox()).toEqual(initial);
+  expect(await blur.evaluate(el => ["::before", "::after"].map(part => {
+    const s = getComputedStyle(el, part);
+    return [s.filter, s.maskImage.includes("linear-gradient")];
+  }))).toEqual([["blur(1px)", true], ["blur(3px)", true]]);
+  await page.mouse.move(10, 10);
+  await expect(remove).toHaveCSS("opacity", "0");
+  await remove.focus();
+  await expect(remove).toHaveCSS("opacity", "1");
+  await remove.press("Enter");
+  await expect(input(page)).toHaveValue("使用 ");
 });

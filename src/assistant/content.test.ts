@@ -28,7 +28,7 @@ describe("assistant context", () => {
   });
   it("passes only the live selection, preserves Markdown, and keeps internal offsets out of prompts", () => {
     const selected = capture();
-    const prompt = makePrompt("把语气改得更自然", "edit", selected, [], []);
+    const prompt = makePrompt("把语气改得更自然", selected, [], []);
     expect(selected.text).toBe("**还在写**");
     expect(prompt).toContain("**还在写**");
     expect(prompt).not.toContain("不发出去");
@@ -38,7 +38,7 @@ describe("assistant context", () => {
     expect(capture("document").text).toBe(note);
   });
   it("makes detached chat truly independent of the file and refuses implicit truncation", () => {
-    const prompt = makePrompt("hi", "chat", capture("none"), [], []);
+    const prompt = makePrompt("hi", capture("none"), [], []);
     expect(prompt).not.toContain("文章.md");
     expect(prompt).not.toContain("还在写");
     const huge = EditorState.create({ doc: "x".repeat(1000000), selection: { anchor: 50, head: 57 } });
@@ -46,7 +46,7 @@ describe("assistant context", () => {
     expect(captureContext(huge, "auto", "large.md", false).text).toBe("xxxxxxx");
   });
   it("limits history, does not resend old attachments, and keeps the latest turns", () => {
-    const prompt = makePrompt("继续", "chat", capture(), [{ name: "附件.md", text: "引用材料" }],
+    const prompt = makePrompt("继续", capture(), [{ name: "附件.md", text: "引用材料" }],
       Array.from({ length: 24 }, (_, i) => ({ question: "Q-" + i, answer: "Answer-" + i })));
     expect(prompt).toContain("引用材料");
     expect(prompt).toContain("Answer-23");
@@ -56,7 +56,7 @@ describe("assistant context", () => {
     const text = "中文段落🌊\n".repeat(14_000) + "结尾";
     const ctx = captureContext(EditorState.create({ doc: text }), "document", "正文.md", false);
     const refs = [{ name: "很长的参考.md", text }, { name: "English.md", text: "a".repeat(80_000) }];
-    const prompt = makePrompt("对比", "chat", ctx, refs, []);
+    const prompt = makePrompt("对比", ctx, refs, []);
     const body = JSON.parse(prompt.split("\n").at(-1)!);
     expect(body.正文.内容 === text).toBe(true);
     expect(body.引用).toEqual(refs);
@@ -65,7 +65,7 @@ describe("assistant context", () => {
   it("accounts for the final UTF-8 envelope, escaping and the question before starting a turn", () => {
     const ctx = capture("none");
     const promptFor = (text: string, question = "Q") =>
-      makePrompt(question, "chat", ctx, [{ name: "ref.md", text }], []);
+      makePrompt(question, ctx, [{ name: "ref.md", text }], []);
     const budget = 768 * 1024 - new TextEncoder().encode(promptFor("")).length;
     const exact = "a".repeat(budget);
     expect(() => promptFor(exact)).not.toThrow();

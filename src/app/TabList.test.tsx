@@ -58,17 +58,20 @@ describe("TabList", () => {
       tab("document-1", "a.md"),
       tab("document-2", "b.md", { status: "dirty", text: "changed" }),
       tab("document-3", "c.md", { status: "conflict" }),
+      tab("document-4", "d.md", { status: "missing" }),
     ]);
 
     const tablist = screen.getByRole("tablist", { name: "打开的文档" });
     expect(tablist).toHaveAttribute("aria-orientation", "horizontal");
     const tabs = within(tablist).getAllByRole("tab");
-    expect(tabs).toHaveLength(3);
+    expect(tabs).toHaveLength(4);
     expect(tabs[0]).toHaveTextContent("a.md");
     expect(tabs[0]).not.toHaveTextContent("●");
     expect(tabs[1]).toHaveTextContent("●");
     expect(tabs[2]).toHaveTextContent("●");
     expect(tabs[1]).toHaveAccessibleName(/b\.md.*未保存/);
+    expect(tabs[2]).toHaveAccessibleName("c.md 冲突");
+    expect(tabs[3]).toHaveAccessibleName("d.md 文件缺失");
   });
 
   it("links tabs to their panel with stable ids and roving tabindex", () => {

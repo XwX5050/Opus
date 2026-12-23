@@ -34,6 +34,57 @@ describe("attachTableHorizontalScroll", () => {
     expect(slider.value).toBe("0");
   });
 
+  it("sizes the thumb from the visible fraction with a grip and travel at both extremes", () => {
+    const { scroll, slider } = setup(800, 400);
+    const controller = attachTableHorizontalScroll(scroll, slider);
+    const width = () => Number.parseFloat(slider.style.getPropertyValue("--table-thumb-width"));
+
+    expect(width()).toBe(200);
+    widths(scroll, 800, 600);
+    controller.sync();
+    expect(width()).toBe(450);
+    widths(scroll, 8000, 300);
+    controller.sync();
+    expect(width()).toBe(48);
+    widths(scroll, 301, 300);
+    controller.sync();
+    expect(width()).toBeLessThan(300);
+    expect(slider.max).toBe("1");
+    controller.destroy();
+  });
+
+  it("only pans opted-in tables and releases the mouse on blur, button loss and teardown", () => {
+    const { scroll, slider } = setup(600, 200);
+    const down = (options: MouseEventInit = {}) => scroll.dispatchEvent(new MouseEvent("mousedown", {
+      clientX: 140, cancelable: true, ...options,
+    }));
+    const move = (clientX: number, buttons = 1) =>
+      window.dispatchEvent(new MouseEvent("mousemove", { clientX, buttons }));
+    const editor = attachTableHorizontalScroll(scroll, slider);
+    expect(down()).toBe(true);
+    move(70);
+    expect(scroll.scrollLeft).toBe(0);
+    editor.destroy();
+
+    const chat = attachTableHorizontalScroll(scroll, slider, { dragContent: true });
+    expect(down({ altKey: true })).toBe(true);
+    expect(down({ button: 2 })).toBe(true);
+    expect(down()).toBe(false);
+    move(70);
+    expect(scroll.scrollLeft).toBe(70);
+    window.dispatchEvent(new Event("blur"));
+    move(20);
+    expect(scroll.scrollLeft).toBe(70);
+    down();
+    move(50, 0);
+    move(40);
+    expect(scroll.scrollLeft).toBe(70);
+    down();
+    chat.destroy();
+    move(20);
+    expect(scroll.scrollLeft).toBe(70);
+  });
+
   it("synchronizes slider input and native scrolling in both directions", () => {
     const { scroll, slider } = setup(600, 200);
     attachTableHorizontalScroll(scroll, slider);

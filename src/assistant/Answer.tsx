@@ -4,6 +4,23 @@ import AnswerMarkdown from "./AnswerMarkdown";
 import Glyph from "./AssistantGlyph";
 import { compareText, proposal, type Change } from "./content";
 import type { Turn } from "./useConversations";
+import { skillEnd, skillLabelClass } from "./skills";
+import { reviewLabel, type ReviewAction } from "./reply";
+
+function questionText({ question, skills }: Turn) {
+  if (!skills?.length) return question;
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  for (const tag of skills) {
+    parts.push(question.slice(offset, tag.from));
+    parts.push(<span key={tag.id} className={`assistant-skill-chip ${skillLabelClass(tag.name)}`}>
+      <span>{tag.name}</span>
+    </span>);
+    offset = skillEnd(tag);
+  }
+  parts.push(question.slice(offset));
+  return parts;
+}
 
 const waitingPhrases = ["Thinking…", "Pondering…", "Considering…", "Reflecting…", "Musing…", "Reasoning…"];
 
@@ -23,7 +40,8 @@ function Thinking({ turnId }: { turnId: number }) {
   );
 }
 
-function Review({ change, current, onApply, onDismiss }: {
+function Review({ change, current, label, onApply, onDismiss }: {
+  label: string;
   change: Change; current: boolean; onApply: () => void; onDismiss: () => void;
 }) {
   const parts = useMemo(() => compareText(change.before, change.after), [change]);
@@ -37,7 +55,7 @@ function Review({ change, current, onApply, onDismiss }: {
             ? <del key={i}>{part.text}</del> : null)}
         </div>
       </>}
-      <div className="assistant-review-label">{change.before ? "改稿" : "插入预览"}</div>
+      <div className="assistant-review-label">{label} · 预览</div>
       <div className="assistant-diff" role="group" aria-label="修改后">
         {parts.map((part, i) => part.type === "equal" ? part.text : part.type === "add"
           ? <ins key={i}>{part.text}</ins> : null)}
@@ -59,15 +77,16 @@ interface Props {
   editor: EditorView | null;
   editable: boolean;
   onApply: (change: Change) => void;
+  onReview: (action?: ReviewAction) => void;
   onRetry: () => void;
   onError: (message: string) => void;
 }
 
-export default function Answer({ turn, editor, editable, onApply, onRetry, onError }: Props) {
+export default function Answer({ turn, editor, editable, onApply, onReview, onRetry, onError }: Props) {
   const [copied, setCopied] = useState(false);
-  const [action, setAction] = useState<"insert" | "replace" | null>(turn.intent === "edit" ? "replace" : null);
-  const { status, answer, context, question, caption } = turn;
-  const target = editable && status === "done" ? context : undefined;
+  const action = turn.review;
+  const { status, answer, context, caption } = turn;
+  const target = editable && context?.editable && status === "done" ? context : undefined;
   const change = useMemo(() => action && target && proposal(target, answer, action), [target, action, answer]);
   const copy = async () => {
     try {
@@ -86,16 +105,16 @@ export default function Answer({ turn, editor, editable, onApply, onRetry, onErr
     response = <p className="assistant-problem" role="alert">{turn.error}</p>;
   } else if (status === "streaming" || status === "stopped") {
     response = answer && <div className="assistant-partial">{answer}</div>;
-  } else if (change) {
-    response = <Review change={change} current={!!editor && editor.state.doc.eq(change.doc)}
-      onApply={() => onApply(change)} onDismiss={() => setAction(null)} />;
+  } else if (change && action) {
+    response = <Review label={reviewLabel(turn.scope, action)} change={change} current={!!editor && editor.state.doc.eq(change.doc)}
+      onApply={() => onApply(change)} onDismiss={() => onReview()} />;
   } else {
     response = <AnswerMarkdown text={answer} />;
   }
 
   return (
     <article className="assistant-turn">
-      <div className="assistant-question">{question}</div>
+      <div className="assistant-question">{questionText(turn)}</div>
       {caption && <small className="assistant-question-caption" title={caption}>{caption}</small>}
       {response}
       {status !== "streaming" && (
@@ -107,13 +126,12 @@ export default function Answer({ turn, editor, editable, onApply, onRetry, onErr
           </button>}
           {target && !change && !target.translated && (
             <>
-              <button type="button" onClick={() => setAction("insert")}>
-                <Glyph icon="insert" size={14} />{target.scope === "document" ? "插入文末" :
-                  target.scope === "selection" ? "插入下方" : "插入光标处"}
+              <button type="button" onClick={() => onReview("insert")}>
+                <Glyph icon="insert" size={14} />{reviewLabel(target.scope, "insert")}
               </button>
               {target.scope !== "none" && target.text && (
-                <button type="button" onClick={() => setAction("replace")}>
-                  <Glyph icon="edit" size={14} />{target.scope === "selection" ? "替换选区" : "替换全文"}
+                <button type="button" onClick={() => onReview("replace")}>
+                  <Glyph icon="edit" size={14} />{reviewLabel(target.scope, "replace")}
                 </button>
               )}
             </>

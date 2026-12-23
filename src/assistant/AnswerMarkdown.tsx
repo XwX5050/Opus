@@ -5,6 +5,7 @@ import { BlockMath, mathMarkdownExtension } from "../editor/mathExtension";
 import { extractBlockMathSource } from "../editor/mathSyntax";
 import { renderMathElement } from "../editor/mathRender";
 import { renderCellInlineMarkdown } from "../editor/tableInline";
+import AnswerTable from "./AnswerTable";
 
 const markdown = parser.configure([GFM, mathMarkdownExtension]);
 
@@ -38,13 +39,15 @@ function blocks(parent: SyntaxNode, text: string, depth = 0): ReactNode {
       case "QuoteMark": case "ListMark": case "TableDelimiter": break;
       case "FencedCode": case "CodeBlock": {
         const body = node.getChildren("CodeText").map(t => text.slice(t.from, t.to)).join("\n");
-        children.push(<pre key={from}><code>{body}</code></pre>);
+        const info = node.getChild("CodeInfo");
+        children.push(<div key={from} className="assistant-code">
+          {info && <span className="assistant-code-language">{text.slice(info.from, info.to).trim()}</span>}
+          <pre><code>{body}</code></pre>
+        </div>);
         break;
       }
       case BlockMath: children.push(<Inline key={from} text={raw} math />); break;
-      case "Table": children.push(
-        <div className="assistant-table" key={from}><table><tbody>{inner()}</tbody></table></div>,
-      ); break;
+      case "Table": children.push(<AnswerTable key={from}>{inner()}</AnswerTable>); break;
       case "TableHeader": case "TableRow": {
         const Cell = name === "TableHeader" ? "th" : "td";
         children.push(<tr key={from}>{node.getChildren("TableCell").map(n =>

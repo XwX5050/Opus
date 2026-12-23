@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Turn } from "./useConversations";
 
 const count = new Intl.NumberFormat("zh-CN");
@@ -18,10 +18,16 @@ interface Props {
   host: RefObject<HTMLDivElement | null>;
   turn?: Pick<Turn, "usage" | "status">;
   blocked: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
-export default function ContextMeter({ host, turn, blocked }: Props) {
+export default function ContextMeter({ host, turn, blocked, onOpenChange }: Props) {
   const [open, setOpen] = useState<"peek" | "pinned" | null>(null);
+  useLayoutEffect(() => {
+    if (!open || blocked) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [open, blocked, onOpenChange]);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
   const usage = turn?.usage;

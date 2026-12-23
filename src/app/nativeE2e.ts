@@ -301,12 +301,18 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   await waitFor(() => slider.getAttribute("aria-valuetext") === "high", 5000);
   slider.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await waitFor(() => !slider.isConnected);
-  find(".assistant-edit-toggle")!.click();
+  if (find(".assistant-edit-toggle")) throw new Error("Unexpected manual edit mode");
+  input.focus();
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION @long-reference");
   input.dispatchEvent(new Event("input", { bubbles: true }));
   (await waitFor(() => find(".assistant-references [role=option]"))).click();
   (await waitFor(() => find('[aria-label="预览引用 long-reference.md"]'))).click();
   (await waitFor(() => find('.reference-preview[open] [aria-label="关闭预览"]'))).click();
+  input.focus();
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION /fixture");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  (await waitFor(() => find('.assistant-skills [aria-label="fixture-style"]'))).click();
+  await waitFor(() => find('[aria-label="移除技能 fixture-style"]'));
   const send = await waitFor(() => find(".assistant-send:enabled"));
   send.click();
   const accept = await waitFor(() => {
@@ -327,12 +333,12 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
     throw new Error("Wrong context share or compact token counts");
   }
   const card = details.getBoundingClientRect();
-  const field = input.getBoundingClientRect();
+  const field = document.querySelector(".assistant-compose textarea")!.getBoundingClientRect();
   if (card.top < field.top || card.bottom > field.bottom || card.left < field.left || card.right > field.right) {
     throw new Error("Context details must stay over the input field");
   }
   meter.click();
-  if (find(".assistant-turn .assistant-question")?.textContent !== "OPUS-QUESTION" ||
+  if (find(".assistant-turn .assistant-question")?.textContent !== "OPUS-QUESTION fixture-style" ||
       find(".assistant-question + .assistant-question-caption")?.textContent !== quote + " · long-reference.md" ||
       !find(".assistant-question-caption + .assistant-review") ||
       document.querySelector(".assistant-turn")?.textContent?.includes("Second")) {

@@ -550,6 +550,62 @@ test("scrolls an overflowing Markdown table with its dedicated slider", async ({
   await expect(page.locator(".tab-dirty")).toHaveCount(0);
 });
 
+test("keeps wide tables inside the editor and drags a proportional thumb from either edge", async ({ page }) => {
+  const headings = Array.from({ length: 10 }, (_, i) => "栏目 " + (i + 1));
+  const source = [headings, headings.map(() => "---"), headings, headings]
+    .map(row => "| " + row.join(" | ") + " |").join("\n");
+  await page.setViewportSize({ width: 1080, height: 760 });
+  await seed(page, {
+    files: [{ path: "/docs/columns.md", text: source }],
+    session: sessionWith("/docs/columns.md"),
+  });
+  const table = page.locator(".md-table");
+  const slider = page.getByRole("slider", { name: "横向滚动表格" });
+  const scroll = page.locator(".md-table-scroll");
+  await expect(slider).toBeVisible();
+  await expect(slider).toHaveCSS("border-top-width", "0px");
+  await expect(table).toHaveCSS("border-left-width", "0px");
+  await expect(table).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(table.locator("th").first()).toHaveCSS("border-right-width", "0px");
+  await expect(table.locator("td").first()).toHaveCSS("border-bottom-width", "1px");
+  await expect(table.locator("td").last()).toHaveCSS("border-bottom-width", "0px");
+  const thumb = () => slider.evaluate(el => parseFloat(el.style.getPropertyValue("--table-thumb-width")));
+  const fraction = () => scroll.evaluate(el => el.clientWidth / el.scrollWidth);
+  const checkSize = async () => {
+    await expect.poll(async () => Math.abs(await thumb() -
+      await scroll.evaluate(el => el.clientWidth ** 2 / el.scrollWidth))).toBeLessThan(1);
+  };
+  await checkSize();
+  const startWidth = await thumb();
+  await page.setViewportSize({ width: 930, height: 760 });
+  await expect.poll(thumb).toBeLessThan(startWidth);
+  await checkSize();
+  expect(await page.locator(".editor-column").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+  const box = (await slider.boundingBox())!;
+  const drag = async (offset: number, distance: number) => {
+    const x = box.x + offset;
+    const y = box.y + 3;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, y, { steps: 6 });
+    await page.mouse.up();
+  };
+  await drag(10, 42);
+  const expected = 42 / await fraction();
+  await expect.poll(async () => Math.abs(await scroll.evaluate(el => el.scrollLeft) - expected))
+    .toBeLessThan(2);
+  const previous = await scroll.evaluate(el => el.scrollLeft);
+  await page.keyboard.down("Shift");
+  await drag(42 + await thumb() - 10, 24);
+  await page.keyboard.up("Shift");
+  await expect.poll(() => scroll.evaluate(el => el.scrollLeft)).toBe(previous + 24);
+  await expect(slider).toHaveCSS("outline-style", "none");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveCSS("outline-style", "solid");
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
+});
+
 test("navigates, appends, undoes, redoes, saves, and reads a Markdown table", async ({
   page,
 }) => {

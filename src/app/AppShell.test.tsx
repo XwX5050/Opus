@@ -104,6 +104,7 @@ class InspectablePort implements DocumentPort {
     });
   }
   async saveClipboardImage() { return null; }
+  async listAssistantSkills() { return []; }
   async listAssistantModels() { return { currentModel: "", models: [] }; }
   async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {

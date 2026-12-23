@@ -1,5 +1,6 @@
-import { useEffect, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useLayoutEffect, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { DocumentSnapshot } from "../document/types";
+import TabButton from "./TabButton";
 
 /**
  * The fields a document tab renders. The props deliberately carry no
@@ -30,12 +31,17 @@ export interface TabListProps {
 
 /** Horizontal document tabs with roving focus and a single-row overflow strip. */
 export default function TabList({ tabs, activeId, onActivate, onClose, onCreate, onTabContextMenu }: TabListProps) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeId) return;
-    document.getElementById(`document-tab-${activeId}`)?.scrollIntoView?.({
-      block: "nearest",
-      inline: "nearest",
-    });
+    const item = document.getElementById(`document-tab-${activeId}`)?.parentElement;
+    if (!item?.parentElement) return;
+    // Reveal the entire tab, including its close button. The strip can also
+    // shrink independently of the window when the explorer is expanded.
+    const reveal = () => item.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (typeof ResizeObserver !== "function") return reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(item.parentElement);
+    return () => observer.disconnect();
   }, [activeId]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -64,12 +70,10 @@ export default function TabList({ tabs, activeId, onActivate, onClose, onCreate,
     >
       {tabs.map((tab, index) => (
         <div key={tab.id} className="tab-item">
-          <button
-            type="button"
-            role="tab"
+          <TabButton
+            title={tab.title}
+            status={tab.status}
             id={`document-tab-${tab.id}`}
-            className="tab"
-            data-motion-item="tab"
             aria-selected={tab.id === activeId}
             aria-controls={`document-panel-${tab.id}`}
             tabIndex={tab.id === activeId ? 0 : -1}
@@ -80,26 +84,7 @@ export default function TabList({ tabs, activeId, onActivate, onClose, onCreate,
               event.stopPropagation();
               onTabContextMenu?.(tab.id, event);
             }}
-          >
-            {tab.title}
-            {tab.status !== "clean" && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className={`tab-dirty${tab.status === "conflict" ? " tab-dirty-conflict" : ""}${tab.status === "missing" ? " tab-dirty-missing" : ""}`}
-                >
-                  {" ●"}
-                </span>
-                <span className="visually-hidden">
-                  {tab.status === "conflict"
-                    ? " 冲突"
-                    : tab.status === "missing"
-                      ? " 文件缺失"
-                      : " 未保存"}
-                </span>
-              </>
-            )}
-          </button>
+          />
           <button
             type="button"
             className="tab-close"

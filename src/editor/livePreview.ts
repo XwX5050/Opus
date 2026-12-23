@@ -357,7 +357,7 @@ export const planLivePreview = (
     }
     if (structure.node.name === "FencedCode") {
       // The fence lines carry the block's quiet surface while the language
-      // label sits in the top-left corner. The label disappears once the
+      // label sits in the top-right corner. The label disappears once the
       // cursor reveals the source for editing.
       const info = structure.node.getChild("CodeInfo");
       const language = info

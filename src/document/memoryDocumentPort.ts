@@ -354,6 +354,10 @@ export class MemoryDocumentPort implements DocumentPort {
     return this.#options.clipboardImagePath ?? null;
   }
 
+  async listAssistantSkills(_provider: import("../assistant/types").Provider): Promise<readonly import("../assistant/types").AssistantSkill[]> {
+    return [];
+  }
+
   async listAssistantModels(_request: ModelQuery): Promise<ModelCatalog> {
     return { currentModel: "", models: [] };
   }

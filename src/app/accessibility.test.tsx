@@ -648,12 +648,9 @@ describe("accessibility: stylesheet guarantees", () => {
     expect(appCss).not.toContain("KaTeX_Math");
   });
 
-  it("owns the per-tab create reveal and hover margin again", () => {
+  it("reserves the create action's space before revealing it on the last tab", () => {
     expect(appCss).toMatch(
-      /\.tab-item\s*\{[^}]*transition:\s*margin-right var\(--anim-fast\) var\(--anim-easing\);/s,
-    );
-    expect(appCss).toMatch(
-      /\.tab-item:has\(\.tab-create\):hover,\s*\.tab-item:has\(\.tab-create\):focus-within\s*\{[^}]*margin-right:\s*28px;/s,
+      /\.tab-item:has\(\.tab-create\)\s*\{[^}]*margin-inline-end:\s*var\(--create-space\);[^}]*scroll-margin-inline-end:\s*var\(--create-space\);/s,
     );
     expect(appCss).toMatch(
       /\.tab-item \.tab-close,\s*\.tab-item \.tab-create\s*\{[^}]*opacity:\s*0;/s,

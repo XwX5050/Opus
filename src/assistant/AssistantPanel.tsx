@@ -6,7 +6,7 @@ import { observeSelection } from "../editor/selectionUpdates";
 import Answer from "./Answer";
 import Glyph, { type GlyphName } from "./AssistantGlyph";
 import Composer from "./Composer";
-import { applyChange, captureContext, makePrompt, PromptError, selectionPreview, type Intent, type Reference } from "./content";
+import { applyChange, captureContext, makePrompt, PromptError, selectionPreview, type Reference } from "./content";
 import { referenceReader, type Sources } from "./References";
 import { useReferenceIndex } from "./referenceIndex";
 import type { AssistantPreferences, ModelChoice } from "./types";
@@ -30,7 +30,7 @@ interface Props extends Sources {
 }
 
 interface Starter {
-  icon: GlyphName; label: string; text: string; intent?: Intent;
+  icon: GlyphName; label: string; text: string;
 }
 
 function suggestions(selected: boolean, edit: boolean, hasText: boolean): Starter[] {
@@ -43,8 +43,8 @@ function suggestions(selected: boolean, edit: boolean, hasText: boolean): Starte
   return [
     { icon: "summary", label: "总结" + subject, text: "请用三句话概括" + subject + "的核心观点。" },
     ...(edit ? [{
-      icon: "edit" as const, label: "润色" + subject, intent: "edit" as const,
-      text: "保持原意和语气，删去重复的表达，让行文更自然。",
+      icon: "edit" as const, label: "润色" + subject,
+      text: `请直接润色${subject}，保持原意和语气，删去重复的表达，让行文更自然。`,
     }] : []),
     selected
       ? { icon: "explain", label: "解释这段话", text: "请用通俗的话解释选中内容，并举一个例子。" }
@@ -60,12 +60,12 @@ export default function AssistantPanel(props: Props) {
   const { provider } = preferences;
   const models = useModels(port, visible && !blocked, preferences, onChoice);
   const index = useReferenceIndex(port, props.workspace, visible);
-  const book = useConversations(port, tabIds, props.workspace);
+  const book = useConversations(port, tabIds, props.workspace, provider);
   const [history, setHistory] = useState(false);
   const [message, setMessage] = useState("");
   const [selection, setSelection] = useState<string | null>(null);
   const hasSelection = selection !== null;
-  const field = useRef<HTMLTextAreaElement>(null);
+  const field = useRef<HTMLElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const currentTab = book.chats.filter(chat => chat.tab === tabId && chat.provider === provider);
@@ -77,7 +77,7 @@ export default function AssistantPanel(props: Props) {
   // active document just because the previous message cleared its chips.
   const detached = draft.references.length > 0 || last?.scope === "none";
   const scope = standalone ? "none" : draft.scope !== "auto" ? draft.scope
-    : hasSelection ? "selection" : detached && draft.intent === "chat" ? "none" : "document";
+    : hasSelection ? "selection" : detached ? "none" : "document";
   const chatId = chat?.id;
 
   useLayoutEffect(() => {
@@ -112,9 +112,18 @@ export default function AssistantPanel(props: Props) {
   }, [visible, focusRequest]);
 
   useLayoutEffect(() => {
-    if (!feed.current || history) return;
+    const el = feed.current;
+    if (!el || history) return;
     follow.current = true;
-    feed.current.scrollTop = feed.current.scrollHeight;
+    el.scrollTop = el.scrollHeight;
+    // WebKit otherwise leaves the last lines behind the expanding composer.
+    // Keep the reader's position when they have scrolled up.
+    if (typeof ResizeObserver !== "function") return;
+    const resize = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    resize.observe(el);
+    return () => resize.disconnect();
   }, [chatId, history, visible, last?.id]);
 
   useLayoutEffect(() => {
@@ -129,17 +138,16 @@ export default function AssistantPanel(props: Props) {
     book.updateDraft(tabId, pin ? { scope: "selection", ...delta } : delta);
     setMessage("");
   };
-  const prepare = (text: string, intent: Intent = "chat") => {
-    change({ text, intent });
+  const prepare = (text: string, skills: Draft["skills"] = []) => {
+    change({ text, skills });
     field.current?.focus();
   };
-  const capture = () => captureContext(editor?.state ?? EditorState.create(), scope, title, translated);
-  const intent = editable && scope !== "none" ? draft.intent : "chat";
+  const capture = () => captureContext(editor?.state ?? EditorState.create(), scope, title, translated, editable && !!editor);
   const fits = (file: Reference) => {
     try {
       // Other attachments may never be requested. The exact aggregate
       // is checked once the assistant has selected the references it needs.
-      makePrompt(draft.text.trim(), intent, capture(), [file], chat?.turns.filter(t => t.status === "done" || t.status === "applied") ?? []);
+      makePrompt(draft.text.trim(), capture(), [file], chat?.turns.filter(t => t.status === "done" || t.status === "applied") ?? []);
       return true;
     } catch (error) {
       if (error instanceof PromptError) return false;
@@ -149,7 +157,7 @@ export default function AssistantPanel(props: Props) {
   const send = () => {
     if (busy || blocked || models.loading || (!standalone && !editor) || editor?.compositionStarted) return;
     try {
-      book.send(tabId, provider, chat, { ...draft, intent }, capture(), models, referenceReader(props, draft.references));
+      book.send(tabId, provider, chat, draft, capture(), models, referenceReader(props, draft.references));
       follow.current = true;
       setMessage("");
       field.current?.focus();
@@ -208,21 +216,24 @@ export default function AssistantPanel(props: Props) {
                 <h3>{scope === "none" || !editor?.state.doc.length ? "从一个想法开始" :
                   scope === "selection" ? "聊聊这段文字" : "一起读这篇笔记"}</h3>
                 {suggestions(scope === "selection", editable, scope !== "none" && !!editor?.state.doc.length)
-                  .map(item => <button key={item.label} type="button" onClick={() => prepare(item.text, item.intent)}>
+                  .map(item => <button key={item.label} type="button"
+                    // Blurring the composer would recenter the starters before click.
+                    onMouseDown={event => event.preventDefault()} onClick={() => prepare(item.text)}>
                     <Glyph icon={item.icon} /><span>{item.label}</span><Glyph icon="arrow" size={14} />
                   </button>)}
               </div>
             ) : chat.turns.map(turn => (
               <Answer key={turn.id} turn={turn} editor={editor}
                 editable={editable && !blocked} onError={setMessage}
-                onRetry={() => prepare(turn.question, turn.intent)}
+                onRetry={() => prepare(turn.question, turn.skills)}
+                onReview={review => book.patch(chat.id, turn.id, { review })}
                 onApply={edit => {
                   if (!editable || blocked || !editor || !applyChange(editor, edit)) {
                     setMessage("原文已变化或正在输入，请确认后重试。");
                     return;
                   }
                   setMessage("");
-                  book.patch(chat.id, turn.id, { status: "applied", context: undefined });
+                  book.patch(chat.id, turn.id, { status: "applied", context: undefined, review: undefined });
                 }}
               />
             ))}
@@ -231,11 +242,11 @@ export default function AssistantPanel(props: Props) {
             <div role="alert" className="assistant-problem">未能切换模型，已保留原来的选择。</div>
           )}
           {message && <div role="alert" className="assistant-problem">{message}</div>}
-          <Composer key={tabId} source={props} draft={draft} change={change} field={field} fits={fits}
+          <Composer key={tabId} source={props} provider={provider} draft={draft} change={change} field={field} fits={fits}
             modelTurn={models.loading ? undefined : latestModelTurn(chat, models.choice?.model)}
             index={index} scope={scope}
             models={models} standalone={standalone} selection={selection}
-            translated={translated} editable={editable} busy={busy} blocked={blocked || (!standalone && !editor)}
+            translated={translated} busy={busy} blocked={blocked || (!standalone && !editor)}
             onSend={send} onStop={() => chat && book.stop(chat)}
             onError={setMessage} onEscape={() => editor?.focus()} />
         </>

@@ -78,25 +78,34 @@
 .assistant-start button:is(:hover, :focus-visible) { color: var(--text-primary); }
 
 .assistant-compose {
-  /* Reserve three lines in the input so showing usage never moves the toolbar. */
-  --context-line: 20px;
+  --composer-control-size: 32px;
+  --composer-meter-width: 26px;
+  --composer-gap: var(--space-1);
+  --compact-model-width: 86px;
+  --compose-transition: 200ms cubic-bezier(.25, 0, .2, 1);
+  /* Fit the three-line usage tooltip without moving the toolbar. */
+  --context-line: 16px;
   --context-height: calc(3 * var(--context-line) + 2 * var(--space-1) + 2px);
   flex: none;
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin: var(--space-2) var(--chat-inset) var(--chat-inset);
-  border-radius: 16px;
-  border: 1px solid var(--divider);
-  background: var(--canvas);
-  box-shadow: 0 2px 4px var(--divider);
+  margin: var(--space-1) var(--chat-inset) var(--space-4);
+  border-radius: 22px;
+  background: var(--composer-surface);
+  box-shadow: 0 0 0 1px var(--composer-edge), var(--composer-shadow);
   padding: var(--space-2);
-  transition: border-color var(--transition-fast);
+  transition: box-shadow var(--compose-transition), border-radius var(--compose-transition),
+    padding var(--compose-transition);
 }
 
 .assistant-compose:focus-within {
-  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--composer-edge), var(--composer-focus-shadow);
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  .assistant-compose { outline: 1px solid var(--text-muted); }
+  .assistant-compose:focus-within { outline: 2px solid var(--focus-ring); }
 }
 
 .assistant-options, .assistant-compose-bottom, .assistant-files {
@@ -107,10 +116,9 @@
 .assistant-options { justify-content: space-between; }
 .assistant-compose-bottom {
   position: relative;
-  --composer-control-size: 32px;
+  gap: var(--composer-gap);
 }
-
-.assistant-choice, .assistant-compose .assistant-edit-toggle, .assistant-files button {
+.assistant-choice, .assistant-files button {
   display: inline-flex;
   position: relative;
   align-items: center;
@@ -123,8 +131,7 @@
   color: var(--text-secondary);
 }
 
-.assistant-choice:hover, .assistant-choice:focus-within,
-.assistant-compose .assistant-edit-toggle[aria-pressed="true"] {
+.assistant-choice:hover, .assistant-choice:focus-within {
   background: var(--surface-active);
   color: var(--text-primary);
 }
@@ -138,6 +145,23 @@
   opacity: 0;
 }
 .assistant-choice option { background: var(--surface); color: var(--text-primary); }
+.assistant-short-scope { display: none; font: inherit; }
+
+.assistant-compose-bottom .assistant-options {
+  flex: none;
+  gap: var(--space-0-5);
+  max-width: 150px;
+  overflow: hidden;
+  overflow: clip;
+  transition: max-width var(--compose-transition), opacity 100ms ease-out 80ms;
+}
+.assistant-compose-bottom .assistant-choice {
+  min-height: var(--composer-control-size);
+  padding-inline: var(--space-1);
+  white-space: nowrap;
+}
+.assistant-compose-bottom .assistant-choice > svg:first-child { display: none; }
+.assistant-compose-bottom .assistant-choice:focus-within { outline-offset: -2px; }
 .assistant-choice span, .assistant-files span, .assistant-history span, .assistant-menu button span {
   min-width: 0;
   overflow: hidden;
@@ -242,7 +266,7 @@
 }
 
 .assistant-compose-bottom .assistant-context-meter {
-  width: 26px;
+  width: var(--composer-meter-width);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -273,7 +297,7 @@
   background: var(--context-card);
   color: var(--context-card-text);
   text-align: center;
-  font-size: var(--font-ui-size);
+  font-size: var(--font-ui-size-small);
   line-height: var(--context-line);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -460,16 +484,38 @@
   border-radius: var(--radius-medium);
   white-space: pre;
 }
-.assistant-markdown pre, .assistant-table, .assistant-markdown .katex-display { overflow: auto; }
-.assistant-table table { border-collapse: collapse; width: 100%; font-size: var(--font-ui-size); }
-.assistant-table :is(td, th) { padding: var(--space-1) var(--space-2); border: 1px solid var(--divider); text-align: start; }
-.assistant-table th { background: var(--surface-hover); }
+.assistant-markdown pre, .assistant-markdown .katex-display { overflow: auto; }
+.assistant-table .md-table { font-size: var(--font-ui-size); }
+.assistant-table[data-more-left] { --fade-left: var(--space-4); }
+.assistant-table[data-more-right] { --fade-right: var(--space-4); }
+.assistant-table:is([data-more-left], [data-more-right]) {
+  cursor: grab;
+  --edge-mask: linear-gradient(to right, transparent, black var(--fade-left, 0px),
+    black calc(100% - var(--fade-right, 0px)), transparent);
+  -webkit-mask-image: var(--edge-mask);
+  mask-image: var(--edge-mask);
+}
+.assistant-table:is([data-more-left], [data-more-right]):active { cursor: grabbing; }
 .assistant-markdown hr { border: 0; border-top: 1px solid var(--divider); }
 .assistant-markdown .katex { font-size: 1.06em; }
 
+@container (max-width: 350px) {
+  .assistant-compose {
+    --composer-gap: var(--space-0-5);
+    --composer-meter-width: 24px;
+  }
+  .assistant-compose-bottom .assistant-choice { gap: var(--space-0-5); padding-inline: var(--space-0-5); }
+  .assistant-compose-bottom .assistant-choice:has(.assistant-short-scope) span { display: none; }
+  .assistant-short-scope { display: inline; }
+  .assistant-compose-bottom .assistant-model-controls .assistant-model-button {
+    padding-inline: var(--space-0-5);
+    gap: var(--space-1);
+  }
+}
+
 @container (max-width: 322px) {
   .assistant-panel { --chat-inset: var(--space-2); }
-  .assistant-choice, .assistant-compose .assistant-edit-toggle {
+  .assistant-choice {
     gap: var(--space-0-5);
     padding-inline: var(--space-1);
   }
@@ -482,3 +528,303 @@
   .assistant-start button { min-height: 32px; }
   .assistant-compose textarea { max-height: 90px; }
 }
+
+/* The toolbar stays at the bottom. Fold the scope and attachments down to
+   zero and slide the real input into the space between its controls. */
+.assistant-details {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--compose-transition), opacity var(--transition-fast);
+}
+.assistant-details > div { min-height: 0; min-width: 0; overflow: hidden; }
+.assistant-details :is(.assistant-options, .assistant-files) { margin-bottom: var(--space-1); }
+.assistant-entry {
+  --entry-left: calc(var(--composer-control-size) + var(--composer-gap));
+  --entry-right: calc(var(--compact-model-width) + var(--composer-meter-width) + var(--composer-control-size) + 3 * var(--composer-gap));
+  min-width: 0;
+  overflow: hidden;
+  margin: 0 0 var(--space-1);
+  transition: margin-bottom 110ms ease-out, clip-path 100ms ease 75ms;
+  clip-path: inset(0);
+}
+.assistant-entry > * {
+  transition: transform var(--compose-transition);
+}
+.assistant-compose[data-compact="true"] {
+  padding-block: 5px;
+  border-radius: 24px;
+  cursor: text;
+}
+.assistant-compose[data-compact="true"] .assistant-details {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.assistant-compose[data-compact="true"] .assistant-action { position: relative; }
+.assistant-file-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 14px;
+  line-height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--canvas);
+  font-size: 10px;
+}
+.assistant-compose[data-compact="true"] .assistant-entry {
+  padding-right: calc(var(--entry-left) + var(--entry-right));
+  margin-bottom: calc(-1 * var(--composer-control-size));
+  clip-path: inset(0 var(--entry-right) calc(100% - var(--composer-control-size)) 0);
+  transition: margin-bottom 140ms cubic-bezier(.4, 0, .24, 1) 60ms;
+}
+.assistant-compose[data-compact="true"] .assistant-entry > * {
+  transform: translateX(var(--entry-left));
+  --fade: linear-gradient(to right, black calc(100% - 14px), transparent);
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+}
+
+/* Keep the model and send actions together as the scope controls fold. */
+.assistant-compose .assistant-model-controls { justify-content: flex-end; }
+.assistant-compose[data-compact="true"] .assistant-compose-bottom .assistant-options {
+  max-width: 0;
+  opacity: 0;
+  transition-delay: 0s;
+  margin-right: calc(-1 * var(--composer-gap));
+}
+.assistant-compose[data-compact="true"] .assistant-compose-bottom { pointer-events: none; }
+.assistant-compose[data-compact="true"] :is(.assistant-compose-bottom button, .assistant-model-chip, .assistant-effort-card) {
+  pointer-events: auto;
+}
+.assistant-model-controls .assistant-chip-effort {
+  transition: max-width 140ms ease-out 45ms, opacity 100ms ease-out 100ms;
+}
+.assistant-compose[data-compact="true"] .assistant-chip-effort {
+  opacity: 0;
+  max-width: 0;
+  transition-delay: 0s;
+}
+.assistant-compose .assistant-model-chip {
+  background: transparent;
+  transition: background-color var(--transition-fast), max-width var(--compose-transition);
+}
+.assistant-compose[data-compact="true"] .assistant-model-chip {
+  max-width: var(--compact-model-width);
+}
+.assistant-model-controls .assistant-model-button {
+  padding-inline: var(--space-1);
+  transition: gap var(--compose-transition), padding var(--compose-transition), color var(--transition-fast);
+}
+.assistant-compose[data-compact="true"] .assistant-model-button {
+  gap: 0;
+  color: var(--text-secondary);
+}
+.assistant-compose[data-compact="true"] textarea,
+.assistant-compose[data-compact="true"] .assistant-rich-field .cm-scroller {
+  min-height: 32px;
+  max-height: 32px;
+  overflow: hidden;
+}
+.assistant-compose[data-compact="true"] textarea {
+  white-space: pre;
+  padding-inline: 0;
+  line-height: 24px;
+}
+.assistant-compose[data-compact="true"] .assistant-rich-field .cm-line {
+  white-space: pre;
+  padding: 0;
+}
+.assistant-compose[data-compact="true"] .assistant-rich-field .cm-content {
+  max-width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 3px 0;
+  overflow: hidden;
+}
+/* The first click anywhere on a compact draft reopens it safely. */
+.assistant-compose[data-compact="true"] .assistant-skill-chip button { display: none; }
+@container (max-width: 322px) {
+  .assistant-compose { --compact-model-width: 68px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-compose *,
+  .assistant-compose *::before,
+  .assistant-compose *::after { transition-delay: 0s !important; }
+}
+
+.assistant-rich-field .cm-editor { outline: none; }
+.assistant-rich-field .cm-scroller {
+  font: var(--chat-body)/1.7 var(--font-ui);
+  min-height: var(--context-height);
+  max-height: min(25vh, 190px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.assistant-rich-field .cm-content {
+  padding: var(--space-1) var(--space-2);
+  caret-color: var(--text-primary);
+}
+.assistant-rich-field .cm-line { padding: 0; }
+.assistant-skill-chip {
+  --chip-inset: 10px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: min(100%, 216px);
+  min-height: 24px;
+  margin-inline: 1px;
+  padding-inline: var(--chip-inset);
+  color: var(--text-primary);
+  font-size: var(--font-ui-size);
+  font-weight: 500;
+  line-height: 22px;
+  vertical-align: middle;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--divider);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.assistant-skill-chip span {
+  position: relative;
+  top: var(--ink-offset, 0px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+/* Lowercase labels carry most of their ink below the line box center.
+   Lift the glyphs alone. The chip and the remove hit area stay centered. */
+.assistant-skill-latin { --ink-offset: -1px; }
+.assistant-question .assistant-skill-chip {
+  background: var(--canvas);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* Crossfade three levels of sharpness, keeping the leading letters clear
+   and the close icon crisp. Only a hovered or keyboard-focused chip paints
+   the two extra layers. Their masks share the same stops as the real label. */
+.assistant-compose[data-compact="false"] .assistant-skill-chip:is(:hover, :focus-within) {
+  --blur-width: clamp(18px, 62%, 64px);
+  --sharp-edge: calc(100% - var(--blur-width));
+  --soft-edge: calc(100% - var(--blur-width) * .55);
+  --blur-edge: calc(100% - var(--blur-width) * .18);
+  --label-mask: linear-gradient(to right, black var(--sharp-edge), transparent var(--soft-edge));
+}
+.assistant-compose .assistant-skill-chip > span:first-child {
+  -webkit-mask-image: var(--label-mask, none);
+  mask-image: var(--label-mask, none);
+}
+.assistant-skill-chip .assistant-skill-blur {
+  display: none;
+  position: absolute;
+  inset-inline: var(--chip-inset);
+  top: calc(50% - 11px + var(--ink-offset, 0px));
+  height: 22px;
+  pointer-events: none;
+}
+.assistant-compose[data-compact="false"] .assistant-skill-chip:is(:hover, :focus-within) .assistant-skill-blur {
+  display: block;
+}
+.assistant-skill-blur::before,
+.assistant-skill-blur::after {
+  content: attr(data-label);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  --layer-mask: linear-gradient(to right, transparent var(--sharp-edge), black var(--soft-edge), transparent var(--blur-edge));
+  -webkit-mask-image: var(--layer-mask);
+  mask-image: var(--layer-mask);
+  filter: blur(1px);
+}
+.assistant-skill-blur::after {
+  --layer-mask: linear-gradient(to right, transparent calc(var(--soft-edge) - 4px), black var(--blur-edge));
+  filter: blur(3px);
+  opacity: .65;
+}
+.assistant-compose .assistant-skill-chip button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: min(100%, 26px);
+  height: 100%;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  color: var(--text-primary);
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+  outline-offset: -2px;
+  cursor: pointer;
+}
+.assistant-compose .assistant-skill-chip:is(:hover, :focus-within) button {
+  opacity: 1;
+  transition: opacity var(--transition-fast);
+  pointer-events: auto;
+  background: transparent;
+}
+.assistant-compose .assistant-skill-chip button::before,
+.assistant-compose .assistant-skill-chip button::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 10px;
+  height: 1.5px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  transform: rotate(45deg);
+}
+.assistant-compose .assistant-skill-chip button::after { transform: rotate(-45deg); }
+.assistant-menu.assistant-skills {
+  padding: var(--space-1);
+  max-height: none;
+  overflow: hidden;
+  border-radius: var(--radius-large);
+}
+.assistant-skills header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  font-size: var(--font-ui-size-small);
+  font-weight: 600;
+}
+.assistant-skills header span { font-weight: 400; color: var(--text-muted); }
+.assistant-skills [role="listbox"] {
+  overflow-y: auto;
+  max-height: min(31vh, 278px);
+  overscroll-behavior: contain;
+}
+.assistant-skills button > span { display: grid; gap: 2px; }
+.assistant-skills button strong {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+.assistant-skills button span span { color: var(--text-muted); font-size: var(--font-ui-size-small); }
+.assistant-skills button small { flex: none; }
+.assistant-skills button[aria-selected="true"] { background: var(--surface-active); }
+.assistant-skills p { font-size: var(--font-ui-size); }
+@media (max-height: 580px) {
+  .assistant-rich-field .cm-scroller { max-height: 90px; }
+  .assistant-skills [role="listbox"] { max-height: 25vh; }
+}
+
+.assistant-code { position: relative; }
+.assistant-code-language {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-3);
+  max-width: calc(100% - var(--space-5));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font: 500 var(--font-ui-size)/1.25 ui-monospace, monospace;
+  user-select: none;
+  pointer-events: none;
+}
+.assistant-code-language + pre { padding-top: 32px; }

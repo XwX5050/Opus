@@ -81,7 +81,9 @@
 
 .assistant-chip-effort {
   flex: none;
-  max-width: 45%;
+  /* A percentage depends on the chip's own intrinsic width and makes the
+     model name jump when the effort label starts to unfold. */
+  max-width: 6em;
   color: var(--accent);
 }
 

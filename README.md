@@ -50,8 +50,9 @@ reference Markdown files below it. Opus sends their relative paths first.
 The assistant can request individual files or pages over multiple rounds,
 which may use additional quota. Click an attached name to preview the
 text locally or restrict access to a passage with **引用选区**.
-Choose **改写** to review changes before applying them. Each accepted edit
-can be undone in one step. See the [assistant guide](docs/assistant.md) for
+Ask for a rewrite or insertion directly. Opus previews proposed changes
+and waits for **应用修改**. Each accepted edit can be undone in one step.
+See the [assistant guide](docs/assistant.md) for
 scope, CLI requirements, keyboard controls and conversation lifetime.
 
 ## Reading and presenting

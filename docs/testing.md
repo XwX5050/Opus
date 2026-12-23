@@ -214,6 +214,21 @@ no bolt and that effort labels are lowercase. The violet track should
 drift at steady brightness while the card is open, brighten at the white
 thumb during dragging and stay still with reduced motion enabled.
 
+Type a multiline question, focus the editor and verify the composer folds
+smoothly into one row with its bottom edge fixed. Reverse the transition
+quickly and check reduced motion. The chat should stay at the bottom unless
+the reader has scrolled up. Reopen the draft and type `/` in the middle of the sentence.
+Filter by skill name, confirm with Enter, add another with Tab and remove
+one with ×. Confirm that draft and sent chips show centered names without
+the slash. On hover or keyboard focus, only the right end of the draft
+chip should blur under ×. Its width and surrounding text must stay fixed.
+Try Backspace, undo, IME confirmation and Escape. Check that a
+literal URL stays plain text. Switch agents and verify that ordinary draft
+text survives without the old skill bindings. The native assistant fixture
+checks that only selected guidance reaches the CLI on every reference round.
+Check language labels at the top right of fenced blocks in the editor,
+presentation and chat. Revealing the source still hides the editor badge.
+
 Open a folder and an unrelated tab. Check that `@` excludes that tab, hidden
 entries and symlinks. Type a partial relative path, including at the caret
 in the middle of a question. Confirm that narrowing and reopening the list
@@ -227,6 +242,12 @@ relative paths only for those attachments. Check that one waiting
 indicator remains in place through the requests, then close the workspace
 during a read. Ensure no late answer or follow-up
 request appears and the user's new draft survives.
+
+Ask for advice, a direct rewrite and an appended paragraph without toggling
+an edit mode. Check ordinary answers, manual preview, automatic replacement
+and insertion previews, cancellation and single-step undo. Incomplete
+control text must not become a change. Try a read-only note and a changed
+selection while a request is pending.
 
 Send ordinary questions with **当前文档** and **不附正文**. Each bubble
 should contain only the question. Drag a selection to check the live quoted
@@ -449,10 +470,16 @@ should keep its requirement and marker. Public builds must have no
 - **Nested tables**: repeat final-cell Tab for a table inside a blockquote and
   inside a list. The new row keeps the original quote/list prefix and the
   surrounding block structure remains intact.
-- **Layout and focus**: in a narrow window, verify wide tables scroll
-  horizontally without clipping or moving borders. In both Light and Dark
-  themes, check borders, alignment, rounded corners and a single gray inset
-  glow for pointer and keyboard focus. Focus must not change cell geometry.
+- **Layout and focus**: in both themes, check the transparent header and
+  body, column alignment, and fine horizontal rules only between rows.
+  Pointer and keyboard focus should show one gray inset glow without moving
+  any cell. Open a sidebar and confirm a wide table stays inside the editor.
+- **Horizontal scrolling**: widen and narrow the reading column. Only overflowing
+  tables show a slider. Its thumb reflects the visible fraction. Grab either
+  end of the thumb and verify there is no jump. Try Shift-drag for fine control
+  and Home/End to reach the edges. In a narrow chat, drag an answer table
+  horizontally and verify the rest of the reply stays still. Option/Alt-drag
+  should still select text. Ordinary editor cell selection must also work.
 - **Large-document light mode**: in a document that triggers the performance
   banner, tables of at most 1,000 cells remain semantic and interactive. A
   table over 1,000 cells stays as editable raw Markdown without an atomic
@@ -536,11 +563,14 @@ should keep its requirement and marker. Public builds must have no
     - **顶部文件标签与资源管理器**: document tabs share the unified top bar,
       aligned to the editor column without covering the activity rail or file
       explorer. The top bar and left panels share the same surface color; there
-      is no global search field. The selected file tab shares the editor canvas
-      color and joins
-      it through inverse radial shoulders on both sides, with no accent
-      underline or hover wash; Left/Right switches tabs and the selected tab
-      scrolls into view. Close buttons reveal on hover/focus; only the last tab
+      is no global search field. Open short and long names together. All tabs stay
+      160 px wide while switching or editing. Short names have breathing room.
+      Long names show both ends around a single ellipsis. Hovering a shortened
+      name shows the full filename below the tab until pointer exit or Escape.
+      The selected file tab shares the editor canvas color and joins it through
+      inverse radial shoulders on both sides, with no accent underline or hover
+      wash. Left/Right switches tabs. The selected tab stays in view when the
+      window narrows. Close buttons reveal on hover/focus. Only the last tab
       springs a create button out to its right. Blank top-bar regions drag the
       native window without capturing tab controls. The persistent left explorer shows
       资源管理器, only directories and `.md`/`.markdown` files, and an

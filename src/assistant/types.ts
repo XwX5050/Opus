@@ -31,6 +31,13 @@ export interface ModelCatalog {
   models: readonly ModelOption[];
 }
 
+export interface AssistantSkill {
+  id: string;
+  name: string;
+  description: string;
+  global: boolean;
+}
+
 export interface ModelQuery {
   provider: Provider;
   model?: string;
@@ -52,6 +59,7 @@ export function contextUsage(value: unknown): ContextUsage | undefined {
 }
 
 export interface AssistantRequest extends ModelQuery {
+  skillIds?: readonly string[];
   effort?: string;
   fast?: boolean;
   prompt: string;
@@ -112,6 +120,8 @@ export function effortName(level: { id: string; name: string }) {
 
 export function assistantError(error: unknown) {
   switch (error) {
+    case "invalidProposal": return "改稿格式不完整或超出当前范围，请确认范围后重新生成。";
+    case "skillUnavailable": return "选中的技能已更改或不可用，请移除后用 / 重新选择。";
     case "unavailable": return "未能启动助手。请在「设置 → 侧边聊天」中确认所选工具已安装。";
     case "auth": return "请先在终端登录「设置 → 侧边聊天」中选用的工具，再重试。";
     case "limit": return "暂时达到用量或速率限制，请稍后重试。";

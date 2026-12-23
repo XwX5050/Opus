@@ -244,14 +244,14 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
   expect(channelDelta).toBeLessThanOrEqual(10);
   expect(surface).not.toEqual(canvas);
 
-  // The label sits at the block's top-left, not at the column's far edge.
+  // The label sits inside the block's top-right inset.
   expect(geometry.badgeText).toBe("ts");
-  expect(geometry.badgeFontSize).toBeGreaterThanOrEqual(11);
+  expect(geometry.badgeFontSize).toBeGreaterThanOrEqual(13);
   expect(geometry.badgeRect.width).toBeGreaterThan(0);
   expect(geometry.badgeRect.left).toBeGreaterThanOrEqual(
     geometry.lineRect.left,
   );
-  expect(geometry.badgeRect.left - geometry.lineRect.left).toBeLessThan(24);
+  expect(geometry.lineRect.right - geometry.badgeRect.right).toBeLessThan(24);
   expect(geometry.badgeRect.top - geometry.lineRect.top).toBeLessThan(14);
   expect(geometry.badgeRect.right).toBeLessThan(geometry.lineRect.right);
   expect(geometry.lineBorderWidth).toBe("0px");
@@ -653,9 +653,9 @@ test("renders the same quiet code treatment in presentation mode", async ({
   expect(styles.code).toBe(styles.surface);
   expect(styles.code).not.toBe(styles.canvas);
   expect(styles.badge.position).toBe("absolute");
-  expect(styles.badge.fontSize).toBeGreaterThanOrEqual(11);
+  expect(styles.badge.fontSize).toBeGreaterThanOrEqual(13);
   expect(styles.badge.left).toBeGreaterThanOrEqual(styles.badge.lineLeft);
-  expect(styles.badge.left - styles.badge.lineLeft).toBeLessThan(40);
+  expect(styles.badge.lineRight - styles.badge.right).toBeLessThan(40);
   expect(styles.badge.top - styles.badge.lineTop).toBeLessThan(24);
   expect(styles.badge.right).toBeLessThan(styles.badge.lineRight);
   expect(styles.inline.fontFamily).toContain("monospace");

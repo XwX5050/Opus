@@ -18,7 +18,7 @@ function setup(replies: string[]) {
     return text;
   });
   const ask = (files = links) => runReferenceTurn(
-    prepareTurn({ question: "比较两篇", context, intent: "chat", history: [], files }),
+    prepareTurn({ question: "比较两篇", context, history: [], files }),
     { signal: abort.signal, provider: "codex", model: "Alpha", fast: true, effort: "high", onDelta },
     run, read, () => {},
   );
@@ -129,4 +129,13 @@ it("honors cancellation during a pending read, even if the port still resolves",
   await expect(ask()).rejects.toMatchObject({ name: "AbortError" });
   expect(read).toHaveBeenCalledTimes(1);
   expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("holds control tokens split across deltas both with and without references", async () => {
+  const frame = "<opus-insert>新增段落</opus-insert>";
+  for (const files of [[], links]) {
+    const { ask, onDelta } = setup(files.length ? ["OPUS_READ [1]", frame] : [frame]);
+    await expect(ask(files)).resolves.toBe(frame);
+    expect(onDelta).not.toHaveBeenCalled();
+  }
 });

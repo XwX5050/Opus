@@ -1139,6 +1139,13 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
     keepData: false,
   });
   await fs.mkdir(home, { recursive: true });
+  if (name === "assistant") {
+    for (const [skill, body] of [["fixture-style", "OPUS-SELECTED-GUIDANCE"], ["fixture-unused", "OPUS-UNUSED-GUIDANCE"]]) {
+      const folder = path.join(home, ".agents", "skills", skill);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(path.join(folder, "SKILL.md"), body);
+    }
+  }
   if (existsSync(applicationDataDirectory(home))) {
     fail(
       `test app data still exists after cleanup: ` +

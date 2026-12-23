@@ -17,6 +17,7 @@ vi.mock("../document/tauriDocumentPort", () => ({
       async chooseSavePath() { return null; },
       async write() { throw new DocumentPortError("io", "not writable"); },
       async saveClipboardImage() { return null; },
+      async listAssistantSkills() { return []; },
       async listAssistantModels() { return { currentModel: "", models: [] }; },
       async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); },
       async translateSegments() { return []; },

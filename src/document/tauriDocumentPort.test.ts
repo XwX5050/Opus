@@ -1522,6 +1522,19 @@ describe("tauri document port translation", () => {
 
 describe("assistant transport", () => {
   beforeEach(() => vi.resetAllMocks());
+  it("lists skill metadata for one provider and passes only selected IDs to a turn", async () => {
+    const port = createTauriDocumentPort();
+    const list = [{ id: "id-a", name: "review", description: "Review", global: false }];
+    invoke.mockResolvedValueOnce(list).mockResolvedValueOnce("ok");
+    await expect(port.listAssistantSkills("kimi")).resolves.toEqual(list);
+    expect(invoke).toHaveBeenCalledWith("assistant_skills", { provider: "kimi" });
+    await port.runAssistant({
+      provider: "kimi", skillIds: ["id-a"], prompt: "hello", signal: new AbortController().signal, onDelta() {},
+    });
+    expect(invoke).toHaveBeenLastCalledWith("run_assistant", {
+      provider: "kimi", skillIds: ["id-a"], prompt: "hello", runId: expect.any(String), onDelta: expect.anything(),
+    });
+  });
   it("keeps context out of text, reconciles the final counts, and ignores stale packets", async () => {
     let finish!: (data: unknown) => void;
     invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

@@ -1,17 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DocumentPort } from "../document/DocumentPort";
-import { PromptError, referenceLabel, selectionPreview, type Context, type Intent, type ReferenceLink, type Scope } from "./content";
+import { PromptError, referenceLabel, selectionPreview, type Context, type ReferenceLink, type Scope } from "./content";
+import { parseReply, type ReviewAction } from "./reply";
 import { prepareTurn, runReferenceTurn } from "./referenceTurn";
+import { withoutSkills, type SkillTag, type SkillText } from "./skills";
 import { assistantError, contextUsage, type AssistantRequest, type ContextUsage, type ModelChoice, type Provider } from "./types";
 
 export interface Turn {
   id: number;
   question: string;
+  skills?: readonly SkillTag[];
   modelName: string;
   modelId?: string;
   usage?: ContextUsage;
   answer: string;
-  intent: Intent;
+  review?: ReviewAction;
   scope: Context["scope"];
   caption?: string;
   status: "streaming" | "done" | "failed" | "stopped" | "applied";
@@ -28,14 +31,12 @@ export interface Chat {
   turns: Turn[];
 }
 
-export interface Draft {
-  text: string;
+export interface Draft extends SkillText {
   scope: Scope;
-  intent: Intent;
   references: ReferenceLink[];
 }
 
-export const blank: Draft = { text: "", scope: "auto", intent: "chat", references: [] };
+export const blank: Draft = { text: "", skills: [], scope: "auto", references: [] };
 const done = (turn: Turn) => turn.status === "done" || turn.status === "applied";
 
 export function latestModelTurn(chat: Chat | undefined, model: string | undefined) {
@@ -46,12 +47,21 @@ export function latestModelTurn(chat: Chat | undefined, model: string | undefine
   }
 }
 
-export function useConversations(port: DocumentPort, tabIds: string, workspace: string | null) {
+export function useConversations(port: DocumentPort, tabIds: string, workspace: string | null, provider: Provider) {
   const [chats, setChats] = useState<Chat[]>([]);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   const runs = useRef(new Map<number, { tab: string; abort: AbortController; root?: string | null }>());
   const seq = useRef(0);
   const previousRoot = useRef(workspace);
+  const activeProvider = useRef(provider);
+
+  // A draft is shared across agents, but skill IDs are provider-specific.
+  useLayoutEffect(() => {
+    if (activeProvider.current === provider) return;
+    activeProvider.current = provider;
+    setDrafts(prev => new Map([...prev].map(([tab, draft]) => [tab, draft.skills.length
+      ? { ...draft, text: withoutSkills(draft), skills: [] } : draft])));
+  }, [provider]);
 
   // A relative path from the previous folder must never resolve in a newly
   // opened workspace, even for inactive tabs and already running requests.
@@ -132,9 +142,12 @@ export function useConversations(port: DocumentPort, tabIds: string, workspace: 
     if (current && runs.current.has(current.id)) return;
     const question = draft.text.trim();
     if (!question) return;
+    if (draft.skills.some(tag => tag.provider !== provider)) throw new PromptError("请重新选择当前助手的技能。");
+    const skillIds = draft.skills.map(tag => tag.id);
+    const leading = draft.text.length - draft.text.trimStart().length;
     const prior = current?.turns ?? [];
     if (draft.references.length && !workspace) throw new PromptError("请重新选择工作区中的笔记。");
-    const input = prepareTurn({ question, intent: draft.intent, context, files: draft.references, history: prior.filter(done) });
+    const input = prepareTurn({ question, context, files: draft.references, history: prior.filter(done) });
     const id = current?.id ?? ++seq.current;
     // Snapshot the short quote at send time so it survives later selection
     // changes and the release of this turn's editor revision.
@@ -142,10 +155,11 @@ export function useConversations(port: DocumentPort, tabIds: string, workspace: 
     if (context.scope === "selection") sources.unshift(selectionPreview(context.doc, context.from, context.to));
     const turn: Turn = {
       id: ++seq.current, status: "streaming", question, modelName, modelId: choice?.model,
-      intent: draft.intent, scope: context.scope, context, answer: "",
+      ...(skillIds.length && { skills: draft.skills.map(tag => ({ ...tag, from: tag.from - leading })) }),
+      scope: context.scope, context, answer: "",
       caption: sources.length ? sources.join(" · ") : undefined,
     };
-    const turns = [...prior.slice(-29).map(t => t.context ? { ...t, context: undefined } : t), turn];
+    const turns = [...prior.slice(-29).map(t => t.context ? { ...t, context: undefined, review: undefined } : t), turn];
     const abort = new AbortController();
     runs.current.set(id, { tab, abort, root: draft.references.length ? workspace : undefined });
     setChats(prev => {
@@ -155,7 +169,7 @@ export function useConversations(port: DocumentPort, tabIds: string, workspace: 
       return [{ tab, id, provider, turns }, ...remaining];
     });
     const cleared: Draft = {
-      text: "", references: [], intent: "chat",
+      text: "", references: [], skills: [],
       scope: draft.scope === "selection" ? "auto" : draft.scope,
     };
     setDrafts(prev => new Map(prev).set(tab, cleared));
@@ -191,6 +205,7 @@ export function useConversations(port: DocumentPort, tabIds: string, workspace: 
     void (async () => {
       try {
         const answer = await runReferenceTurn(input, {
+          ...(skillIds.length && { skillIds }),
           provider, ...choice, ...(fast !== undefined && { fast }), signal, onDelta,
         }, run, read, () => {
           if (frame !== undefined) cancelAnimationFrame(frame);
@@ -200,17 +215,17 @@ export function useConversations(port: DocumentPort, tabIds: string, workspace: 
           // counters include the previous prompt and must never be added.
           patch(id, turn.id, { answer: "", usage: undefined });
         });
-        if (!answer.trim()) throw "empty";
-        if (!signal.aborted) patch(id, turn.id, { status: "done", answer });
+        if (!signal.aborted) patch(id, turn.id, { status: "done", ...parseReply(answer, context) });
       } catch (error) {
         if (signal.aborted) return;
         patch(id, turn.id, {
           status: "failed", error: error instanceof PromptError ? error.message : assistantError(error),
           answer: "", context: undefined,
         });
-        // Let the user narrow an oversized reference. A newer draft wins.
-        if (draft.references.length && (error instanceof PromptError || error === "referenceRead" ||
-            error === "referenceRequest" || error === "contextTooLong")) {
+        // Let the user revise a failed attachment. A newer draft wins.
+        const referenceFailure = draft.references.length && (error instanceof PromptError ||
+          error === "referenceRead" || error === "referenceRequest" || error === "contextTooLong");
+        if (activeProvider.current === provider && (skillIds.length || referenceFailure)) {
           setDrafts(prev => prev.get(tab) === cleared ? new Map(prev).set(tab, draft) : prev);
         }
       } finally {

@@ -105,6 +105,7 @@ mod tests {
             "save_document",
             "store_translation_key",
             "assistant_models",
+            "assistant_skills",
             "run_assistant",
             "cancel_assistant",
             "show_audience",
