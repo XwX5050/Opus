@@ -2,6 +2,41 @@
 
 All notable changes to Opus are documented in this file.
 
+## [1.0.2] - 2026-12-24
+
+### Added
+
+- Type `/` in side chat to find local skills for the selected agent and
+  shared skills. Combine several in a message. Hover or focus a chip to
+  reveal its remove button. Selected SKILL.md guidance is included when
+  sending that message. Opus does not run skill scripts.
+- Ask for a rewrite or insertion directly. Review the result against the
+  original text before applying it. Ordinary replies still support manual
+  previews, and each accepted change can be undone in one step.
+- Drag a wide table in a chat reply left or right. Hold Option or Alt to
+  select text. Hold Shift while dragging the scrollbar for finer control.
+
+### Changed
+
+- Document tabs keep a fixed width. Long names show both ends, with the
+  full name available on hover.
+- Tables in notes and chat use light horizontal separators. The scroll
+  thumb reflects how much of the table is visible.
+- The floating chat composer folds into one row when idle. Reopening a
+  draft preserves skill chips and references. Motion respects the system
+  setting for reduced motion.
+- Code block language labels are larger and sit in the upper right in
+  the editor, presentations and chat.
+
+### Fixed
+
+- Keep the active tab in view as the editor narrows. Reserve space for
+  the new-document button when restoring the last tab.
+- Keep wide tables inside the editor and preserve the pointer position
+  when grabbing the scroll thumb near either end.
+- Keep the latest reply visible as the composer expands without moving
+  readers who have scrolled up.
+
 ## [1.0.1] - 2026-12-21
 
 ### Added
