@@ -14,16 +14,88 @@
   --md-code-font:
     "JetBrains Mono", "Cascadia Code", "Fira Code", "SF Mono", ui-monospace,
     Menlo, Consolas, monospace;
-  /* Code surfaces sit one quiet step above the canvas: never a card. */
+  /* Slides and inline code keep the quieter, flat code surface. */
   --md-code-block-bg: var(--surface-code);
   --md-inline-code-bg: var(--surface-code);
-  /* One fixed rhythm for both hosts: the editor's reading column and the
-   * presentation slide share the same quiet insets and corner radii. */
   --md-block-inset-y: 8px;
   --md-block-inset-x: 16px;
   --md-block-gap: 12px;
   --md-code-radius: 8px;
   --md-inline-radius: 4px;
+}
+
+/* ---------- Document cards ---------- */
+
+/* Keep all vertical spacing on the measured lines. A single inset surface
+ * separates consecutive blocks without adding margins to CodeMirror's
+ * wrapper or clipping the selection, caret, or widgets inside it. */
+.markdown-editor .cm-block-card {
+  --md-block-inset-x: clamp(var(--space-4), 3%, var(--space-5));
+  --md-block-inset-y: var(--space-4);
+  --space-quote-block: var(--md-block-inset-y);
+  --space-quote-inline: var(--md-block-inset-x);
+  --md-code-block-bg: transparent;
+  position: relative;
+  isolation: isolate;
+}
+
+.markdown-editor .cm-block-card::before {
+  content: "";
+  position: absolute;
+  inset: var(--space-1) 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: var(--radius-floating);
+  background: var(--composer-surface);
+  box-shadow: 0 0 0 1px var(--composer-edge), var(--composer-shadow);
+}
+
+.markdown-editor .cm-block-card > .cm-line {
+  padding-inline: var(--md-block-inset-x);
+}
+
+.markdown-editor .cm-block-card > .cm-line:first-child {
+  padding-top: var(--md-block-inset-y);
+}
+
+.markdown-editor .cm-block-card > .cm-line:last-child {
+  padding-bottom: var(--md-block-inset-y);
+}
+
+/* A code example inside a quote gets an inset, without a second shadow. */
+.markdown-editor .cm-block-card-quote > .cm-live-preview-code-line {
+  --md-code-radius: var(--radius-large);
+  --md-block-inset-x: calc(var(--space-3) + var(--space-4));
+}
+
+.markdown-editor .cm-block-card-quote > .cm-live-preview-code-line:first-child {
+  --inner-top: var(--space-4);
+  --md-block-inset-y: calc(var(--inner-top) + var(--space-3));
+}
+
+.markdown-editor .cm-block-card-quote > .cm-live-preview-code-line:last-child {
+  --inner-bottom: var(--space-4);
+  --md-block-inset-y: calc(var(--inner-bottom) + var(--space-3));
+}
+
+.markdown-editor .cm-block-card-quote > .cm-live-preview-code-line::after {
+  content: "";
+  position: absolute;
+  inset: var(--inner-top, 0) var(--space-3) var(--inner-bottom, 0);
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--surface-code);
+}
+
+.markdown-editor .cm-block-card-quote .cm-live-preview-code-lang-badge {
+  top: calc(var(--inner-top, 0px) + var(--space-2));
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  .markdown-editor .cm-block-card::before {
+    outline: 1px solid var(--text-muted);
+  }
 }
 
 /* ---------- Fenced code blocks ---------- */
@@ -41,8 +113,7 @@
   background-color: var(--md-code-block-bg);
 }
 
-/* The fence rows only frame the block; a compact line height keeps that
- * frame from turning the surface into a padded card. */
+/* Reserve a compact line for each fence, including the language badge. */
 :is(.markdown-editor, .presentation-slide-host)
   .cm-editor
   .cm-content
@@ -202,22 +273,6 @@
 }
 
 /* ---------- Shared block rhythm (editor) ---------- */
-
-.markdown-editor .cm-editor .cm-line.cm-live-preview-quote-line {
-  padding-inline: var(--md-block-inset-x);
-}
-
-.markdown-editor .cm-editor .cm-line.cm-live-preview-quote-line-single {
-  padding-block: var(--md-block-inset-y);
-}
-
-.markdown-editor .cm-editor .cm-line.cm-live-preview-quote-line-first {
-  padding-top: var(--md-block-inset-y);
-}
-
-.markdown-editor .cm-editor .cm-line.cm-live-preview-quote-line-last {
-  padding-bottom: var(--md-block-inset-y);
-}
 
 .markdown-editor .cm-line.cm-live-preview-rule-line {
   padding-block: var(--md-block-gap);

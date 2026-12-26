@@ -1,6 +1,32 @@
 import { expect, test } from "@playwright/test";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
+test("a collapsed right pane cannot scroll the activity rail offscreen when revealing a file", async ({ page }) => {
+  const path = "/notes/lesson.md";
+  const fixture: E2eFixtureSpec = {
+    files: [{ path, text: "# Lesson" }],
+    workspace: { path: "/notes", title: "notes" },
+    session: { openPaths: [path], activePath: path, workspacePath: "/notes", recent: [] },
+  };
+  await page.addInitScript(data => { window.__E2E_FIXTURE__ = data; }, fixture);
+  await page.goto("/");
+  const note = page.getByRole("treeitem", { name: "lesson.md" });
+  await expect(note).toBeVisible();
+  const check = async () => {
+    await expect(page.locator(".outline-rail")).toHaveCSS("width", "0px");
+    await note.evaluate(row => row.scrollIntoView({ block: "nearest", inline: "start" }));
+    expect(await page.locator(".app-body").evaluate(body => ({
+      overflow: body.scrollWidth - body.clientWidth, offset: body.scrollLeft,
+    }))).toEqual({ overflow: 0, offset: 0 });
+    await expect(page.locator(".activity-rail")).toBeInViewport({ ratio: 1 });
+  };
+  await check();
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await expect(page.locator(".outline-rail")).toHaveCSS("width", "300px");
+  await page.getByRole("button", { name: "收起右侧栏" }).click();
+  await check();
+});
+
 test("returning to the first line keeps the editor scrollbar and the first line still", async ({ page }) => {
   const path = "/docs/海岸.md";
   const spec: E2eFixtureSpec = {

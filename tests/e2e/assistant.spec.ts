@@ -100,6 +100,9 @@ async function send(page: Page, question: string) {
 }
 const railButton = (page: Page) => page.getByRole("navigation", { name: "活动栏" })
   .getByRole("button", { name: "AI 助手", exact: true });
+const rightAction = (page: Page, name: string) =>
+  page.locator('.app-header .right-sidebar-actions[aria-label="右侧栏工具"]')
+    .getByRole("button", { name, exact: true });
 async function closeWorkspace(page: Page) {
   await page.locator(".sidebar-settings-row").hover();
   await button(page, "切换文件夹").click();
@@ -133,17 +136,21 @@ async function choose(page: Page, name: string) {
   await button(page, "关闭设置").click();
   await expect(dialog).toHaveCount(0);
 }
-test("places chat in the left rail and keeps only the outline entry, chat and model controls on the right", async ({ page }) => {
+test("keeps the left chat shortcut in sync with the outline and chat controls in the header", async ({ page }) => {
   await seed(page);
   await expect(railButton(page)).toHaveAttribute("aria-pressed", "false");
   await button(page, "展开右侧栏").click();
   await expect(page.locator(".outline-sidebar").getByRole("button", { name: "AI 助手" })).toHaveCount(0);
+  await expect(rightAction(page, "大纲")).toHaveAttribute("aria-pressed", "true");
+  await expect(rightAction(page, "AI 助手")).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate(() => window.modelCalls)).toEqual([]);
   await railButton(page).click();
   await expect(railButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(rightAction(page, "AI 助手")).toHaveAttribute("aria-pressed", "true");
+  await expect(rightAction(page, "大纲")).toHaveAttribute("aria-pressed", "false");
   await expect(input(page)).toBeFocused();
   await expect(panel(page)).toHaveCSS("width", "368px");
-  await expect(panel(page).getByRole("button", { name: "大纲" })).toBeVisible();
+  await expect(panel(page).getByRole("button", { name: "大纲", exact: true })).toHaveCount(0);
   await expect(panel(page).locator(".outline-document-actions,.outline-tree,.assistant-toggle")).toHaveCount(0);
   await expect(panel(page)).not.toContainText(/Codex|Claude Code|Antigravity|Kimi Code|Gemini CLI|OpenCode|已安装|未登录|可用|扫描/);
   await expect(modelPicker(page)).toContainText("Alpha");
@@ -152,7 +159,9 @@ test("places chat in the left rail and keeps only the outline entry, chat and mo
   await input(page).fill("还没发出去");
   await page.getByRole("slider", { name: "调整助手宽度" }).press("ArrowLeft");
   await expect(panel(page)).toHaveCSS("width", "384px");
-  await button(page, "大纲").click();
+  await rightAction(page, "大纲").click();
+  await expect(railButton(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(rightAction(page, "大纲")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("tree", { name: "文档大纲" })).toBeVisible();
   await expect(page.getByRole("complementary", { name: "大纲侧栏" })).toHaveCSS("width", "300px");
   await shortcut(page);
@@ -771,7 +780,7 @@ test("keeps a running chat when the last tab closes with the outline open", asyn
   await button(page, "关闭 日记.md").click();
   await shortcut(page);
   await send(page, "概括海岸");
-  await button(page, "大纲").click();
+  await rightAction(page, "大纲").click();
   await expect(page.getByRole("tree", { name: "文档大纲" })).toBeVisible();
   await button(page, "关闭 海岸.md").click();
   await expect(page.getByRole("region", { name: "空白状态" })).toBeVisible();
@@ -802,7 +811,7 @@ test("rejects stale replacements and preserves a running chat without retargetin
   await expect(panel(page)).toContainText("原文已变化");
   await expect(button(page, "应用修改")).toBeDisabled();
   await expect(editor(page)).toContainText("NEW");
-  await button(page, "大纲").click();
+  await rightAction(page, "大纲").click();
   await page.getByRole("tab", { name: /日记/ }).click();
   await shortcut(page);
   await expect(panel(page)).toContainText("缩短一些");
@@ -1271,18 +1280,43 @@ test("opens on the context menu for a selection and forbids applying replies in 
   await page.keyboard.press("Home");
   await page.keyboard.press("Shift+End");
   await line.click({ button: "right" });
-  await page.getByRole("menuitem", { name: /询问选中内容/ }).click();
+  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
   await expect(input(page)).toBeFocused();
   await send(page, "给出更好的写法");
   await finish(page, "潮水漫过礁石。");
   await expect(button(page, "替换选区")).toBeVisible();
-  await button(page, "大纲").click();
-  await button(page, "编辑模式").click();
-  await railButton(page).click();
+  const actions = page.locator(".editor-area .document-view-actions");
+  await actions.getByRole("button", { name: "编辑模式" }).click();
+  await expect(editor(page)).toHaveAttribute("contenteditable", "false");
   await expect(button(page, "改写")).toHaveCount(0);
   await expect(button(page, "替换选区")).toHaveCount(0);
   await expect(button(page, "复制")).toBeVisible();
-  await expect(button(page, "返回编辑")).toBeVisible();
+  await expect(actions.getByRole("button", { name: "阅读模式" })).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "返回编辑")).toHaveCount(0);
+});
+
+test("asks only about selected cell text without using a previous document selection", async ({ page }) => {
+  const table = "/notes/记录.md";
+  await seed(page, "light", [{ path: table, text: [
+    "第一段不能发送", "", "| 项目 | 备注 |", "| --- | --- |", "| 核对报告 | 另一格不能发送 |", "",
+  ].join("\n") }], [table]);
+  await page.getByRole("tab", { name: "记录.md" }).click();
+  const cell = editor(page).locator(".md-table td").first();
+  await cell.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe("核对报告");
+  await cell.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
+  await expect(input(page)).toBeFocused();
+  await expect(panel(page).getByRole("combobox", { name: "发送范围" })).toHaveValue("selection");
+  await send(page, "解释选区");
+  const call = await page.evaluate(() => window.chatCalls[0]);
+  expect(call.prompt).toContain("核对报告");
+  expect(call.prompt).not.toContain("不能发送");
+  await finish(page, "这是选中的单元格。");
+  await expect(button(page, "复制")).toBeVisible();
+  await expect(button(page, "替换选区")).toHaveCount(0);
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
 });
 
 test("never expands a selected passage to the full note while a question is being drafted", async ({ page }) => {
@@ -1302,7 +1336,7 @@ test("never expands a selected passage to the full note while a question is bein
   await page.keyboard.press("Home");
   await page.keyboard.press("Shift+End");
   await line.click({ button: "right" });
-  await page.getByRole("menuitem", { name: /询问选中内容/ }).click();
+  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
   await expect(input(page)).toHaveValue("分析这段话");
   await input(page).press("Enter");
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);

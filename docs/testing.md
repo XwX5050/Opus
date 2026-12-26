@@ -96,6 +96,13 @@ Covered flows (real CodeMirror interactions, no reducer calls):
   and collapse, indentation by depth, nested creation,
   auto-reveal, grouped bookmarks after reload, folder history removal
   and a 120 px sidebar with reduced motion.
+- `rightSidebar.spec.ts` checks the pinned document controls, current-tab
+  menu, outline filtering, jump positions and manual and automatic scrolling.
+- `contextMenu.spec.ts` checks the rounded rename field, menu width,
+  backdrop, keyboard and pointer highlights, and selection-only commands.
+- `passageBookmarks.spec.ts` checks independent file and passage bookmarks,
+  first-save cancellation, duplicate passages, text changes, table selection,
+  reading mode, reopening a closed file and session restore.
 - external conflict: dirty tab + disk change → dialog → 保留当前版本;
 - crash recovery: launch draft → 查看源码 → 恢复.
 
@@ -419,7 +426,8 @@ Use the operating system's IME and clipboard for manual acceptance.
 1. With a caret halfway through the document, open 专注阅读. Scroll, press
    M, advance one step, then press M again. Verify the same paragraph stays
    in focus even after changing the font size or window width. Repeat with
-   a selection via 演示选中内容 and check that undo still works after exit.
+   a selection by holding Shift while clicking **演示模式** in the title
+   bar. Check that undo still works after exit.
 2. Include a top-level heading, two second-level headings, a list, a code
    block, a formula, a wide table and a relative image. Test sequential
    reveal with Space and Shift+Space, then explicit separators using a
@@ -540,6 +548,17 @@ should keep its requirement and marker. Public builds must have no
    Choose 边译边读, scroll and switch tabs. Check progress stays inline
    when returning. Cancel and confirm the original selection, undo and
    redo still work. Changing providers must discard stale completions.
+   With the right sidebar closed, try 翻译文档 via the editor context menu
+   and 更多文档操作. Verify headings, bold text next to Chinese punctuation,
+   links, lists and tables render in the translated view. Switch back via
+   either menu. Shift-click 演示模式 in 更多文档操作 with text selected and
+   verify only that passage is presented.
+   In editing and reading modes, select a phrase and choose 翻译所选内容.
+   Verify the test provider receives only that phrase. Repeat inside a
+   table link. Dragging selects its label while a simple click still edits.
+   Copy the popup result, close with Esc and check the selection. Try a
+   second run and click outside before it finishes. The note, current mode
+   and any cached full translation should stay intact.
 4. In a test folder, search for text after an emoji in a BOM/CRLF file.
    Replace the query rapidly and press Enter. Check the highlighted source
    range, then externally replace, edit and delete the file and search again.
@@ -692,14 +711,15 @@ should keep its requirement and marker. Public builds must have no
       red for conflicts and a muted indicator for missing files. Create
       a file under the last folder. Check that long file names have
       tooltips and deep paths leave room for renaming.
-    - **头部图标按钮**: the explorer toggle remains in the titlebar.
-      View mode, translation and presentation stay in the outline toolbar.
-      The outline shares the selected-row fill, with stronger parent
-      headings. Following a heading must respect collapsed branches. At
-      120 px width, check level-six titles and all five toolbar controls.
-    - **两态视图切换**: 阅读/编辑 toggle via the outline toolbar or ⌘E (there
-      is no source mode); 阅读 renders fully and rejects typing, 编辑
-      restores live preview with marker hiding.
+    - Keep both pane toggles in the title bar. With a document open,
+      expanding the right pane reveals translation, presentation, outline
+      and chat. Switch to chat and back without losing the draft.
+      At 120 px width verify level-six headings and hover over the three
+      dots. Filter a folded tree, close the filter with Esc, then disable
+      and re-enable automatic following while browsing another chapter.
+    - Toggle 阅读/编辑 with the fixed document control or ⌘E. Verify it
+      stays clear of long titles when the right pane closes. 阅读 renders
+      fully and rejects typing, 编辑 restores live preview.
     - **侧栏拖拽调宽**: drag the sidebar slider and try its arrow keys.
       Check the 320 px editor minimum, the width cap and persistence.
     - **行距与公式间距**: body text uses the tightened line height

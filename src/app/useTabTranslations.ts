@@ -3,8 +3,8 @@ import type { DocumentPort } from "../document/DocumentPort";
 import type { DocumentState } from "../document/types";
 import type { TranslationAlignment } from "../translate/alignment";
 import { translateDocument, type TranslationTextRange } from "../translate/translate";
+import { hasTranslationAccess, TRANSLATION_KEY_MISSING_MESSAGE } from "../translate/access";
 import {
-  translationKeySlot,
   translationSettingsSignature,
   type TranslationSettings,
   type TranslationViewState,
@@ -22,16 +22,6 @@ interface TranslationRun {
   alignment?: TranslationAlignment;
   readPartial?: () => string;
 }
-
-const isLoopbackEndpoint = (endpoint: string): boolean => {
-  try {
-    const url = new URL(endpoint.trim());
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-    return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
-  } catch {
-    return false;
-  }
-};
 
 /** One run token covers key lookup, requests, queued paints and the cached view. */
 export function useTabTranslations(
@@ -113,14 +103,12 @@ export function useTabTranslations(
     publish(id, { state: { phase: "translating" }, visible: true });
 
     try {
-      if (!isLoopbackEndpoint(settings.endpoint)) {
-        const present = await port.hasTranslationKey(translationKeySlot(settings)).catch(() => false);
-        if (!current()) return;
-        if (!present) {
-          dropTranslation(id);
-          setError("请先在设置中配置翻译 API");
-          return;
-        }
+      const present = await hasTranslationAccess(port, settings);
+      if (!current()) return;
+      if (!present) {
+        dropTranslation(id);
+        setError(TRANSLATION_KEY_MISSING_MESSAGE);
+        return;
       }
       const translatedText = await translateDocument(port, settings, run.source, {
         interactive: true,

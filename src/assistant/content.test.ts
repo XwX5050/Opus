@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { describe, expect, it, vi } from "vitest";
 import {
-  applyChange, captureContext, compareText, makePrompt, makeReferencePrompt, proposal, selectionPreview, type Context,
+  applyChange, captureContext, captureTableQuote, compareText, makePrompt, makeReferencePrompt, proposal, selectionPreview, type Context,
 } from "./content";
 import { normalizeAssistantPreferences } from "./types";
 
@@ -12,6 +12,20 @@ const state = EditorState.create({ doc: note, selection: { anchor: 4, head: 11 }
 const capture = (type: "auto" | "document" | "none" = "auto") => captureContext(state, type, "文章.md", false);
 
 describe("assistant context", () => {
+  it("quotes a rendered table label without hidden markup or a writable target", () => {
+    const source = EditorState.create({ doc: "| [名称](internal-path) | 其他 |" }).doc;
+    const quoted = captureTableQuote({ source, text: "名称" }, "记录.md", false);
+    const prompt = makePrompt("说明文字", quoted);
+    expect(prompt).toContain("名称");
+    expect(prompt).not.toContain("internal-path");
+    expect(prompt).not.toContain("其他");
+    expect(quoted.doc.sliceString(quoted.from, quoted.to)).toBe("名称");
+    expect(proposal(quoted, "new", "replace")).toBeNull();
+    const exact = captureTableQuote({ source, text: "名称", from: 3, to: 5 }, "记录.md", false);
+    expect(exact.doc).toBe(source);
+    expect(exact.editable).toBe(false);
+  });
+
   it("quotes short selections and keeps both ends of longer selections on one line", () => {
     const preview = (text: string) => {
       const doc = EditorState.create({ doc: "外" + text + "外" }).doc;

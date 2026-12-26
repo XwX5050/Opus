@@ -1,6 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { MemoryDocumentPort } from "../document/memoryDocumentPort";
+import { createTauriDocumentPort } from "../document/tauriDocumentPort";
 import * as bookmarks from "./bookmarks";
 import type { Bookmark } from "./bookmarks";
+import { capturePassage } from "./passageAnchor";
+
+vi.mock("@tauri-apps/plugin-store", () => {
+  const store = new Map<string, string>();
+  const load = async () => ({
+    set: async (key: string, value: unknown) => store.set(key, JSON.stringify(value)),
+    get: async (key: string) => JSON.parse(store.get(key) ?? "null"),
+    save: async () => {},
+  });
+  return { Store: { load } };
+});
 
 const root = "/notes";
 const file: Bookmark = { id: "a", root, kind: "file", value: "/notes/chapter/A.md" };
@@ -150,5 +163,142 @@ describe("organizing bookmarks", () => {
       .toEqual([{ ...group, id: "e", value: "Review" }, file, folder, search]);
     expect(removed).toContain(other);
     expect(bookmarks.removeBookmark(removed, file.id)).not.toContainEqual(file);
+  });
+});
+
+describe("passage bookmarks", () => {
+  const first = { from: 0, to: 4, line: 1, head: "same", tail: "", before: "", after: "\nsame" };
+  const second = { ...first, from: 5, to: 9, line: 2, before: "same\n", after: "" };
+  const passage: Bookmark = { ...file, id: "p", kind: "passage", anchor: first };
+  const repeated: Bookmark = { ...passage, id: "q", anchor: second };
+
+  it("restores distinct ranges alongside whole files and ignores duplicate targets and extra fields", () => {
+    const named = { ...passage, parentId: group.id, title: "Opening" };
+    const shorter = { ...passage, id: "r", anchor: { ...first, to: 2, head: "sa", after: "me\nsame" } };
+    expect(bookmarks.normalizeBookmarks([
+      { ...file, anchor: first }, { ...named, anchor: { ...first, text: "not stored" } },
+      repeated, shorter, { ...passage, id: "duplicate" }, group,
+    ])).toStrictEqual([file, named, repeated, shorter, group]);
+  });
+
+  it("keeps the checksum of a long selection and distinguishes changed text between its ends", () => {
+    const padding = "中".repeat(300);
+    const text = padding + "A" + padding;
+    const long = capturePassage(text, 0, text.length)!;
+    const changed = capturePassage(text.replace("A", "B"), 0, text.length)!;
+    const saved = bookmarks.togglePassageBookmark([], root, file.value, long);
+    const restored = bookmarks.normalizeBookmarks(JSON.parse(JSON.stringify(saved)));
+    expect(restored[0]?.anchor).toStrictEqual(long);
+    expect(bookmarks.hasPassageBookmark(restored, root, file.value, changed)).toBe(false);
+    expect(bookmarks.normalizeBookmarks(
+      bookmarks.togglePassageBookmark(restored, root, file.value, changed),
+    )).toHaveLength(2);
+  });
+
+  it("rejects unsafe paths and invalid anchors without turning them into whole-file bookmarks", () => {
+    const malformed = { ...first, to: 0 };
+    for (const value of ["A.md", "/other/A.md", "/notes/../A.md", "/notes/A.pdf"]) {
+      expect(bookmarks.normalizeBookmarks([{ ...passage, value }])).toEqual([]);
+      expect(bookmarks.togglePassageBookmark([], root, value, first)).toEqual([]);
+    }
+    for (const anchor of [undefined, null, malformed, { ...first, line: 0 }, { ...first, head: 8 }]) {
+      expect(bookmarks.normalizeBookmarks([{ ...passage, anchor }, file])).toEqual([file]);
+    }
+    const saved = [passage, file];
+    expect(bookmarks.hasPassageBookmark(saved, root, file.value, malformed)).toBe(false);
+    expect(bookmarks.togglePassageBookmark(saved, root, file.value, malformed)).toBe(saved);
+  });
+
+  it("toggles one occurrence independently of the document, other ranges and other scopes", () => {
+    const saved = bookmarks.togglePassageBookmark([file, group], root, file.value, first);
+    const both = bookmarks.togglePassageBookmark(saved, root, file.value, second, "same\nsame");
+    expect(both).toEqual([
+      file, group, { ...passage, id: expect.any(String) }, { ...repeated, id: expect.any(String) },
+    ]);
+    expect(bookmarks.hasPassageBookmark(both, root, file.value, first)).toBe(true);
+    expect(bookmarks.hasPassageBookmark(both, root, "/notes/other.md", first)).toBe(false);
+    expect(bookmarks.hasPassageBookmark(both, null, file.value, first)).toBe(false);
+    const grouped = bookmarks.changeBookmarkGroup(both, both[2].id, group.id);
+    const named = bookmarks.renameBookmark(grouped, both[2].id, "My selection");
+    expect(bookmarks.togglePassageBookmark(named, root, file.value, first)).toEqual([file, group, both[3]]);
+    expect(bookmarks.toggleBookmark(both, root, "file", file.value)).toEqual(both.slice(1));
+    expect(bookmarks.hasBookmark(both.slice(1), root, "file", file.value)).toBe(false);
+  });
+
+  it("recognizes shifted selections without confusing a new copy at the old offset", () => {
+    const before = { ...first, from: 2, to: 6, before: "a ", after: " b" };
+    const saved = [{ ...passage, anchor: before }];
+    const text = "x same y\na same b";
+    const copy = { ...before, before: "x ", after: " y\na same b" };
+    const shifted = { ...before, from: 11, to: 15, line: 2, before: "x same y\na " };
+    expect(bookmarks.hasPassageBookmark(saved, root, file.value, copy, text)).toBe(false);
+    expect(bookmarks.hasPassageBookmark(saved, root, file.value, shifted, text)).toBe(true);
+    expect(bookmarks.togglePassageBookmark(saved, root, file.value, shifted, text)).toEqual([]);
+    const both = bookmarks.togglePassageBookmark(saved, root, file.value, copy, text);
+    expect(bookmarks.normalizeBookmarks(both)).toHaveLength(2);
+    expect(bookmarks.togglePassageBookmark(both, root, file.value, shifted, text)).toEqual([both[1]]);
+  });
+
+  it("keeps the original bookmark names attached to their occurrences when one copy disappears", () => {
+    const source = "a same x\nb same y";
+    const saved = [
+      { ...passage, title: "A", anchor: capturePassage(source, 2, 6)! },
+      { ...repeated, title: "B", anchor: capturePassage(source, 11, 15)! },
+    ];
+    const surviving = "b same y";
+    const selection = capturePassage(surviving, 2, 6)!;
+    expect(bookmarks.togglePassageBookmark(saved, root, file.value, selection, surviving)).toEqual([saved[0]]);
+
+    const ambiguous = "c same z";
+    const unknown = capturePassage(ambiguous, 2, 6)!;
+    expect(bookmarks.hasPassageBookmark(saved, root, file.value, unknown, ambiguous)).toBe(false);
+    expect(bookmarks.togglePassageBookmark(saved, root, file.value, unknown, ambiguous))
+      .toEqual([...saved, { ...passage, id: expect.any(String), anchor: unknown }]);
+  });
+
+  it("uses native Windows path identity and keeps standalone passages separate", () => {
+    const path = "C:\\Notes\\Chapter\\A.MD";
+    const saved = bookmarks.togglePassageBookmark([], "\\\\?\\C:\\Notes", path, first);
+    expect(bookmarks.hasPassageBookmark(saved, "c:/notes", "c:/notes/chapter/a.md", first)).toBe(true);
+    const standalone = bookmarks.togglePassageBookmark(saved, null, path, first);
+    expect(bookmarks.normalizeBookmarks(standalone)).toHaveLength(2);
+    expect(bookmarks.togglePassageBookmark(standalone, null, path, first)).toEqual(saved);
+  });
+
+  it("keeps anchors and names on rename, unlinks groups outside the root, and removes by path", () => {
+    const named = { ...passage, title: "Opening", parentId: group.id };
+    const saved = [group, named, repeated, file, search];
+    const moved = bookmarks.moveBookmarks(saved, folder.value, "/notes/archive");
+    const value = "/notes/archive/A.md";
+    expect(moved).toEqual([group, { ...named, value }, { ...repeated, value }, { ...file, value }, search]);
+    expect(bookmarks.removeBookmarksUnder(moved, "/notes/archive")).toEqual([group, search]);
+    const outside = { value: "/elsewhere/B.markdown", root: null };
+    expect(bookmarks.moveBookmarks(moved, value, outside.value)).toStrictEqual([
+      group, { ...passage, title: "Opening", ...outside }, { ...repeated, ...outside },
+      { ...file, ...outside }, search,
+    ]);
+  });
+
+  it("round-trips mixed bookmarks through both session ports without retaining mutable anchor references", async () => {
+    const text = "same\nsame";
+    const session = {
+      recent: [], openPaths: [file.value], activePath: file.value, workspacePath: root,
+      bookmarks: [
+        file, group,
+        { ...passage, parentId: group.id, title: "First", anchor: capturePassage(text, 0, 4)! },
+        { ...repeated, anchor: capturePassage(text, 5, 9)! },
+      ],
+    };
+    const memory = new MemoryDocumentPort(new Map());
+    for (const port of [memory, createTauriDocumentPort()]) {
+      const submitted = structuredClone(session);
+      await port.saveSession(submitted);
+      Object.assign(submitted.bookmarks[2].anchor!, { from: -1 });
+      await port.flushSession();
+      const restored = await (port === memory ? memory : createTauriDocumentPort()).loadSession();
+      expect(restored).toStrictEqual(session);
+      expect(restored?.bookmarks?.[2].anchor).not.toBe(submitted.bookmarks[2].anchor);
+      expect(restored?.bookmarks?.[2].anchor).toMatchObject({ repeated: true });
+    }
   });
 });

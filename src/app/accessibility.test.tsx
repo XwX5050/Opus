@@ -653,23 +653,20 @@ describe("accessibility: stylesheet guarantees", () => {
     );
   });
 
-  it("styles blockquote lines as continuous surface cards without an accent bar", () => {
+  it("uses one non-interactive card surface with a high contrast outline", () => {
+    const previewCss = readFileSync("src/editor/livePreviewRefinements.css", "utf8");
     expect(appCss).toMatch(
       /\.cm-live-preview-quote\s*\{[^}]*color:\s*var\(--text-primary\);/s,
     );
-    expect(appCss).toMatch(
-      /\.markdown-editor \.cm-line\.cm-live-preview-quote-line\s*\{[^}]*background:\s*var\(--surface-quote\);[^}]*padding-inline:\s*var\(--space-quote-inline\);/s,
+    const card = previewCss.match(/\.cm-block-card::before\s*\{([^}]*)\}/s)?.[1] ?? "";
+    expect(card).toContain("pointer-events: none");
+    expect(card).toContain("border-radius: var(--radius-floating)");
+    expect(card).toContain("background: var(--composer-surface)");
+    expect(card).toContain("var(--composer-shadow)");
+    expect(previewCss).toMatch(
+      /@media \(forced-colors: active\), \(prefers-contrast: more\)[^{]*\{[^}]*\.cm-block-card::before\s*\{[^}]*outline: 1px solid/s,
     );
-    expect(appCss).not.toMatch(/\.cm-line\.cm-live-preview-quote-line::before/);
-    expect(appCss).toMatch(
-      /\.markdown-editor \.cm-line\.cm-live-preview-quote-line-single\s*\{[^}]*border-radius:\s*var\(--radius-medium\);[^}]*padding-block:\s*var\(--space-quote-block\);/s,
-    );
-    expect(appCss).toMatch(
-      /\.markdown-editor \.cm-line\.cm-live-preview-quote-line-first\s*\{[^}]*border-radius:[^;}]*0 0;[^}]*padding-top:\s*var\(--space-quote-block\);/s,
-    );
-    expect(appCss).toMatch(
-      /\.markdown-editor \.cm-line\.cm-live-preview-quote-line-last\s*\{[^}]*border-radius:\s*0 0[^;}]*;[^}]*padding-bottom:\s*var\(--space-quote-block\);/s,
-    );
+    expect(appCss + previewCss).not.toMatch(/\.cm-line\.cm-live-preview-quote-line::before/);
   });
 
   it("leaves live-preview code typography to the editor refinements", () => {
@@ -875,12 +872,11 @@ describe("accessibility: stylesheet guarantees", () => {
   });
 
   it("keeps outline controls compact, nested, and visibly animated", () => {
-    expect(appCss).toMatch(
-      /\.outline-icon-button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
-    );
-    expect(appCss).toMatch(
-      /\.outline-tree-group\s*\{[^}]*padding-left:\s*min\(8%, var\(--space-4\)\);/s,
-    );
+    const tools = readFileSync("src/workspace/fileTools.css", "utf8");
+    const panel = readFileSync("src/editor/outlinePanel.css", "utf8");
+    expect(tools).toMatch(/\.sidebar-tools-actions \.icon-button\s*\{[^}]*width:\s*var\(--tool-size, 32px\);[^}]*height:\s*var\(--tool-size, 32px\);/s);
+    expect(panel).toContain("var(--outline-depth, 0) * var(--outline-indent)");
+    expect(panel).toContain("height: 35px");
     expect(appCss).toMatch(
       /\.outline-disclosure span\s*\{[^}]*transform:\s*rotate\(0deg\);[^}]*transition:\s*transform var\(--transition-fast\);/s,
     );
@@ -898,12 +894,16 @@ describe("accessibility: stylesheet guarantees", () => {
     );
   });
 
-  it("uses a neutral pill with a strong glyph to highlight active outline modes", () => {
-    expect(appCss).toMatch(
-      /\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);[^}]*color:\s*var\(--text-primary\);/s,
+  it("distinguishes the current sidebar tool and keeps document actions in the title row", () => {
+    const shellCss = readFileSync("src/app/shellRefinements.css", "utf8");
+    expect(shellCss).toMatch(
+      /\.right-sidebar-actions \.icon-button\[aria-pressed="true"\]\s*\{[^}]*color:\s*var\(--text-primary\);/s,
     );
-    expect(appCss).toMatch(
-      /\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]:hover,[^}]*\.outline-toolbar \.icon-button\.(translate-toggle|view-mode-toggle|presentation-toggle)\[aria-pressed="true"\]:active\s*\{[^}]*background:\s*var\(--surface-active\);/s,
+    expect(shellCss).toMatch(
+      /\.document-view-actions\s*\{[^}]*position:\s*absolute;/s,
+    );
+    expect(shellCss).toMatch(
+      /\.document-view-actions \.icon-button:is\(\[aria-pressed="true"\][^}]*background:\s*var\(--surface-active\);/s,
     );
   });
 
@@ -971,7 +971,7 @@ describe("accessibility: stylesheet guarantees", () => {
     expect(fileSidebarCss).not.toMatch(/box-shadow:\s*inset/);
     expect(fileSidebarCss).not.toMatch(/var\(--accent-soft\)/);
     expect(outlinePanelCss).toMatch(
-      /\.outline-tree-row\.outline-heading-active,\s*\.outline-tree-row\.outline-heading-active:hover\s*\{[^}]*background:\s*var\(--surface-active\);/s,
+      /\.outline-tree-row\.outline-heading-active,\s*\.outline-tree-row\.outline-heading-active:hover\s*\{[^}]*background:\s*var\(--surface-hover\);/s,
     );
     expect(outlinePanelCss).not.toMatch(/var\(--accent-soft\)/);
   });

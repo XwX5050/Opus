@@ -5,7 +5,8 @@ import {
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_WINDOW_WIDTH_FRACTION,
 } from "../document/types";
-import type { OutlineHeading } from "../editor/outline";
+import type { OutlineNavigationRequest } from "../editor/MarkdownEditor";
+import { OUTLINE_SCROLL_INSET, type OutlineHeading } from "../editor/outline";
 import { EDITOR_PREFERENCE_LIMITS } from "../theme/preferences";
 
 /**
@@ -450,11 +451,13 @@ const INITIAL_SCROLL_STATE: EditorScrollState = {
 export const useEditorScrollState = (
   view: EditorView | null,
   headings: ReadonlyArray<OutlineHeading> | null,
+  navigation: OutlineNavigationRequest | null = null,
 ): EditorScrollState => {
   const flatHeadings = useMemo(() => flattenOutline(headings), [headings]);
   const flatHeadingsRef = useRef(flatHeadings);
   flatHeadingsRef.current = flatHeadings;
   const measureActiveRef = useRef<(() => void) | null>(null);
+  const jump = useRef<OutlineNavigationRequest | null>(null);
   const [state, setState] = useState<EditorScrollState>(INITIAL_SCROLL_STATE);
 
   useLayoutEffect(() => {
@@ -466,19 +469,26 @@ export const useEditorScrollState = (
     }
     const scroller = view.scrollDOM;
     let frame: number | null = null;
-    const offsetAtTop = (): number => {
-      const scrollTop = Math.max(0, scroller.scrollTop - view.documentPadding.top);
+    const currentHeading = (scrolled = false) => {
+      const scrollTop = Math.max(0, scroller.scrollTop);
+      const target = jump.current;
+      // The bottom of a short document may prevent a heading from reaching
+      // the navigation inset. Respect an explicit choice until scrolling away.
+      const atEnd = target && target.doc === view.state.doc &&
+        scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+      if (scrolled && !atEnd) jump.current = null;
       try {
-        return view.lineBlockAtHeight(scrollTop).from;
+        // Leave a pixel for fractional line heights and rounded scrollTop.
+        const sample = scrollTop === 0 ? 0 : Math.max(0, scrollTop - view.documentPadding.top + OUTLINE_SCROLL_INSET + 1);
+        const offset = view.lineBlockAtHeight(sample).from;
+        if (atEnd && target.from >= offset) return target.id;
+        return activeHeadingIdAt(flatHeadingsRef.current, offset);
       } catch {
-        return 0;
+        return activeHeadingIdAt(flatHeadingsRef.current, 0);
       }
     };
     const measureActive = () => {
-      const activeHeadingId = activeHeadingIdAt(
-        flatHeadingsRef.current,
-        offsetAtTop(),
-      );
+      const activeHeadingId = currentHeading();
       setState((current) =>
         current.activeHeadingId === activeHeadingId
           ? current
@@ -488,10 +498,7 @@ export const useEditorScrollState = (
     const measure = (initial: boolean) => {
       frame = null;
       const scrollTop = Math.max(0, scroller.scrollTop);
-      const activeHeadingId = activeHeadingIdAt(
-        flatHeadingsRef.current,
-        offsetAtTop(),
-      );
+      const activeHeadingId = currentHeading(!initial);
       setState((current) => {
         const titleCompact = initial
           ? scrollTop > TITLE_COMPACT_AT
@@ -523,6 +530,11 @@ export const useEditorScrollState = (
       }
     };
   }, [view]);
+
+  useLayoutEffect(() => {
+    jump.current = navigation;
+    if (navigation) measureActiveRef.current?.();
+  }, [navigation]);
 
   // Outline re-publishes happen on every heading edit. They must refresh the
   // active heading without resetting the title's compact state.

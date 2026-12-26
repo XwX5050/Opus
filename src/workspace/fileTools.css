@@ -1,6 +1,6 @@
 /* Each dot is its button. Keep the top edge fixed so the pointer can follow
  * the expanding row, and reverse in place if it leaves halfway through. */
-.file-tools {
+.sidebar-tools {
   --tool-motion: 260ms cubic-bezier(.2, .74, .26, 1);
   position: relative;
   flex: none;
@@ -12,9 +12,14 @@
 
 /* Touch users need direct targets. Only fold away the tools on a desktop. */
 @media (hover: hover) and (not (any-pointer: coarse)) {
-  .file-tools:not(:hover, :has(:focus-visible), [data-menu-open="true"]) {
+  .sidebar-tools:not(
+    :hover,
+    :has(:focus-visible),
+    [data-menu-open="true"],
+    :has(.outline-filter-toggle[aria-pressed="true"])
+  ) {
     --tools-height: 20px;
-    /* The buttons converge before the row settles back into the five dots. */
+    /* The buttons converge before the row settles back into dots. */
     --tool-motion: 230ms cubic-bezier(.25, .1, .28, 1);
     --tool-spread: 230ms cubic-bezier(.07, .82, .23, 1);
     --tool-size: 2.5px;
@@ -26,7 +31,7 @@
   }
 }
 
-.file-tools-actions {
+.sidebar-tools-actions {
   position: absolute;
   inset: 0;
   display: flex;
@@ -37,7 +42,11 @@
   pointer-events: var(--tool-events, auto);
 }
 
-.file-tools-actions .icon-button {
+.outline-tools-actions {
+  padding-inline: var(--space-2) var(--space-0-5);
+}
+
+.sidebar-tools-actions .icon-button {
   flex: 0 1 auto;
   min-width: 0;
   width: var(--tool-size, 32px);
@@ -52,28 +61,28 @@
     transform var(--transition-fast);
 }
 
-.file-tools-actions svg {
+.sidebar-tools-actions svg {
   flex: none;
   opacity: var(--tool-icon, 1);
   transform: scale(var(--tool-icon, 1));
   transition: opacity var(--tool-fade, 130ms) ease, transform var(--tool-motion);
 }
 
-.file-tools-actions svg[data-expand] path {
+.sidebar-tools-actions svg[data-expand] path {
   transform-box: fill-box;
   transform-origin: center;
   transition: transform var(--tool-motion);
 }
 
-.file-tools-actions svg[data-expand="true"] path {
+.sidebar-tools-actions svg[data-expand="true"] path {
   transform: scaleY(-1);
 }
 
-.file-tools-actions .icon-button:hover:not(:disabled) {
+.sidebar-tools-actions .icon-button:hover:not(:disabled) {
   color: var(--text-secondary);
 }
 
-.file-tools-actions .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+.sidebar-tools-actions .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
   background-color: var(--tool-dot, var(--surface-active));
   color: var(--text-primary);
 }

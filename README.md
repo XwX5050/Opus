@@ -47,10 +47,20 @@ Use **展开侧栏** in the title bar to return to **文件列表**.
 - Choose **搜索** to search saved Markdown text in the open folder. Click
   the bookmark button beside a query to save it. Right-click a file or
   folder in the tree and choose **加入书签** to save a shortcut.
-- In **书签**, open a note, reveal a folder or rerun a saved search.
+- Right-click in a note and choose **添加书签** for the whole file.
+  With text selected, the same slot offers **添加书签（所选内容）**.
+  Save an untitled note first when prompted. Cancelling leaves no bookmark.
+- In **书签**, open a note, return to a saved passage, reveal a folder
+  or rerun a saved search. A passage shows its text, filename and line.
+  Clicking it locates the text in the current buffer, including unsaved
+  edits. If the passage is gone or ambiguous, Opus shows a warning.
   Use the row menu to rename, reorder or group bookmarks. Each workspace
   has its own bookmarks. Bookmarks for standalone files appear under
   **独立文件** when a workspace is open.
+
+Passage bookmarks store short samples of the selected text and its
+surroundings in the local session. They never insert markers into your
+Markdown. Bookmark the original note when a translation is visible.
 
 Hover beside **设置** at the bottom of the sidebar or press Tab to reach
 **切换文件夹**. Use it to open, switch or close folders.
@@ -70,7 +80,8 @@ and keeps your other preferences.
 Choose Codex, Claude Code, Antigravity, Kimi Code, Gemini CLI or OpenCode in
 **设置 → 侧边聊天**. Install and sign in through the desired CLI. Click the
 speech bubble below **打开快速切换** on the left or press **Cmd+K** or **Ctrl+K**.
-The chat opens on the right. **大纲** returns to the document outline.
+When the right sidebar is open, use **AI 助手** and **大纲** in the title
+bar to switch between the conversation and document headings.
 
 Each assistant keeps its own active conversation across tabs, the welcome
 screen and app restarts. Ask about a passage in one note, open another
@@ -107,9 +118,28 @@ scope, CLI requirements, keyboard controls and conversation lifetime.
 
 ## Reading and presenting
 
-Right-click the document for **专注阅读**, **演示模式**, or **演示选中内容**
-when text is selected. The outline toolbar also opens the talk at the caret
-or the current reading position. Use Cmd on macOS and Ctrl on Windows/Linux.
+The book button in the upper-right corner of the document switches to
+reading mode. Use the pencil to return to editing, or press Cmd+E or
+Ctrl+E. Both controls share the same spot even when the sidebar is hidden.
+Open **更多文档操作** next to the book or pencil to use **翻译文档** or
+**演示模式** even with the right sidebar closed. With no text selected,
+right-click in the editor to translate the whole document, cancel a
+translation or switch between the original and translated views.
+
+Select text and right-click **翻译所选内容** to translate just that passage
+in a floating window. Use **复制译文** to copy the result. Press Esc or click
+outside to dismiss it and cancel any pending request. The original note,
+editing mode and whole-document translation stay intact.
+
+Open **展开右侧栏** for translation, presentation, outline and chat tools
+in the title bar. In **大纲**, hover over the three dots or use Tab to
+find **筛选**, **自动滚动至当前章节** and **全部折叠**. Filtering keeps the
+ancestors of matching headings. Press Esc in the filter to restore the
+previous tree. Turn following off to browse the outline independently.
+
+Click **演示模式** in the title bar or **更多文档操作** to start at the caret
+or current reading position. Shift-click either entry to present only
+the selected text. Use Cmd on macOS and Ctrl on Windows/Linux.
 
 | Action | Shortcut |
 | --- | --- |

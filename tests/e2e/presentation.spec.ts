@@ -158,6 +158,25 @@ test("pairs a revealed image with its explanation on wide screens and stacks the
   await expect(area).not.toContainText("留给下一步");
 });
 
+test("opens a talk or only the selection from more actions without opening the sidebar", async ({ page }) => {
+  await seed(page, "Intro\n\nChosen\n\nTail");
+  const more = button(page, "更多文档操作");
+  const present = page.getByRole("menuitem", { name: "演示模式", exact: true });
+  await more.click();
+  await present.click();
+  await expect(stage(page)).toHaveAttribute("data-mode", "talk");
+  await expect(shown(page)).toContainText("Intro");
+  await button(page, "退出演示").click();
+  await expect(more).toBeFocused();
+  await page.locator(".cm-content").getByText("Chosen", { exact: true }).dblclick();
+  await more.click();
+  await present.click({ modifiers: ["Shift"] });
+  await expect(shown(page)).toHaveText("Chosen");
+  await button(page, "退出演示").click();
+  await expect(button(page, "展开右侧栏")).toBeVisible();
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
+});
+
 test("presents only the selection and preserves undo, document and selection on exit", async ({ page }) => {
   await seed(page, "Intro\n\nExample\n\nTail");
   const content = page.locator(".markdown-editor .cm-content");
@@ -167,7 +186,10 @@ test("presents only the selection and preserves undo, document and selection on 
   await content.getByText("Chosen", { exact: true }).dblclick();
   await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toContain("Chosen");
   await content.getByText("Chosen", { exact: true }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "演示选中内容" }).click();
+  await expect(page.getByRole("menuitem", { name: /演示|阅读/ })).toHaveCount(0);
+  await key(page, "Escape");
+  await button(page, "展开右侧栏").click();
+  await button(page, "演示模式").click({ modifiers: ["Shift"] });
   await expect(shown(page)).toHaveText("Chosen");
   await key(page, "m");
   await expect(shown(page)).toHaveText("Chosen");

@@ -207,7 +207,8 @@ test("the chat panel stays flush with the window on the first reduced-motion dra
     files: [{path:"/docs/width.md", text:columnDocument}],
     session: sessionWith("/docs/width.md"),
   });
-  await page.getByRole("button",{name:"AI 助手"}).click();
+  await page.getByRole("navigation", { name: "活动栏" })
+    .getByRole("button", { name: "AI 助手" }).click();
   await expect(page.getByRole("textbox",{name:"给助手发消息"})).toBeVisible();
   const slider = page.getByRole("slider",{name:"调整助手宽度"});
   const handle = await slider.boundingBox();
@@ -524,20 +525,23 @@ test("marks the active file with bold text and a dot while keeping the outline s
   const outline = page.getByRole("complementary", { name: "大纲侧栏" });
   await expect(outline).toBeVisible();
 
-  const outlineButton = outline.locator(".outline-title-button");
+  const outlineButton = page.locator(".app-header .right-sidebar-actions .outline-title-button");
   await expect(outlineButton).toHaveAttribute("aria-label", "大纲");
-  await expect(outlineButton).toHaveAttribute("title", "大纲");
+  await expect(outlineButton).toHaveAttribute("aria-pressed", "true");
   await expect(outlineButton.locator("svg")).toBeVisible();
   expect(await outlineButton.innerText()).toBe("");
-  await expect(outline.locator(".outline-toolbar h2")).toHaveClass(/visually-hidden/);
+  await expect(outline.locator(".outline-title-button")).toHaveCount(0);
+  await expect(outline.getByRole("heading", { name: "大纲" })).toHaveClass(/visually-hidden/);
+  await outlineButton.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("大纲");
 
   const outlineBg = await outline.evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(outlineBg).toBe("rgb(33, 33, 33)");
 
   const activeHeadingRow = outline.locator(".outline-tree-row.outline-heading-active");
   await expect(activeHeadingRow).toBeVisible();
-  // The first active row now appears on demand and transitions to its color.
-  await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(61, 61, 61)");
+  await expect(activeHeadingRow).toHaveCSS("height", "35px");
+  await expect(activeHeadingRow).toHaveCSS("background-color", "rgb(48, 48, 48)");
 });
 
 test("leaves text visible in a six-level outline at the minimum panel width", async ({ page }) => {
@@ -554,14 +558,15 @@ test("leaves text visible in a six-level outline at the minimum panel width", as
   const outline = page.getByRole("tree", { name: "文档大纲" });
   const first = outline.getByRole("treeitem", { name: "Section 1" });
   const last = outline.getByRole("treeitem", { name: "Section 6" });
-  await expect(first).toHaveCSS("font-weight", "600");
-  await expect(first.locator("..")).toHaveCSS("background-color", "rgb(228, 228, 228)");
+  await expect(first).toHaveCSS("font-weight", "500");
+  await expect(first.locator("..")).toHaveCSS("background-color", "rgb(237, 237, 237)");
   await expect(last).toHaveAttribute("title", "Section 6");
   expect(await last.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(32);
   expect(await outline.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-  const toolbar = page.locator(".outline-toolbar");
-  await expect(toolbar.locator("button")).toHaveCount(5);
-  expect(await toolbar.evaluate((el) => {
+  const toolbar = page.getByRole("toolbar", { name: "大纲工具" });
+  await toolbar.hover();
+  await expect(toolbar.getByRole("button")).toHaveCount(3);
+  await expect.poll(() => toolbar.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
     return [...el.querySelectorAll("button")].every((button) => {
       const rect = button.getBoundingClientRect();

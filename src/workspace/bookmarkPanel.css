@@ -102,6 +102,40 @@
   line-height: 1.45;
 }
 
+.bookmark-passage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+}
+
+.bookmark-location {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: var(--font-ui-size-small);
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.bookmark-location > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Preserve the line number when a long file name needs to be shortened. */
+.bookmark-line {
+  flex: none;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.bookmark-line::before {
+  content: "·";
+  margin-inline: var(--space-1);
+}
+
 .bookmark-count {
   font-variant-numeric: tabular-nums;
   font-size: var(--font-ui-size-small);
@@ -146,4 +180,6 @@
     padding-inline: var(--space-1);
   }
   .bookmark-count { display: none; }
+  .bookmark-line::before { content: none; }
+  .bookmark-location { flex-wrap: wrap; column-gap: var(--space-1); }
 }

@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
-import { ListTreeIcon } from "../app/icons";
 import { observeSelection } from "../editor/selectionUpdates";
 import Answer from "./Answer";
 import Glyph, { type GlyphName } from "./AssistantGlyph";
 import Composer from "./Composer";
-import { applyChange, captureContext, makeReferencePrompt, PromptError, selectionPreview, type Reference } from "./content";
+import { applyChange, captureContext, captureTableQuote, makeReferencePrompt, PromptError, selectionPreview, type Context, type Reference, type TableQuote } from "./content";
 import { referenceReader, type Sources } from "./References";
 import { useReferenceIndex } from "./referenceIndex";
 import type { AssistantPreferences, ModelChoice } from "./types";
@@ -24,10 +23,10 @@ interface Props extends Sources {
   translated: boolean;
   blocked: boolean;
   focusRequest: AbortSignal;
+  tableQuote?: TableQuote;
   preferences: AssistantPreferences;
   standalone: boolean;
   editor: EditorView | null;
-  onOutline: () => void;
   onChoice: (choice: ModelChoice) => void;
 }
 
@@ -57,7 +56,7 @@ function suggestions(selected: boolean, edit: boolean, hasText: boolean): Starte
 export default function AssistantPanel(props: Props) {
   const {
     visible, tabId, tabIds, port, preferences, standalone, editor, title, translated, blocked, editable,
-    focusRequest, onOutline, onChoice,
+    focusRequest, onChoice,
   } = props;
   const { provider } = preferences;
   const models = useModels(port, visible && !blocked, preferences, onChoice);
@@ -67,6 +66,7 @@ export default function AssistantPanel(props: Props) {
   const [page, setPage] = useState<{ chatId: string; limit: number; bottom: number }>();
   const [message, setMessage] = useState("");
   const [selection, setSelection] = useState<string | null>(null);
+  const [cellContext, setCellContext] = useState<Context | null>(null);
   const hasSelection = selection !== null;
   const field = useRef<HTMLElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -91,16 +91,22 @@ export default function AssistantPanel(props: Props) {
 
   useLayoutEffect(() => {
     if (!editor || !visible) {
+      setCellContext(null);
       setSelection(null);
       return;
     }
     const update = () => {
+      setCellContext(null);
       const { doc, selection: { main } } = editor.state;
       setSelection(main.empty ? null : selectionPreview(doc, main.from, main.to));
     };
-    update();
+    if (props.tableQuote?.source === editor.state.doc) {
+      const context = captureTableQuote(props.tableQuote, title, translated);
+      setCellContext(context);
+      setSelection(selectionPreview(context.doc, context.from, context.to));
+    } else update();
     return observeSelection(editor, update);
-  }, [editor, visible, translated]);
+  }, [editor, visible, translated, props.tableQuote, title]);
 
   useLayoutEffect(() => {
     setMessage("");
@@ -110,7 +116,7 @@ export default function AssistantPanel(props: Props) {
   // Opening from a selection is an explicit request to narrow the scope,
   // even if this draft was previously set to include the whole document.
   useLayoutEffect(() => {
-    if (visible && !focusRequest.aborted && editor && !editor.state.selection.main.empty) {
+    if (visible && editor && (props.tableQuote || (!focusRequest.aborted && !editor.state.selection.main.empty))) {
       book.updateDraft(tabId, { scope: "selection" });
     }
   }, [focusRequest]);
@@ -170,7 +176,13 @@ export default function AssistantPanel(props: Props) {
     change({ ...blank, text: turn.question, skills: turn.skills ?? [], scope: retryScope });
     field.current?.focus();
   };
-  const capture = () => captureContext(editor?.state ?? EditorState.create(), scope, title, translated, editable && !!editor);
+  const capture = () => {
+    if (scope === "selection" && cellContext) {
+      if (!editor || props.tableQuote?.source !== editor.state.doc) throw new PromptError("表格已变化，请重新选择文字。");
+      return cellContext;
+    }
+    return captureContext(editor?.state ?? EditorState.create(), scope, title, translated, editable && !!editor);
+  };
   const fits = (file: Reference) => {
     try {
       // The CLI receives requested pages in subsequent messages.
@@ -198,11 +210,8 @@ export default function AssistantPanel(props: Props) {
       onKeyDown={event => {
         if (event.key === "Escape" && history) { event.preventDefault(); setHistory(false); }
       }}>
-      <header className="outline-toolbar assistant-toolbar">
-        <button type="button" className="assistant-outline" aria-label="大纲" title="返回文档大纲"
-          onClick={onOutline} disabled={standalone}>
-          <ListTreeIcon />大纲
-        </button>
+      <header className="assistant-toolbar">
+        <h2>AI 助手</h2>
         <button type="button" className="icon-button" aria-label="最近对话" title="最近对话"
           aria-pressed={history} onClick={() => setHistory(!history)}>
           <Glyph icon="history" size={18} />
@@ -258,7 +267,7 @@ export default function AssistantPanel(props: Props) {
               <div className="assistant-start">
                 <h3>{scope === "none" || !editor?.state.doc.length ? "从一个想法开始" :
                   scope === "selection" ? "聊聊这段文字" : "一起读这篇笔记"}</h3>
-                {suggestions(scope === "selection", editable, scope !== "none" && !!editor?.state.doc.length)
+                {suggestions(scope === "selection", editable && !cellContext, scope !== "none" && !!editor?.state.doc.length)
                   .map(item => <button key={item.label} type="button"
                     // Blurring the composer would recenter the starters before click.
                     onMouseDown={event => event.preventDefault()} onClick={() => prepare(item.text)}>

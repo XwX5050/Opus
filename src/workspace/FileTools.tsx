@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { SearchIcon } from "../app/icons";
 import type { WorkspaceSort } from "../document/types";
 import "./fileTools.css";
 
@@ -25,13 +26,13 @@ const sortLabels: Record<WorkspaceSort, string> = {
 };
 const sorts = Object.keys(sortLabels) as WorkspaceSort[];
 
-const tools = [
-  { id: "note", label: "新建笔记", path: "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z" },
-  { id: "folder", label: "新建文件夹", path: "M20 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4a2 2 0 0 1 1.6.8L11.25 6H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2ZM12 10v6m-3-3h6" },
-  { id: "sort", label: "排序", path: "m3 8 4-4 4 4M7 4v16m4-8h4m-4 4h7m-7 4h10" },
-  { id: "reveal", label: "自动显示当前文件", path: "M3 2h18M3 22h18M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" },
-  { id: "collapse", label: "全部折叠", path: "m7 4 5 5 5-5" },
-] as const;
+const toolPaths = {
+  note: "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z",
+  folder: "M20 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4a2 2 0 0 1 1.6.8L11.25 6H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2ZM12 10v6m-3-3h6",
+  sort: "m3 8 4-4 4 4M7 4v16m4-8h4m-4 4h7m-7 4h10",
+  reveal: "M3 2h18M3 22h18M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z",
+  collapse: "m7 4 5 5 5-5",
+};
 
 function moveFocus(event: KeyboardEvent<HTMLDivElement>, previous: string, next: string) {
   if (![previous, next, "Home", "End"].includes(event.key)) return;
@@ -58,20 +59,144 @@ function placePopup(anchor: HTMLElement, popup: HTMLElement) {
   popup.dataset.above = String(above);
 }
 
-function ToolHint({ anchor, label }: { anchor: HTMLButtonElement; label: string }) {
+/** Pass the hovered or keyboard-focused control, or null when it loses both. */
+export function ToolHint({ anchor, label }: { anchor: HTMLElement | null; label: string }) {
   const [visible, setVisible] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), 550);
-    return () => window.clearTimeout(timer);
-  }, []);
   useLayoutEffect(() => {
-    if (ref.current) placePopup(anchor, ref.current);
+    setVisible(false);
+    if (!anchor) return;
+    const timer = window.setTimeout(() => setVisible(anchor.isConnected), 550);
+    const hide = () => {
+      window.clearTimeout(timer);
+      setVisible(false);
+    };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) hide();
+    };
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("resize", hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("resize", hide);
+    };
+  }, [anchor, label]);
+  useLayoutEffect(() => {
+    if (anchor && ref.current) placePopup(anchor, ref.current);
   }, [anchor, visible]);
-  return visible && createPortal(
+  return anchor && visible && createPortal(
     <div className="file-tool-tip" ref={ref} role="tooltip">{label}</div>,
     document.body,
   );
+}
+
+interface ToolMenu {
+  id: string;
+  open: boolean;
+  onOpen: (anchor: HTMLButtonElement, initial?: "first" | "last") => void;
+}
+
+type SidebarTool = {
+  id: keyof typeof toolPaths | "filter";
+  label: string;
+  className?: string;
+  disabled?: boolean;
+  pressed?: boolean;
+  expand?: boolean;
+} & ({ onActivate: () => void; menu?: never } | { menu: ToolMenu; onActivate?: never });
+
+function SidebarTools({ kind, tools }: { kind: "file" | "outline"; tools: SidebarTool[] }) {
+  const [hint, setHint] = useState<{ anchor: HTMLButtonElement; index: number } | null>(null);
+  const [active, setActive] = useState(0);
+  const tabStop = tools[active].disabled ? tools.findIndex(tool => !tool.disabled) : active;
+  const menuOpen = tools.some(tool => tool.menu?.open);
+  return <>
+    <div className={kind === "file" ? "sidebar-tools file-tools" : "sidebar-tools outline-toolbar"}
+      role="toolbar" aria-label={kind === "file" ? "文件列表工具" : "大纲工具"}
+      data-menu-open={menuOpen} onKeyDown={event => moveFocus(event, "ArrowLeft", "ArrowRight")}>
+      <div className={`sidebar-tools-actions ${kind}-tools-actions`}>
+        {tools.map(({ id, label, className, disabled, pressed, expand, onActivate, menu }, index) => (
+          <button key={id} type="button" className={className ? `icon-button ${className}` : "icon-button"}
+            aria-label={label} disabled={disabled} tabIndex={index === tabStop ? 0 : -1}
+            aria-pressed={pressed}
+            aria-haspopup={menu ? "menu" : undefined}
+            aria-expanded={menu?.open}
+            aria-controls={menu?.open ? menu.id : undefined}
+            onFocus={event => {
+              setActive(index);
+              if (!menuOpen && event.currentTarget.matches(":focus-visible")) {
+                setHint({ anchor: event.currentTarget, index });
+              }
+            }}
+            onBlur={() => setHint(null)}
+            onPointerEnter={event => {
+              if (!menuOpen && event.pointerType === "mouse") {
+                setHint({ anchor: event.currentTarget, index });
+              }
+            }}
+            onPointerLeave={() => setHint(null)}
+            onKeyDown={event => {
+              if (!menu || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              event.preventDefault();
+              setHint(null);
+              menu.onOpen(event.currentTarget, event.key === "ArrowUp" ? "last" : "first");
+            }}
+            onClick={event => {
+              // The toggle stays under the pointer but has a new action.
+              const anchor = event.currentTarget;
+              setHint(id === "collapse" && anchor.matches(":hover") && window.matchMedia?.("(hover: hover)").matches
+                ? { anchor, index } : null);
+              if (menu) menu.onOpen(anchor);
+              else onActivate();
+            }}
+          >
+            {id === "filter" ? <SearchIcon size={16} /> : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                data-expand={expand} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={toolPaths[id]} />
+                {id === "collapse" && <path d="M7 20l5-5 5 5" />}
+              </svg>
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
+    {hint && !menuOpen && <ToolHint anchor={hint.anchor} label={tools[hint.index].label} />}
+  </>;
+}
+
+interface OutlineToolsProps {
+  filtering: boolean;
+  autoScroll: boolean;
+  allCollapsed: boolean;
+  disabled: boolean;
+  onToggleFilter: () => void;
+  onToggleScroll: () => void;
+  onToggleAll: () => void;
+}
+
+export function OutlineTools({
+  filtering, autoScroll, allCollapsed, disabled, onToggleFilter, onToggleScroll, onToggleAll,
+}: OutlineToolsProps) {
+  return <SidebarTools kind="outline" tools={[
+    {
+      id: "filter", label: "筛选", className: "outline-filter-toggle",
+      pressed: filtering, onActivate: onToggleFilter,
+    },
+    {
+      id: "reveal", label: "自动滚动至当前章节", className: "outline-auto-scroll",
+      pressed: autoScroll, onActivate: onToggleScroll,
+    },
+    {
+      id: "collapse", label: allCollapsed ? "全部展开" : "全部折叠", className: "outline-collapse-all",
+      pressed: allCollapsed, expand: allCollapsed, disabled, onActivate: onToggleAll,
+    },
+  ]} />;
 }
 
 interface SortMenu {
@@ -83,13 +208,9 @@ export default function FileTools({
   sort, autoReveal, onSort, onAutoReveal, onNewNote, onNewFolder, onCollapseAll, onExpandAll,
   disabled = false,
 }: FileToolsProps) {
-  const [hint, setHint] = useState<{ anchor: HTMLButtonElement; index: number } | null>(null);
   const [menu, setMenu] = useState<SortMenu | null>(null);
-  const [active, setActive] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const tabStop = disabled ? 0 : active === 0 && !onNewNote ? 1 : active;
-  const label = (index: number) => tools[index].id === "collapse" && onExpandAll ? "全部展开" : tools[index].label;
 
   useLayoutEffect(() => {
     const element = menuRef.current;
@@ -99,27 +220,22 @@ export default function FileTools({
   }, [menu]);
 
   useEffect(() => {
-    if (!menu && !hint) return;
-    const close = () => {
-      setMenu(null);
-      setHint(null);
-    };
+    if (!menu) return;
+    const close = () => setMenu(null);
     const outside = (event: Event) => {
       const target = event.target as Node;
-      if (!menuRef.current?.contains(target) && !menu?.anchor.contains(target)) close();
+      if (!menuRef.current?.contains(target) && !menu.anchor.contains(target)) close();
     };
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
-      menu?.anchor.focus();
+      menu.anchor.focus();
       close();
     };
-    if (disabled && menu) close();
+    if (disabled) close();
     document.addEventListener("pointerdown", outside, true);
-    // Hints already close on blur. Listening for focusin while moving between
-    // toolbar buttons would also dismiss the newly focused button's hint.
-    if (menu) document.addEventListener("focusin", outside);
+    document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape, true);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
@@ -130,61 +246,32 @@ export default function FileTools({
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
     };
-  }, [disabled, hint, menu]);
+  }, [disabled, menu]);
 
   return <>
-    <div className="file-tools" role="toolbar" aria-label="文件列表工具" data-menu-open={!!menu}
-      onKeyDown={event => moveFocus(event, "ArrowLeft", "ArrowRight")}>
-      <div className="file-tools-actions">
-        {tools.map(({ id, path }, index) => (
-          <button key={id} type="button" className="icon-button"
-            aria-label={label(index)}
-            disabled={id === "note" ? !onNewNote : disabled}
-            tabIndex={index === tabStop ? 0 : -1}
-            aria-pressed={id === "reveal" ? autoReveal : undefined}
-            aria-haspopup={id === "sort" ? "menu" : undefined}
-            aria-expanded={id === "sort" ? !!menu : undefined}
-            aria-controls={id === "sort" && menu ? menuId : undefined}
-            onFocus={event => {
-              setActive(index);
-              if (!menu && event.currentTarget.matches(":focus-visible")) setHint({ anchor: event.currentTarget, index });
-            }}
-            onBlur={() => setHint(null)}
-            onPointerEnter={event => {
-              if (!menu && event.pointerType === "mouse") setHint({ anchor: event.currentTarget, index });
-            }}
-            onPointerLeave={() => setHint(null)}
-            onKeyDown={event => {
-              if (id !== "sort" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-              event.preventDefault();
-              setHint(null);
-              setMenu({ anchor: event.currentTarget, initial: event.key === "ArrowDown" ? 0 : sorts.length - 1 });
-            }}
-            onClick={event => {
-              // The toggle stays under the pointer but has a new action.
-              const anchor = event.currentTarget;
-              setHint(id === "collapse" && anchor.matches(":hover") && window.matchMedia?.("(hover: hover)").matches
-                ? { anchor, index } : null);
-              switch (id) {
-                case "note": return onNewNote?.();
-                case "folder": return onNewFolder();
-                case "sort": return setMenu(menu ? null : { anchor: event.currentTarget, initial: sorts.indexOf(sort) });
-                case "reveal": return onAutoReveal(!autoReveal);
-                case "collapse": return (onExpandAll ?? onCollapseAll)();
-              }
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              data-expand={id === "collapse" ? !!onExpandAll : undefined}
-              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d={path} />
-              {id === "collapse" && <path d="M7 20l5-5 5 5" />}
-            </svg>
-          </button>
-        ))}
-      </div>
-    </div>
-    {hint && !menu && <ToolHint key={label(hint.index)} anchor={hint.anchor} label={label(hint.index)} />}
+    <SidebarTools kind="file" tools={[
+      { id: "note", label: "新建笔记", disabled: !onNewNote, onActivate: () => onNewNote?.() },
+      { id: "folder", label: "新建文件夹", disabled, onActivate: onNewFolder },
+      {
+        id: "sort", label: "排序", disabled,
+        menu: {
+          id: menuId, open: !!menu,
+          onOpen: (anchor, position) => {
+            if (menu && !position) return setMenu(null);
+            const edge = position === "last" ? sorts.length - 1 : 0;
+            setMenu({ anchor, initial: position ? edge : sorts.indexOf(sort) });
+          },
+        },
+      },
+      {
+        id: "reveal", label: "自动显示当前文件", disabled, pressed: autoReveal,
+        onActivate: () => onAutoReveal(!autoReveal),
+      },
+      {
+        id: "collapse", label: onExpandAll ? "全部展开" : "全部折叠", disabled,
+        expand: !!onExpandAll, onActivate: onExpandAll ?? onCollapseAll,
+      },
+    ]} />
     {menu && createPortal(
       <div ref={menuRef} id={menuId} className="context-menu file-tools-sort" role="menu" aria-label="排序"
         onKeyDown={event => {

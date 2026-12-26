@@ -36,7 +36,7 @@ const createState = (
 
 const hiddenSource = (state: EditorState, plan: readonly PlannedDecoration[]) =>
   plan
-    .filter(({ kind }) => kind !== "mark" && kind !== "line")
+    .filter(({ kind }) => kind !== "mark" && kind !== "line" && kind !== "block")
     .map(({ from, to }) => state.sliceDoc(from, to));
 
 const markedAs = (plan: readonly PlannedDecoration[], className: string) =>
@@ -640,9 +640,7 @@ describe("livePreviewExtension", () => {
       selection: { anchor: doc.length },
       extensions: [
         markdown({ extensions: [GFM, highlightMarkdownExtension] }),
-        livePreviewExtension(
-          readingMode ? { revealSelection: false } : undefined,
-        ),
+        livePreviewExtension({ revealSelection: !readingMode, blockCards: true }),
         ...(readingMode
           ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
           : []),
@@ -656,6 +654,59 @@ describe("livePreviewExtension", () => {
     expect(view.dom.querySelector(".cm-live-preview-strong")).not.toBeNull();
     expect(view.contentDOM.textContent).not.toContain("**");
     view.destroy();
+  });
+
+  it("wraps complete code, quote and HTML comment blocks once, even when nested", () => {
+    const doc = [
+      "Keep `inline` and <!-- inline --> in prose.", "",
+      "> Heading", "> > Inner", ">", "> ```ts", "> print(2 > 1)", "> ```", "",
+      "    standalone", "", "```ts", "const x = 42", "```",
+      "<!--", "remember this", "-->", "after",
+    ].join("\n");
+    const view = createView(doc, true);
+    try {
+      const cards = [...view.contentDOM.querySelectorAll(".cm-block-card")];
+      expect(cards.map(card => card.querySelectorAll(".cm-line").length)).toEqual([6, 1, 3, 3]);
+      expect(cards[0]).toHaveClass("cm-block-card-quote");
+      expect(cards[0].querySelector(".cm-live-preview-code-lang-badge")).toHaveTextContent("ts");
+      expect(cards[0].querySelector(".cm-live-preview-code-line-middle")).toHaveTextContent(/^print\(2 > 1\)$/);
+      expect(cards[1]).toHaveClass("cm-block-card-code");
+      expect(cards[2]).toHaveClass("cm-block-card-code");
+      expect(cards[3]).toHaveClass("cm-block-card-comment");
+      expect(view.contentDOM.querySelector(".cm-block-card .cm-block-card")).toBeNull();
+      expect(view.contentDOM.querySelector(".cm-live-preview-inline-code")?.closest(".cm-block-card")).toBeNull();
+      expect(view.state.doc.toString()).toBe(doc);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps a single card across disjoint viewport ranges and plans only visible lines", () => {
+    const state = createState(["```", ...Array(500).fill("sample"), "```"].join("\n"));
+    const ranges = [20, 200].map(n => state.doc.line(n));
+    const plan = planLivePreview(state, ranges, undefined, { blockCards: true });
+    expect(plan.filter(item => item.kind === "block")).toEqual([
+      expect.objectContaining({ from: 0, to: state.doc.length }),
+    ]);
+    expect(plan.filter(item => item.kind === "line")).toHaveLength(2);
+  });
+
+  it("maps the card through composition and removes it when the block becomes plain text", () => {
+    const view = createView("intro\n\n> note\n\nend");
+    try {
+      const card = () => view.contentDOM.querySelector(".cm-block-card");
+      expect(card()).toHaveTextContent("note");
+      view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      view.dispatch({ changes: { from: 0, insert: "序言" } });
+      expect(card()).toHaveTextContent("note");
+      view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      const from = view.state.doc.line(3).from;
+      view.dispatch({ changes: { from, to: from + 2 } });
+      expect(card()).toBeNull();
+      expect(view.state.doc.toString()).toBe("序言intro\n\nnote\n\nend");
+    } finally {
+      view.destroy();
+    }
   });
 
   it("paints just the selected words when a hidden quote marker has two hit positions", () => {

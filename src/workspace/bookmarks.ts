@@ -1,16 +1,20 @@
 import { normalizePathKey } from "../document/documentReducer";
 import { detectPathPlatform } from "../document/platform";
+import { locatePassage, normalizePassageAnchor, passageContextScore, type PassageAnchor } from "./passageAnchor";
 
 export interface Bookmark {
   readonly id: string;
   readonly root: string | null;
-  readonly kind: "file" | "folder" | "search" | "group";
+  readonly kind: "file" | "folder" | "search" | "group" | "passage";
   readonly value: string;
+  readonly anchor?: PassageAnchor;
   readonly title?: string;
   readonly parentId?: string;
 }
 
-type Target = Exclude<Bookmark["kind"], "group">;
+type Target = Exclude<Bookmark["kind"], "group" | "passage">;
+
+const isDocumentTarget = (kind: Bookmark["kind"]) => kind === "file" || kind === "passage";
 
 const platform = detectPathPlatform();
 const windowsPath = (path: string) => /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
@@ -63,11 +67,18 @@ function validTarget(root: string | null, kind: Bookmark["kind"], value: string)
   if (!isBookmarkPath(value)) return false;
   if (root !== null && !isBookmarkPathUnder(value, root)) return false;
   if (kind === "folder") return root !== null;
-  return kind === "file" && !sameBookmarkRoot(value, root) && /[^/\\]\.(md|markdown)$/i.test(value);
+  return isDocumentTarget(kind) && !sameBookmarkRoot(value, root) && /[^/\\]\.(md|markdown)$/i.test(value);
 }
 
-function targetKey(root: string | null, kind: Target, value: string): string {
-  return JSON.stringify([root && bookmarkPathKey(root), kind, kind === "search" ? value : bookmarkPathKey(value)]);
+function targetKey(
+  root: string | null, kind: Target | "passage", value: string, anchor?: PassageAnchor | null,
+): string {
+  // A newly inserted copy can occupy the old offset. Keep the surrounding
+  // text in the persisted identity until the document is available to match.
+  return JSON.stringify([
+    root && bookmarkPathKey(root), kind, kind === "search" ? value : bookmarkPathKey(value),
+    anchor && [anchor.from, anchor.to, anchor.head, anchor.tail, anchor.before, anchor.after, anchor.checksum],
+  ]);
 }
 
 export function normalizeBookmarks(value: unknown): readonly Bookmark[] {
@@ -78,13 +89,16 @@ export function normalizeBookmarks(value: unknown): readonly Bookmark[] {
     if (!raw || typeof raw !== "object") continue;
     const { id, root, kind, value, parentId, title } = raw;
     if (!validText(id) || items.has(id) || !validTarget(root, kind, value)) continue;
+    const anchor = kind === "passage" ? normalizePassageAnchor(raw.anchor) : null;
+    if (kind === "passage" && !anchor) continue;
     if (kind !== "group") {
-      const key = targetKey(root, kind, value);
+      const key = targetKey(root, kind, value, anchor);
       if (targets.has(key)) continue;
       targets.add(key);
     }
     items.set(id, {
       id, root, kind, value,
+      ...(anchor && { anchor }),
       ...(validText(title) && { title }),
       ...(validText(parentId) && { parentId }),
     });
@@ -131,18 +145,64 @@ export function toggleBookmark(
     : rest;
 }
 
+function passageTarget(
+  bookmarks: readonly Bookmark[], root: string | null, value: string, selection: PassageAnchor, text?: string,
+) {
+  const anchor = normalizePassageAnchor(selection);
+  if (!anchor || !validTarget(root, "passage", value)) return null;
+  const candidates = bookmarks.filter((item): item is Bookmark & { anchor: PassageAnchor } =>
+    item.kind === "passage" && !!item.anchor &&
+    item.anchor.head === anchor.head && item.anchor.tail === anchor.tail &&
+    item.anchor.checksum === anchor.checksum &&
+    item.anchor.to - item.anchor.from === anchor.to - anchor.from &&
+    sameBookmarkRoot(item.root, root) && sameBookmarkRoot(item.value, value));
+  // Prefer a direct match. Only search the live document for a shifted range
+  // when the selected text, length and document already match an old anchor.
+  const exact = candidates.find(({ anchor: old }) => old.from === anchor.from &&
+    old.before === anchor.before && old.after === anchor.after);
+  if (exact || text === undefined) return { anchor, existing: exact };
+  // After one occurrence disappears, several old anchors can resolve to
+  // the sole survivor. Never remove a named bookmark based on array order.
+  let best = -1;
+  let existing: Bookmark | undefined;
+  for (const item of candidates) {
+    const score = passageContextScore(text, anchor.from, anchor.to, item.anchor);
+    if (score < best) continue;
+    const range = locatePassage(text, item.anchor);
+    if (range?.from !== anchor.from || range.to !== anchor.to) continue;
+    existing = score === best ? undefined : item;
+    best = score;
+  }
+  return { anchor, existing };
+}
+
+export function hasPassageBookmark(
+  bookmarks: readonly Bookmark[], root: string | null, value: string, anchor: PassageAnchor, text?: string,
+): boolean {
+  return !!passageTarget(bookmarks, root, value, anchor, text)?.existing;
+}
+
+export function togglePassageBookmark(
+  bookmarks: readonly Bookmark[], root: string | null, value: string, anchor: PassageAnchor, text?: string,
+): readonly Bookmark[] {
+  const target = passageTarget(bookmarks, root, value, anchor, text);
+  if (!target) return bookmarks;
+  if (target.existing) return bookmarks.filter(item => item !== target.existing);
+  return [...bookmarks, { id: nextId(), root, kind: "passage", value, anchor: target.anchor }];
+}
+
 export function moveBookmarks(
   bookmarks: readonly Bookmark[], from: string, to: string,
 ): readonly Bookmark[] {
   if (from === to || !isBookmarkPath(from) || !isBookmarkPath(to)) return bookmarks;
   const moved = bookmarks.map(item => {
     const root = item.root === null ? null : moveBookmarkPath(item.root, from, to);
-    const value = item.kind === "file" || item.kind === "folder"
+    const value = isDocumentTarget(item.kind) || item.kind === "folder"
       ? moveBookmarkPath(item.value, from, to)
       : item.value;
     if (root === item.root && value === item.value) return item;
     if (validTarget(root, item.kind, value)) return { ...item, root, value };
-    if (item.kind === "file" && validTarget(null, "file", value)) {
+    if (isDocumentTarget(item.kind) && validTarget(null, item.kind, value)) {
       const { parentId, ...standalone } = item;
       return { ...standalone, root: null, value };
     }
@@ -154,7 +214,7 @@ export function moveBookmarks(
 export function removeBookmarksUnder(bookmarks: readonly Bookmark[], path: string): readonly Bookmark[] {
   if (!isBookmarkPath(path)) return bookmarks;
   const rest = bookmarks.filter(item =>
-    (item.kind !== "file" && item.kind !== "folder") || !isBookmarkPathUnder(item.value, path),
+    (!isDocumentTarget(item.kind) && item.kind !== "folder") || !isBookmarkPathUnder(item.value, path),
   );
   return rest.length === bookmarks.length ? bookmarks : rest;
 }

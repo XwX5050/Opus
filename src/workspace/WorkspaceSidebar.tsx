@@ -40,6 +40,7 @@ interface Props {
   onView(view: SidebarView): void;
   onReveal(entry: RevealEntry): void;
   onOpenFile(path: string): void;
+  onOpenPassage?(item: Bookmark): void;
   onOpenCreatedNote(path: string): void;
   createdEntry?: DirectoryEntry;
   onSearchResult(match: WorkspaceSearchMatch): void;
@@ -55,7 +56,8 @@ interface Props {
 
 export default function WorkspaceSidebar({
   port, root, visible, view, preferences, setPreferences, bookmarks, setBookmarks, folders,
-  activePath, documents, reveal, onView, onReveal, onOpenFile, onOpenCreatedNote, createdEntry, onSearchResult, onNewNote,
+  activePath, documents, reveal, onView, onReveal, onOpenFile, onOpenPassage, onOpenCreatedNote,
+  createdEntry, onSearchResult, onNewNote,
   onChoose, onOpen, onClose, onForget, onMoved, onTrashed, onSettings,
 }: Props) {
   const files = useRef<HTMLDivElement>(null);
@@ -124,7 +126,7 @@ export default function WorkspaceSidebar({
     {visible && view === "bookmarks" && (
       <div id="workspace-bookmarks" className="workspace-pane">
         <BookmarkPanel root={workspace} activePath={activePath} bookmarks={bookmarks} setBookmarks={setBookmarks}
-          onOpenFile={onOpenFile} onOpenFolder={path => onReveal({ path })}
+          onOpenFile={onOpenFile} onOpenPassage={onOpenPassage} onOpenFolder={path => onReveal({ path })}
           onOpenSearch={text => { query.current = text; onView("search"); }} />
       </div>
     )}

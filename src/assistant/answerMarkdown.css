@@ -1,0 +1,51 @@
+.assistant-markdown :is(h4, p, pre, ol, ul, blockquote) { margin: 0; }
+.assistant-markdown p { white-space: pre-wrap; }
+:is(.assistant-panel, .selection-translation) .assistant-markdown > * + * { margin-top: var(--space-3); }
+.assistant-markdown h4 { font-weight: 600; font-size: 1.08em; }
+.assistant-markdown :is(ul, ol) { padding-left: 1.5em; }
+.assistant-markdown li + li { margin-top: var(--space-1); }
+.assistant-markdown blockquote { padding-left: var(--space-3); border-left: 2px solid var(--text-muted); color: var(--text-secondary); }
+.assistant-markdown pre, .assistant-markdown .cm-live-preview-inline-code {
+  background: var(--surface-code);
+  border-radius: var(--radius-small);
+  font-family: ui-monospace, monospace;
+  font-size: .92em;
+  padding: 1px var(--space-1);
+}
+.assistant-markdown pre {
+  background: var(--canvas);
+  border: 1px solid var(--divider);
+  padding: var(--space-3);
+  border-radius: var(--radius-medium);
+  white-space: pre;
+}
+.assistant-markdown pre, .assistant-markdown .katex-display { overflow: auto; }
+.assistant-table .md-table { font-size: var(--font-ui-size); }
+.assistant-table[data-more-left] { --fade-left: var(--space-4); }
+.assistant-table[data-more-right] { --fade-right: var(--space-4); }
+.assistant-table:is([data-more-left], [data-more-right]) {
+  cursor: grab;
+  --edge-mask: linear-gradient(to right, transparent, black var(--fade-left, 0px),
+    black calc(100% - var(--fade-right, 0px)), transparent);
+  -webkit-mask-image: var(--edge-mask);
+  mask-image: var(--edge-mask);
+}
+.assistant-table:is([data-more-left], [data-more-right]):active { cursor: grabbing; }
+.assistant-markdown hr { border: 0; border-top: 1px solid var(--divider); }
+.assistant-markdown .katex { font-size: 1.06em; }
+
+.assistant-code { position: relative; }
+.assistant-code-language {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-3);
+  max-width: calc(100% - var(--space-5));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font: 500 var(--font-ui-size)/1.25 ui-monospace, monospace;
+  user-select: none;
+  pointer-events: none;
+}
+.assistant-code-language + pre { padding-top: 32px; }

@@ -91,6 +91,16 @@ describe("ContextMenu", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["Enter", " "])("uses the alternate action on Shift + %s", key => {
+    const onSelect = vi.fn();
+    const onShiftSelect = vi.fn();
+    const { menu, onClose } = renderMenu([actionItem("present", "演示模式", { onSelect, onShiftSelect })]);
+    fireEvent.keyDown(menu, { key, shiftKey: true });
+    expect(onShiftSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("closes on Escape without activating an item", () => {
     const onSelect = vi.fn();
     const { menu, onClose } = renderMenu([actionItem("a", "A", { onSelect })]);

@@ -38,7 +38,7 @@ async function open(records: SavedChat[] = []) {
     <AssistantPanel port={port} documents={() => documents} workspace="/notes" tabId={documents[tab].id}
       tabIds={"a\nb"} title={documents[tab].title} editor={editors[tab]} visible editable
       standalone={false} blocked={false} translated={false} focusRequest={signal}
-      preferences={{ ...defaultAssistant, provider }} onChoice={() => {}} onOutline={() => {}} />
+      preferences={{ ...defaultAssistant, provider }} onChoice={() => {}} />
   );
   const { rerender, container } = render(panel(0));
   await waitFor(() => expect(button("新对话")).toBeEnabled());

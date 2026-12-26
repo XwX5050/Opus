@@ -33,6 +33,7 @@ import { mathWidgetsExtension } from "./mathWidgets";
 import {
   extractOutline,
   findOutlineHeadingById,
+  OUTLINE_SCROLL_INSET,
   type OutlineHeading,
 } from "./outline";
 import {
@@ -288,7 +289,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     return [
       ...readOnly,
       // Reading mode never reveals source markers, wherever the cursor sits.
-      livePreviewExtension({ revealSelection: mode !== "reading" }),
+      livePreviewExtension({ revealSelection: mode !== "reading", blockCards: true }),
       tableWidgetsExtension({
         editable: mode === "editing",
         renderMath: perf !== "light",
@@ -342,6 +343,8 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
           outlinePlugin,
           EditorView.contentAttributes.of({
             "aria-label": "Markdown 编辑器",
+            // Keep keyboard focus when reading mode turns contenteditable off.
+            tabindex: "0",
           }),
           EditorView.updateListener.of((update) => {
             if (update.selectionSet || update.docChanged) publishSelection(update.view);
@@ -461,7 +464,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     // Translation has a single window-level reveal. Starting per-line
     // motion here would compete with it and animate every partial widget.
     if (!host || translationVisible) return;
-    let intro: { kill(): void } | null = null;
+    let intro: ReturnType<typeof playEditorIntro> | null = null;
     let stopObserving: () => void = () => undefined;
     const frame = requestAnimationFrame(() => {
       if (!host.isConnected) return;
@@ -472,7 +475,9 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
     });
     return () => {
       cancelAnimationFrame(frame);
-      intro?.kill();
+      // Editing can reuse a card while its reading-mode entrance is running.
+      // Restore its position before CodeMirror places the editable caret.
+      intro?.revert();
       stopObserving();
     };
   }, [performanceMode, viewMode, translationVisible]);
@@ -520,7 +525,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
         : {}),
       effects: EditorView.scrollIntoView(position, {
         y: "start",
-        yMargin: 24,
+        yMargin: OUTLINE_SCROLL_INSET,
       }),
     });
     if (viewMode === "editing") view.focus();

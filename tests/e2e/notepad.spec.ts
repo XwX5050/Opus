@@ -32,6 +32,8 @@ const sessionWith = (...paths: string[]): E2eFixtureSpec["session"] => ({
 });
 
 const editorContent = (page: Page) => page.locator(".cm-content");
+const viewModeToggle = (page: Page) =>
+  page.locator(".editor-area .document-view-actions .view-mode-toggle");
 
 /**
  * Browser-shell tests run on macOS CI but also on Linux. CodeMirror's `Mod-`
@@ -466,8 +468,7 @@ test("clicking a reading-mode Markdown table body cell enters editing and saves 
   const bodyCell = markdownTableCell(page, 2);
   await expect(table).toBeVisible();
 
-  await page.getByRole("button", { name: "展开右侧栏" }).click();
-  await page.getByRole("button", { name: "编辑模式" }).click();
+  await viewModeToggle(page).click();
   await expect(host).toHaveAttribute("data-view-mode", "reading");
   await expect(bodyCell).not.toHaveAttribute("contenteditable");
 
@@ -669,8 +670,7 @@ test("navigates, appends, undoes, redoes, saves, and reads a Markdown table", as
   );
   expect(writes).toEqual([expected]);
 
-  await page.getByRole("button", { name: "展开右侧栏" }).click();
-  await page.getByRole("button", { name: "编辑模式" }).click();
+  await viewModeToggle(page).click();
   await expect(table).toBeVisible();
   await expect(page.getByRole("table", { name: "Markdown 表格" })).toBeVisible();
   await expect(table).not.toHaveAttribute("role");
@@ -693,7 +693,7 @@ test("navigates, appends, undoes, redoes, saves, and reads a Markdown table", as
   expect(await page.evaluate(() => window.__E2E_PORT__?.writes.length ?? 0))
     .toBe(1);
 
-  await page.getByRole("button", { name: "阅读模式" }).click();
+  await viewModeToggle(page).click();
   await expect(table).toHaveAttribute("role", "grid");
   await expect(markdownTableCell(page, 2)).toHaveAttribute("role", "gridcell");
   await expect(markdownTableCell(page, 2))
@@ -721,12 +721,13 @@ test("switches between editing and reading modes", async ({
   const content = editorContent(page);
   await content.waitFor();
   const host = page.locator(".markdown-editor");
-  // The view-mode toggles exist only while the outline panel is open.
-  await page.getByRole("button", { name: "展开右侧栏" }).click();
-  const toggle = page.getByRole("button", { name: "编辑模式" });
+  const toggle = viewModeToggle(page);
+  await expect(page.getByRole("button", { name: "展开右侧栏" })).toHaveAttribute("aria-expanded", "false");
 
   // Editing (default): live preview hides markers while the cursor is away.
   await expect(host).toHaveAttribute("data-view-mode", "editing");
+  await expect(toggle).toHaveAccessibleName("编辑模式");
+  await expect(toggle).toHaveAttribute("title", "切换到阅读模式");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".cm-live-preview-strong")).toBeVisible();
   await expect(content).not.toContainText("**");
@@ -734,9 +735,10 @@ test("switches between editing and reading modes", async ({
   // Reading: fully rendered, markers never revealed, typing is rejected.
   await toggle.click();
   await expect(host).toHaveAttribute("data-view-mode", "reading");
-  await expect(
-    page.getByRole("button", { name: "阅读模式" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveAccessibleName("阅读模式");
+  await expect(toggle).toHaveAttribute("title", "切换到编辑模式");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: "视图状态" })).toHaveCount(0);
   await expect(content).toHaveAttribute("contenteditable", "false");
   await expect(page.locator(".cm-live-preview-strong")).toBeVisible();
   await expect(page.locator(".katex").first()).toBeVisible();
@@ -747,7 +749,7 @@ test("switches between editing and reading modes", async ({
   await expect(content).not.toContainText("x");
 
   // Back to editing: editable again.
-  await page.getByRole("button", { name: "阅读模式" }).click();
+  await toggle.click();
   await expect(host).toHaveAttribute("data-view-mode", "editing");
   await expect(content).toHaveAttribute("contenteditable", "true");
   // Park the cursor in the first line, away from the strong node — a cursor
@@ -853,12 +855,9 @@ test("opens, navigates, collapses, and resizes the document outline", async ({
   await outlineToggle.click();
   const outline = page.getByRole("complementary", { name: "大纲侧栏" });
   await expect(outline).toBeVisible();
-  // The view-mode/translation toggles live in the header beside the
-  // right-sidebar toggle and render only while the outline is open.
-  const modeToggle = page.getByRole("button", { name: "编辑模式" });
-  await expect(modeToggle).toBeVisible();
+  await expect(viewModeToggle(page)).toBeVisible();
   await expect(page.locator(".app-header .view-mode-toggle")).toHaveCount(0);
-  await expect(outline.locator(".view-mode-toggle")).toBeVisible();
+  await expect(outline.locator(".view-mode-toggle")).toHaveCount(0);
   await expect(page.locator(".app-header .right-sidebar-toggle")).toBeVisible();
   await expect(outline).toHaveCSS("width", "336px");
   await expect(outline).toHaveCSS("border-top-left-radius", "0px");
@@ -879,15 +878,17 @@ test("opens, navigates, collapses, and resizes the document outline", async ({
   await outline.getByRole("treeitem", { name: "第一节" }).click();
   await expect(editorContent(page)).toBeFocused();
 
-  await outline.getByRole("button", { name: "全部折叠" }).click();
+  const tools = outline.getByRole("toolbar", { name: "大纲工具" });
+  await tools.hover();
+  await tools.getByRole("button", { name: "全部折叠" }).click();
   await expect(outline.getByRole("treeitem", { name: "第一节" })).toHaveCount(0);
   await expect(outline.getByRole("treeitem", { name: "第二节" })).toHaveCount(0);
-  const expandAllButton = outline.getByRole("button", { name: "全部展开" });
+  const expandAllButton = tools.getByRole("button", { name: "全部展开" });
   await expect(expandAllButton).toBeEnabled();
 
   await expandAllButton.click();
   await expect(outline.getByRole("treeitem", { name: "第一节" })).toBeVisible();
-  await outline.getByRole("button", { name: "全部折叠" }).click();
+  await tools.getByRole("button", { name: "全部折叠" }).click();
   await expect(outline.getByRole("treeitem", { name: "第一节" })).toHaveCount(0);
 
   await outline.getByRole("button", { name: "展开 第二章" }).click();
@@ -905,6 +906,7 @@ test("opens, navigates, collapses, and resizes the document outline", async ({
   await page.getByRole("button", { name: "收起右侧栏" }).click();
   await expect(outlineToggle).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#app-outline")).toHaveAttribute("inert", "");
+  await expect(viewModeToggle(page)).toBeVisible();
 
   await page.reload();
   await expect(page.getByRole("button", { name: "展开右侧栏" })).toHaveAttribute(

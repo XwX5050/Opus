@@ -12,11 +12,12 @@ export type ContextMenuItem =
       disabled?: boolean;
       danger?: boolean;
       onSelect: () => void;
+      onShiftSelect?: () => void;
     }
   | { type: "separator" };
 
 export interface ContextMenuProps {
-  position: { x: number; y: number };
+  position: { x: number; y: number; alignEnd?: boolean };
   items: ReadonlyArray<ContextMenuItem>;
   onClose: () => void;
 }
@@ -70,6 +71,8 @@ const restoreSelectionRange = (saved: Range) => {
 export default function ContextMenu({ position, items, onClose }: ContextMenuProps) {
   const rootRef = useRef<HTMLUListElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // Initial focus enables Enter without painting an extra pointer target.
+  const [keyboard, setKeyboard] = useState(false);
   const [placement, setPlacement] = useState<CSSProperties>(() => ({
     position: "fixed",
     left: position.x,
@@ -104,12 +107,13 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     if (range) restoreSelectionRange(range);
   };
 
-  const selectItem = (index: number) => {
+  const selectItem = (index: number, shiftKey: boolean) => {
     const item = items[index];
     if (!item || !isActionItem(item) || item.disabled) return;
     activatedRef.current = true;
     restoreFocusAndSelection();
-    item.onSelect();
+    if (shiftKey && item.onShiftSelect) item.onShiftSelect();
+    else item.onSelect();
     onClose();
   };
 
@@ -122,7 +126,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     const rect = root.getBoundingClientRect();
     const { innerWidth, innerHeight } = window;
     let { x, y } = position;
-    if (x + rect.width > innerWidth) x = Math.max(0, x - rect.width);
+    if (position.alignEnd || x + rect.width > innerWidth) x = Math.max(0, x - rect.width);
     if (y + rect.height > innerHeight) y = Math.max(0, y - rect.height);
     setPlacement({ position: "fixed", left: x, top: y });
     // Position is fixed for the menu's lifetime; measure on open only.
@@ -189,6 +193,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
       return;
     }
     if (enabledIndices.length === 0) return;
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) setKeyboard(true);
     const focusedIndex = itemRefs.current.findIndex(
       (element) => element === document.activeElement,
     );
@@ -218,12 +223,15 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (focusedIndex >= 0) selectItem(focusedIndex);
+      if (focusedIndex >= 0) selectItem(focusedIndex, event.shiftKey);
     }
   };
 
   return createPortal(
-    <ul ref={rootRef} role="menu" className="context-menu" style={placement} onKeyDown={onKeyDown}>
+    <ul ref={rootRef} role="menu" className="context-menu context-popup"
+      data-keyboard={keyboard} style={placement} onKeyDown={onKeyDown}
+      onPointerMove={() => { if (keyboard) setKeyboard(false); }}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
       {items.map((item, index) =>
         isSeparator(item) ? (
           <li key={`separator-${index}`} role="separator" className="context-menu-separator" />
@@ -239,7 +247,12 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
               aria-disabled={item.disabled ?? false}
               disabled={item.disabled}
               tabIndex={-1}
-              onClick={() => selectItem(index)}
+              onPointerMove={event => {
+                if (event.pointerType === "mouse" && document.activeElement !== event.currentTarget) {
+                  event.currentTarget.focus({ preventScroll: true });
+                }
+              }}
+              onClick={event => selectItem(index, event.shiftKey)}
             >
               {item.label}
               {item.shortcut !== undefined && (

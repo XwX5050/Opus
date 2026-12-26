@@ -39,6 +39,7 @@
   --radius-small: 4px;
   --radius-medium: 8px;
   --radius-large: 12px;
+  --radius-floating: 22px;
   --radius-panel: 32px;
   --radius-pill: 999px;
 
@@ -88,10 +89,15 @@
   --composer-focus-shadow: 0 1px 4px rgba(0, 0, 0, 0.19), 0 5px 18px rgba(0, 0, 0, 0.22);
   --fast-ink: #ffffff;
   --surface: #292929;
+  --menu-glass: rgba(41, 42, 46, 0.55);
+  --menu-glass-edge: rgba(255, 255, 255, 0.14);
+  --menu-glass-sheen: rgba(255, 255, 255, 0.055);
+  --menu-glass-hover: rgba(255, 255, 255, 0.105);
+  --menu-glass-shadow: 0 2px 5px rgba(0, 0, 0, 0.16), 0 13px 34px rgba(0, 0, 0, 0.34);
   /* Panels (sidebars, activity rail, top bar): a clearly separated lighter
      charcoal tone above the recessed canvas, without gradients. */
   --surface-panel: #212121;
-  /* Code blocks and inline code: one quiet step above the canvas, never a card. */
+  /* Inline code, nested code and slide code surfaces. */
   --surface-code: #191a1e;
   --table-header-rule: rgba(255, 255, 255, 0.16);
   --surface-hover: #303030;
@@ -161,6 +167,11 @@
   --composer-focus-shadow: 0 1px 4px rgba(0, 0, 0, 0.04), 0 5px 18px rgba(0, 0, 0, 0.06);
   --fast-ink: #000000;
   --surface: #f5f5f5;
+  --menu-glass: rgba(251, 251, 253, 0.52);
+  --menu-glass-edge: rgba(0, 0, 0, 0.095);
+  --menu-glass-sheen: rgba(255, 255, 255, 0.6);
+  --menu-glass-hover: rgba(0, 0, 0, 0.075);
+  --menu-glass-shadow: 0 2px 5px rgba(0, 0, 0, 0.055), 0 12px 32px rgba(0, 0, 0, 0.14);
   /* Panels (sidebars): flat tone, one step below the white canvas. */
   --surface-panel: #f7f7f7;
   --surface-code: #f7f7f9;

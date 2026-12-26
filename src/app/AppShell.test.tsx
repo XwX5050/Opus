@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClipboardImageInput, DirectoryEntry, DocumentPort, SavedFile, WorkspaceRoot } from "../document/DocumentPort";
@@ -149,6 +150,8 @@ class InspectablePort implements DocumentPort {
 }
 
 const editor = () => screen.getByRole("textbox", { name: "Markdown 编辑器" });
+const rightSidebarActions = () =>
+  within(screen.getByRole("banner", { name: "应用标题栏" })).getByRole("group", { name: "右侧栏工具" });
 const tableCell = (index: number) => {
   const cell = document.querySelector<HTMLElement>(
     `.md-table [data-cell-index="${index}"]`,
@@ -181,6 +184,9 @@ describe("AppShell", () => {
     expect(screen.getByRole("button", { name: "打开文件" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "另存为…" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "展开右侧栏" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "更多文档操作" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(阅读|编辑)模式$/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("右侧栏工具")).not.toBeInTheDocument();
   });
 
   it("inserts image files dropped on the window into the active editor", async () => {
@@ -207,7 +213,7 @@ describe("AppShell", () => {
     expect(subscribeToImageDrops).toHaveBeenCalledOnce();
   });
 
-  it("defaults to editing and toggles view modes through the header icon button in the same editor", async () => {
+  it("switches modes in the same editor with the right sidebar closed", async () => {
     const user = userEvent.setup();
     render(
       <AppShell
@@ -217,7 +223,6 @@ describe("AppShell", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: "打开文件" }));
-    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     const view = EditorView.findFromDOM(editor());
     if (!view) throw new Error("EditorView not found");
     view.dispatch({ selection: { anchor: view.state.doc.length } });
@@ -226,6 +231,8 @@ describe("AppShell", () => {
     const toggle = screen.getByRole("button", { name: "编辑模式" });
     const sidebarToggle = screen.getByRole("button", { name: "收起侧栏" });
 
+    expect(toggle).toHaveClass("view-mode-toggle");
+    expect(toggle.closest(".editor-area .document-view-actions")).not.toBeNull();
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(toggle.querySelector("svg")).toHaveAttribute("width", "20");
     expect(toggle.querySelector("svg")).toHaveAttribute("height", "20");
@@ -250,6 +257,7 @@ describe("AppShell", () => {
     expect(view.state.selection.eq(selection)).toBe(true);
     expect(editor()).toHaveAttribute("contenteditable", "true");
     expect(root.querySelector(".cm-live-preview-strong")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "展开右侧栏", expanded: false })).toBeVisible();
   });
 
   it("enters editing and focuses a clicked reading-mode table cell without writing", async () => {
@@ -359,11 +367,11 @@ describe("AppShell", () => {
     render(<AppShell port={port} fileActionsInHeader={false} />);
 
     const toggle = await screen.findByRole("button", { name: "展开右侧栏" });
-    // Both toggles live in the header; the view-mode/translation controls
-    // render only while the outline panel is open.
     expect(toggle.closest(".app-header")).not.toBeNull();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).toHaveAttribute("aria-controls", "app-outline");
+    expect(screen.queryByLabelText("右侧栏工具")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
 
     const outline = document.getElementById("app-outline");
     expect(outline).not.toBeNull();
@@ -373,14 +381,16 @@ describe("AppShell", () => {
     expect(outline?.parentElement).toHaveStyle({ width: "0px" });
 
     await userEvent.click(toggle);
-    const mode = screen.getByRole("button", { name: "编辑模式" });
-    expect(mode.closest(".outline-sidebar")).not.toBeNull();
+    const actions = rightSidebarActions();
+    expect(actions).toHaveClass("right-sidebar-actions");
+    expect(actions).toAppearBefore(toggle);
     expect(screen.getByRole("complementary", { name: "大纲侧栏" })).toBeVisible();
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(outline?.parentElement).toHaveStyle({ width: "340px" });
 
     await userEvent.click(screen.getByRole("button", { name: "收起右侧栏" }));
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("右侧栏工具")).not.toBeInTheDocument();
     expect(document.getElementById("app-outline")).toBe(outline);
     expect(outline).toHaveAttribute("inert");
   });
@@ -669,7 +679,7 @@ describe("AppShell", () => {
     expect(currentMode()).toBe("阅读模式");
   });
 
-  it("view/translation toggles hide with the outline panel but keep state", async () => {
+  it("keeps the document mode when the right sidebar tools disappear and return", async () => {
     const user = userEvent.setup();
     render(
       <AppShell port={new InspectablePort([file("/notes/a.md", "**world** rest")])} />,
@@ -679,29 +689,23 @@ describe("AppShell", () => {
     const header = screen.getByRole("banner", { name: "应用标题栏" });
     const outline = screen.getByRole("complementary", { name: "大纲侧栏" });
     expect(within(header).queryByRole("button", { name: "编辑模式" })).toBeNull();
-    expect(within(outline).getByRole("button", { name: "编辑模式" })).toBeVisible();
-    expect(within(outline).getByRole("button", { name: "翻译文档" })).toBeVisible();
-    expect(within(outline).getByRole("button", { name: "演示模式" })).toBeVisible();
+    expect(within(outline).queryAllByRole("button", { name: /^(编辑模式|翻译文档|演示模式)$/ })).toHaveLength(0);
+    const tools = within(rightSidebarActions());
+    expect(tools.getByRole("button", { name: "翻译文档" })).toBeVisible();
+    expect(tools.getByRole("button", { name: "演示模式" })).toBeVisible();
 
-    // Reading mode is per-tab state, not a property of the button's presence.
     await user.click(screen.getByRole("button", { name: "编辑模式" }));
     expect(screen.getByRole("button", { name: "阅读模式" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
 
-    // Closing the outline removes the toolbar toggles from the interactive
-    // tree; reading mode stays visible as the compact status chip above the
-    // editor, which is how the state is exited or the outline reopened.
     await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
-    const readingChip = screen.getByRole("button", {
-      name: "阅读模式，打开大纲",
-    });
-    expect(readingChip).toHaveAttribute("title", "展开大纲");
-    expect(screen.getByRole("group", { name: "视图状态" })).toContainElement(
-      readingChip,
-    );
+    expect(screen.getByRole("button", { name: "阅读模式", pressed: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "更多文档操作" })).toBeVisible();
+    expect(screen.queryByRole("group", { name: "视图状态" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "翻译文档" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "演示模式" })).not.toBeInTheDocument();
 
     // Reopening restores them with the per-tab state intact.
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
@@ -709,10 +713,10 @@ describe("AppShell", () => {
       "aria-pressed",
       "true",
     );
-    expect(screen.getByRole("button", { name: "翻译文档" })).toBeInTheDocument();
+    expect(within(rightSidebarActions()).getByRole("button", { name: "翻译文档" })).toBeVisible();
   });
 
-  it("hides the toggles when the outline is closed", async () => {
+  it("groups the mode and more buttons in the editor before opening the right sidebar", async () => {
     const user = userEvent.setup();
     render(
       <AppShell port={new InspectablePort([file("/notes/a.md", "body")])} />,
@@ -720,12 +724,45 @@ describe("AppShell", () => {
     await user.click(screen.getByRole("button", { name: "打开文件" }));
     await screen.findByRole("tab", { name: /a\.md/ });
 
-    // The right-sidebar toggle is always available; the view-mode and
-    // translation toggles exist only while the outline panel is open.
     expect(screen.getByRole("button", { name: "展开右侧栏" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "编辑模式" })).not.toBeInTheDocument();
+    const actions = document.querySelector<HTMLElement>(".editor-area .document-view-actions");
+    expect(actions).toBeVisible();
+    const mode = screen.getByRole("button", { name: "编辑模式", pressed: false });
+    const more = screen.getByRole("button", { name: "更多文档操作" });
+    expect(actions).toContainElement(mode);
+    expect(actions).toContainElement(more);
+    expect(mode).toAppearBefore(more);
     expect(screen.queryByRole("button", { name: "阅读模式" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "翻译文档" })).not.toBeInTheDocument();
+  });
+
+  it("switches the right sidebar between outline and assistant from the titlebar", async () => {
+    const user = userEvent.setup();
+    render(<AppShell port={new InspectablePort([file("/notes/a.md", "# Alpha")])} />);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    const rail = within(screen.getByRole("navigation", { name: "活动栏" }));
+    const tools = () => within(rightSidebarActions());
+
+    expect(tools().getByRole("button", { name: "大纲", pressed: true })).toBeVisible();
+    expect(rail.getByRole("button", { name: "AI 助手", pressed: false })).toBeVisible();
+    await user.click(tools().getByRole("button", { name: "AI 助手", pressed: false }));
+
+    const assistant = await screen.findByRole("region", { name: "文档助手" }, { timeout: 3000 });
+    expect(within(assistant).getByRole("heading", { name: "AI 助手" })).toBeVisible();
+    expect(within(assistant).queryByRole("button", { name: "大纲" })).not.toBeInTheDocument();
+    expect(tools().getByRole("button", { name: "AI 助手", pressed: true })).toBeVisible();
+    expect(rail.getByRole("button", { name: "AI 助手", pressed: true })).toBeVisible();
+    expect(tools().getByRole("button", { name: "翻译文档" })).toBeVisible();
+    expect(tools().getByRole("button", { name: "演示模式" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "更多文档操作" })).toBeVisible();
+
+    await user.click(tools().getByRole("button", { name: "大纲", pressed: false }));
+    expect(await screen.findByRole("treeitem", { name: "Alpha" })).toBeVisible();
+    expect(tools().getByRole("button", { name: "大纲", pressed: true })).toBeVisible();
+    expect(tools().getByRole("button", { name: "AI 助手", pressed: false })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "文档助手" })).not.toBeInTheDocument();
   });
 
   it("opens two files as tabs and focuses an equivalent path instead of duplicating it", async () => {
@@ -2190,10 +2227,10 @@ describe("AppShell conflict and save-failure dialogs", () => {
       expect(within(screen.getByRole("complementary", { name: "侧栏" })).getByRole("button", { name: "设置" })).toBeVisible();
       expect(within(rail).getByRole("button", { name: "打开快速切换" })).toBeVisible();
       expect(within(rail).getByRole("button", { name: "AI 助手" })).toBeVisible();
-      // The view-mode/translation toggles live in the outline and only
-      // render while the outline panel is open.
-      await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
       expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
+      expect(within(header).queryByRole("button", { name: "翻译文档" })).toBeNull();
+      await user.click(within(header).getByRole("button", { name: "展开右侧栏" }));
+      expect(within(header).getByRole("button", { name: "翻译文档" })).toBeVisible();
     });
   });
 });
@@ -2201,6 +2238,9 @@ describe("AppShell conflict and save-failure dialogs", () => {
 describe("AppShell document translation", () => {
   const translateFile = (path: string, text = "saved"): OpenedFile =>
     file(path, text);
+  const progressStatus = () =>
+    within(screen.getByRole("dialog", { name: "翻译进度" })).getByRole("status");
+  const documentPanel = () => within(screen.getByRole("tabpanel"));
 
   // A configured key so translation starts: the endpoint+model below match no
   // preset, so the settings address the "custom" slot — which is where the
@@ -2240,24 +2280,26 @@ describe("AppShell document translation", () => {
     await user.click(screen.getByRole("button", { name: "打开文件" }));
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
 
-    const translate = screen.getByRole("button", { name: "翻译文档" });
+    const translate = within(rightSidebarActions()).getByRole("button", { name: "翻译文档" });
     expect(translate).toHaveAttribute("aria-pressed", "false");
     await user.click(translate);
 
     // In flight: the toolbar offers cancellation and the banner shows progress.
-    expect(screen.getByRole("button", { name: "取消翻译" })).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("正在翻译…");
+    expect(within(rightSidebarActions()).getByRole("button", { name: "取消翻译" })).toBeVisible();
+    expect(progressStatus()).toHaveTextContent("正在翻译…");
 
     act(() => resolveTranslation(["ｈｅｌｌｏ ｗｏｒｌｄ"]));
-    const showOriginal = await screen.findByRole("button", { name: "显示原文" });
+    const showOriginal = await within(rightSidebarActions()).findByRole("button", { name: "显示原文" });
     expect(showOriginal).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "阅读模式", pressed: true })).toBeDisabled();
     expect(editor()).toHaveTextContent("ｈｅｌｌｏ ｗｏｒｌｄ");
     expect(editor()).toHaveAttribute("contenteditable", "false");
 
     // Hide: the original text is restored untouched and editing resumes.
     await user.click(showOriginal);
-    const showTranslation = screen.getByRole("button", { name: "显示译文" });
+    const showTranslation = within(rightSidebarActions()).getByRole("button", { name: "显示译文" });
     expect(showTranslation).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "编辑模式", pressed: false })).toBeEnabled();
     expect(editor()).toHaveTextContent("hello world");
     expect(editor()).not.toHaveTextContent("ｈｅｌｌｏ ｗｏｒｌｄ");
     expect(editor()).toHaveAttribute("contenteditable", "true");
@@ -2303,8 +2345,8 @@ describe("AppShell document translation", () => {
     expect(pending).toHaveLength(2);
     expect(pending[0].segments).toHaveLength(8);
     expect(pending[1].segments).toHaveLength(8);
-    expect(screen.getByRole("status")).toHaveTextContent("正在翻译…");
-    expect(screen.getByRole("status")).not.toHaveTextContent("(");
+    expect(progressStatus()).toHaveTextContent("正在翻译…");
+    expect(progressStatus()).not.toHaveTextContent("(");
 
     // With progress covering the window, the editor stays on the original
     // instead of repainting an invisible partial for every batch.
@@ -2312,7 +2354,7 @@ describe("AppShell document translation", () => {
       pending[0].resolve(pending[0].segments.map(pseudoTranslate));
     });
     await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("正在翻译… (8/16)"),
+      expect(progressStatus()).toHaveTextContent("正在翻译… (8/16)"),
     );
     expect(editor()).not.toHaveTextContent("ｘ");
     expect(editor()).toHaveAttribute("contenteditable", "false");
@@ -2343,11 +2385,12 @@ describe("AppShell document translation", () => {
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     await user.click(screen.getByRole("button", { name: "翻译文档" }));
 
-    const banner = screen.getByRole("status");
+    const banner = progressStatus();
     expect(banner).toHaveTextContent("正在翻译…");
     await user.click(within(banner).getByRole("button", { name: "取消" }));
 
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "翻译进度" })).not.toBeInTheDocument();
+    expect(documentPanel().queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "翻译文档" })).toBeInTheDocument();
     expect(editor()).toHaveTextContent("hello world");
   });
@@ -2371,14 +2414,13 @@ describe("AppShell document translation", () => {
     await user.click(screen.getByRole("button", { name: "翻译文档" }));
 
     // The two automatic retries (300ms + 900ms backoff) must elapse before the
-    // run fails and the error banner replaces the translating one. Poll on
-    // the banner text: the phase-dependent banners share the status role.
+    // run fails and the editor displays the error banner.
     await waitFor(
       () =>
-        expect(screen.getByRole("status")).toHaveTextContent("翻译失败：boom"),
+        expect(documentPanel().getByRole("status")).toHaveTextContent("翻译失败：boom"),
       { timeout: 5000 },
     );
-    const banner = screen.getByRole("status");
+    const banner = documentPanel().getByRole("status");
     expect(screen.getByRole("button", { name: "翻译文档" })).toBeInTheDocument();
 
     await user.click(within(banner).getByRole("button", { name: "重试" }));
@@ -2400,10 +2442,10 @@ describe("AppShell document translation", () => {
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     await user.click(screen.getByRole("button", { name: "翻译文档" }));
 
-    const banner = await screen.findByRole("status");
+    const banner = await documentPanel().findByRole("status");
     expect(banner).toHaveTextContent("翻译失败：");
     await user.click(within(banner).getByRole("button", { name: "关闭翻译错误提示" }));
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(documentPanel().queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("asks the user to configure the API when no key is set", async () => {
@@ -2558,28 +2600,22 @@ describe("AppShell document translation", () => {
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     await user.click(screen.getByRole("button", { name: "编辑模式" }));
     await user.click(screen.getByRole("button", { name: "翻译文档" }));
-    expect(screen.getByRole("status")).toHaveTextContent("正在翻译…");
+    expect(progressStatus()).toHaveTextContent("正在翻译…");
 
-    // With the outline collapsed the state chip stays visible, but only the
-    // banner carries the cancel action.
+    // Until the translation finishes only the progress banner offers a cancel action.
     await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
-    const status = screen.getByRole("group", { name: "视图状态" });
-    expect(
-      within(status).getByRole("button", { name: "阅读模式，打开大纲" }),
-    ).toBeVisible();
-    expect(within(status).queryByRole("button", { name: "取消翻译" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "视图状态" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "阅读模式，打开大纲" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "取消" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "取消翻译" })).toBeNull();
 
     act(() => pending[0].resolve(["ｈｅｌｌｏ ｗｏｒｌｄ"]));
-    await waitFor(() =>
-      expect(
-        within(status).getByRole("button", { name: "显示原文" }),
-      ).toBeVisible(),
-    );
-    expect(
-      within(status).getByRole("button", { name: "正在查看译文，打开大纲" }),
-    ).toBeVisible();
+    const status = await screen.findByRole("group", { name: "视图状态" });
+    expect(within(status).getByRole("button", { name: "显示原文" })).toBeVisible();
+    await user.click(within(status).getByRole("button", { name: "正在查看译文，打开大纲" }));
+    expect(await screen.findByRole("complementary", { name: "大纲侧栏" })).toBeVisible();
+    expect(within(rightSidebarActions()).getByRole("button", { name: "显示原文" })).toBeVisible();
+    expect(screen.queryByRole("group", { name: "视图状态" })).not.toBeInTheDocument();
   });
 });
 
@@ -2658,47 +2694,133 @@ describe("AppShell context menus and document title", () => {
     return within(menu).getByRole("menuitem", { name: matcher });
   };
 
-  it("shows the editor context menu in editing mode and its read-only variant in reading mode", async () => {
+  it("shows selection-specific commands only when the note has a selection", async () => {
     const user = userEvent.setup();
-    render(
-      <AppShell port={new InspectablePort([file("/notes/menu.md", "body")])} />,
-    );
+    render(<AppShell port={new InspectablePort([file("/notes/menu.md", "body text")])} />);
     await user.click(screen.getByRole("button", { name: "打开文件" }));
-    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     const panel = screen.getByRole("tabpanel");
-
-    fireEvent.contextMenu(panel, { clientX: 120, clientY: 120 });
-    expect(menuItems()).toEqual([
-      "撤销",
-      "重做",
-      "剪切",
-      "复制",
-      "粘贴",
-      "全选",
-      "询问助手",
-      "切换到阅读模式",
-      "专注阅读",
-      "演示模式",
-    ]);
+    const open = () => fireEvent.contextMenu(panel, { clientX: 120, clientY: 120 });
+    const close = () => fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    const select = (from: number, to = from) => {
+      const view = EditorView.findFromDOM(editor())!;
+      act(() => view.dispatch({ selection: { anchor: from, head: to } }));
+    };
+    open();
+    expect(menuItems()).toEqual(["撤销", "粘贴", "全选", "添加书签", "翻译文档"]);
     expect(menuItem("撤销")).toBeEnabled();
-    expect(menuItem("复制")).toBeEnabled();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    close();
 
-    // Reading mode: editing commands are disabled, copy/select-all and the
-    // mode switch stay available.
+    select(0, 4);
+    open();
+    expect(menuItems()).toEqual(["撤销", "剪切", "复制", "粘贴", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"]);
+    close();
     await user.click(screen.getByRole("button", { name: "编辑模式" }));
-    fireEvent.contextMenu(panel, { clientX: 120, clientY: 120 });
-    expect(menuItem("撤销")).toBeDisabled();
-    expect(menuItem("剪切")).toBeDisabled();
-    expect(menuItem("复制")).toBeEnabled();
-    expect(menuItem("全选")).toBeEnabled();
+    open();
+    expect(menuItems()).toEqual(["复制", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"]);
+    close();
+    select(2);
+    open();
+    expect(menuItems()).toEqual(["全选", "添加书签", "翻译文档"]);
+    close();
+    await user.click(screen.getByRole("button", { name: "阅读模式" }));
+    expect(screen.getByRole("button", { name: "编辑模式" })).toHaveAttribute("aria-pressed", "false");
+  });
 
-    await user.click(menuItem("切换到编辑模式"));
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "编辑模式" }),
-    ).toHaveAttribute("aria-pressed", "false");
+  it("translates just a backwards selection in a floating window without changing the document", async () => {
+    const user = userEvent.setup();
+    const source = "Private 🌊 chosen text outside.";
+    const port = new InspectablePort([file("/notes/a.md", source)]);
+    port.translationKeySlots.add("custom");
+    const keyCheck = vi.spyOn(port, "hasTranslationKey");
+    const translate = vi.spyOn(port, "translateSegments");
+    render(<StrictMode><AppShell port={port} /></StrictMode>);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    const view = EditorView.findFromDOM(editor())!;
+    const head = source.indexOf("chosen");
+    const anchor = head + "chosen text".length;
+    act(() => view.dispatch({ selection: { anchor, head } }));
+    const original = view.state.doc;
+    fireEvent.contextMenu(screen.getByRole("tabpanel"));
+    expect(keyCheck).not.toHaveBeenCalled();
+    expect(translate).not.toHaveBeenCalled();
+    expect(menuItems()).not.toContain("翻译文档");
+    await user.click(menuItem("翻译所选内容"));
+    const dialog = await screen.findByRole("dialog", { name: "选区翻译" });
+    await within(dialog).findByText("ｃｈｏｓｅｎ ｔｅｘｔ");
+    expect(keyCheck).toHaveBeenCalledOnce();
+    expect(translate.mock.calls.map(([, texts]) => texts)).toEqual([["chosen text"]]);
+    expect(screen.queryByRole("dialog", { name: "翻译进度" })).not.toBeInTheDocument();
+    expect(view.state.doc).toBe(original);
+    expect(view.state.readOnly).toBe(false);
+    await user.keyboard("{Escape}");
+    expect(dialog).not.toBeInTheDocument();
+    expect(view.state.selection.main).toMatchObject({ anchor, head });
+    expect(port.writes).toEqual([]);
+  });
+
+  it("translates disjoint selections in order without the intervening text or an empty primary caret", async () => {
+    const user = userEvent.setup();
+    const source = "first PRIVATE second";
+    const port = new InspectablePort([file("/notes/a.md", source)]);
+    port.translationKeySlots.add("custom");
+    const translate = vi.spyOn(port, "translateSegments");
+    render(<AppShell port={port} />);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    const view = EditorView.findFromDOM(editor())!;
+    const selection = EditorSelection.create([
+      EditorSelection.range(0, 5),
+      EditorSelection.cursor(8),
+      EditorSelection.range(source.length, source.indexOf("second")),
+    ], 1);
+    act(() => view.dispatch({ selection }));
+    fireEvent.contextMenu(screen.getByRole("tabpanel"));
+    await user.click(menuItem("翻译所选内容"));
+    const popup = await screen.findByRole("dialog", { name: "选区翻译" });
+    await within(popup).findByText("ｓｅｃｏｎｄ");
+    expect(within(popup).getByText("ｆｉｒｓｔ")).toBeVisible();
+    expect(translate.mock.calls.flatMap(([, chunks]) => chunks.map(s => s.trim()))).toEqual(["first", "second"]);
+    expect(view.state.selection.eq(selection)).toBe(true);
+  });
+
+  it("invalidates a selection translation during key lookup when the source revision changes", async () => {
+    const user = userEvent.setup();
+    const port = new InspectablePort([file("/notes/a.md", "one two three")]);
+    const lookup = deferred<boolean>();
+    const keyCheck = vi.spyOn(port, "hasTranslationKey").mockReturnValue(lookup.promise);
+    const translate = vi.spyOn(port, "translateSegments");
+    render(<AppShell port={port} />);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    const view = EditorView.findFromDOM(editor())!;
+    act(() => view.dispatch({ selection: { anchor: 4, head: 7 } }));
+    fireEvent.contextMenu(screen.getByRole("tabpanel"));
+    await user.click(menuItem("翻译所选内容"));
+    await waitFor(() => expect(keyCheck).toHaveBeenCalledOnce());
+    expect(screen.getByRole("dialog", { name: "选区翻译" })).toBeVisible();
+    act(() => view.dispatch({ changes: { from: 4, to: 7, insert: "six" } }));
+    expect(screen.queryByRole("dialog", { name: "选区翻译" })).toBeNull();
+    await act(async () => lookup.resolve(true));
+    expect(translate).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("one six three");
+  });
+
+  it("does not turn a stale or blank selection into a whole-document request", async () => {
+    const user = userEvent.setup();
+    const port = new InspectablePort([file("/notes/a.md", "one   two")]);
+    port.translationKeySlots.add("custom");
+    const translate = vi.spyOn(port, "translateSegments");
+    render(<AppShell port={port} />);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    const view = EditorView.findFromDOM(editor())!;
+    act(() => view.dispatch({ selection: { anchor: 3, head: 6 } }));
+    fireEvent.contextMenu(screen.getByRole("tabpanel"));
+    expect(menuItem("翻译所选内容")).toBeDisabled();
+    await user.keyboard("{Escape}");
+    act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }));
+    fireEvent.contextMenu(screen.getByRole("tabpanel"));
+    act(() => view.dispatch({ changes: { from: 0, to: 3, insert: "six" } }));
+    await user.click(menuItem("翻译所选内容"));
+    expect(translate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "选区翻译" })).toBeNull();
   });
 
   it("copies a table cell DOM selection through the editor menu without touching CodeMirror", async () => {
@@ -2791,6 +2913,7 @@ describe("AppShell context menus and document title", () => {
         clientX: 120,
         clientY: 120,
       });
+      expect(menuItems()).toEqual(["撤销", "粘贴", "全选", "添加书签", "翻译文档"]);
       await user.click(menuItem("粘贴"));
       await waitFor(() => expect(cell.textContent).toBe("AXYda"));
       const view = EditorView.findFromDOM(editor());
@@ -2818,6 +2941,42 @@ describe("AppShell context menus and document title", () => {
     await user.click(menuItem("新建"));
     expect(await screen.findByRole("tab", { name: /未命名/ })).toBeVisible();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("adds translation and presentation only to the active note's more menu", async () => {
+    const user = userEvent.setup();
+    const port = new InspectablePort([file("/notes/a.md"), file("/notes/b.md")]);
+    render(<AppShell port={port} />);
+    await user.click(screen.getByRole("button", { name: "打开文件" }));
+    const first = await screen.findByRole("tab", { name: "a.md" });
+    await user.click(first);
+    act(() => replaceEditorText("edited alpha"));
+    fireEvent.contextMenu(first, { clientX: 100, clientY: 100 });
+    const tabActions = menuItems();
+    expect(tabActions).toEqual(["重命名", "保存", "加入书签", "关闭标签"]);
+    await user.keyboard("{Escape}");
+
+    const more = screen.getByRole("button", { name: "更多文档操作" });
+    expect(more).toHaveAttribute("aria-haspopup", "menu");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(menuItems()).toEqual(["重命名", "保存", "加入书签", "翻译文档", "演示模式", "关闭标签"]);
+    expect(menuItem("保存")).toBeEnabled();
+    await user.click(menuItem("保存"));
+    await waitFor(() => expect(port.writes).toHaveLength(1));
+    expect(port.writes[0]).toMatchObject({ targetPath: "/notes/a.md", text: "edited alpha" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(more).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(screen.getByRole("tab", { name: "b.md" }));
+    await user.click(screen.getByRole("button", { name: "更多文档操作" }));
+    expect(menuItem("保存")).toBeDisabled();
+    await user.click(menuItem("关闭标签"));
+    expect(screen.queryByRole("tab", { name: "b.md" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "a.md", selected: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "展开右侧栏" })).toBeVisible();
   });
 
   it("offers rename, save, bookmark and close on a saved tab and enables save when dirty", async () => {
@@ -3252,37 +3411,40 @@ describe("AppShell window layout and scrolling title", () => {
     ).not.toHaveAttribute("aria-current");
   });
 
-  it("shows the reading state and a way out while the outline is collapsed", async () => {
+  it("exits reading from the document controls without a separate reading status bar", async () => {
     const user = userEvent.setup();
     await openDocument(user);
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
     await user.click(screen.getByRole("button", { name: "编辑模式" }));
     await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
 
-    const status = screen.getByRole("group", { name: "视图状态" });
-    expect(
-      within(status).getByRole("button", { name: "阅读模式，打开大纲" }),
-    ).toBeVisible();
-    await user.click(within(status).getByRole("button", { name: "返回编辑" }));
-
     expect(screen.queryByRole("group", { name: "视图状态" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "阅读模式，打开大纲" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "返回编辑" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "阅读模式", pressed: true }));
+    expect(screen.getByRole("button", { name: "编辑模式", pressed: false })).toBeVisible();
+    expect(screen.getByRole("button", { name: "展开右侧栏" })).toBeVisible();
     expect(editor()).toHaveAttribute("contenteditable", "true");
   });
 
-  it("opens the outline from the collapsed state chip", async () => {
+  it("filters the active document's headings from the dedicated outline toolbar", async () => {
     const user = userEvent.setup();
     await openDocument(user);
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
-    await user.click(screen.getByRole("button", { name: "编辑模式" }));
-    await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
+    const outline = within(screen.getByRole("complementary", { name: "大纲侧栏" }));
+    await outline.findByRole("treeitem", { name: "Beta" });
+    const toolbar = within(outline.getByRole("toolbar", { name: "大纲工具" }));
+    expect(toolbar.getAllByRole("button")).toHaveLength(3);
+    expect(toolbar.getByRole("button", { name: "自动滚动至当前章节" })).toBeVisible();
+    expect(toolbar.getByRole("button", { name: "全部折叠" })).toBeEnabled();
 
-    await user.click(
-      screen.getByRole("button", { name: "阅读模式，打开大纲" }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "收起右侧栏" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "视图状态" })).not.toBeInTheDocument();
+    await user.click(toolbar.getByRole("button", { name: "筛选" }));
+    const filter = outline.getByRole("searchbox", { name: "筛选大纲" });
+    await user.type(filter, "No matching heading");
+    expect(outline.queryByRole("treeitem", { name: "Beta" })).not.toBeInTheDocument();
+    expect(editor()).toHaveTextContent("Beta");
+    await user.clear(filter);
+    expect(await outline.findByRole("treeitem", { name: "Beta" })).toBeVisible();
   });
 
   it("clamps a restored 600px explorer at 680px instead of crushing the editor", async () => {
@@ -3604,7 +3766,6 @@ describe("AppShell window layout and scrolling title", () => {
   it("switches the view-mode button label and icon to the mode a click will reach", async () => {
     const user = userEvent.setup();
     await openDocument(user);
-    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
 
     const editing = screen.getByRole("button", { name: "编辑模式" });
     expect(editing).toHaveAttribute("title", "切换到阅读模式");

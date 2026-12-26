@@ -12,18 +12,19 @@
 
 .assistant-panel svg { flex: none; }
 .assistant-panel :is(h3, h4, p, pre, ol, ul, blockquote) { margin: 0; }
-.assistant-panel .assistant-toolbar { flex-wrap: nowrap; }
-.assistant-toolbar .assistant-outline {
-  display: inline-flex;
+.assistant-toolbar {
+  display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-2);
-  margin-right: auto;
-  height: 34px;
-  padding: 0 9px;
-  background: transparent;
-  border: 0;
-  color: var(--text-secondary);
-  font-weight: 500;
+  gap: var(--space-1);
+  min-height: 48px;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+}
+.assistant-toolbar h2 {
+  margin: 0 auto 0 0;
+  color: var(--text-primary);
+  font-size: var(--font-ui-size-large);
+  font-weight: 600;
 }
 .assistant-feed, .assistant-history {
   flex: 1;
@@ -91,7 +92,7 @@
   display: flex;
   flex-direction: column;
   margin: var(--space-1) var(--chat-inset) var(--space-4);
-  border-radius: 22px;
+  border-radius: var(--radius-floating);
   background: var(--composer-surface);
   box-shadow: 0 0 0 1px var(--composer-edge), var(--composer-shadow);
   padding: var(--space-2);
@@ -364,7 +365,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.assistant-question, .assistant-partial, .assistant-diff, .assistant-markdown p { white-space: pre-wrap; }
+.assistant-question, .assistant-partial, .assistant-diff { white-space: pre-wrap; }
 /* The indicator occupies the first answer line. Only the letterforms
    change tone, so the first streamed word takes over in place. */
 .assistant-thinking {
@@ -479,40 +480,6 @@
 .assistant-review-actions { justify-content: flex-end; }
 .assistant-review-actions .assistant-apply { padding-inline: var(--space-3); background: var(--accent); color: var(--canvas); }
 .assistant-review-actions .assistant-apply:hover:not(:disabled) { background: var(--text-secondary); }
-
-.assistant-panel .assistant-markdown > * + * { margin-top: var(--space-3); }
-.assistant-markdown h4 { font-weight: 600; font-size: 1.08em; }
-.assistant-markdown :is(ul, ol) { padding-left: 1.5em; }
-.assistant-markdown li + li { margin-top: var(--space-1); }
-.assistant-markdown blockquote { padding-left: var(--space-3); border-left: 2px solid var(--text-muted); color: var(--text-secondary); }
-.assistant-markdown pre, .assistant-markdown .cm-live-preview-inline-code {
-  background: var(--surface-code);
-  border-radius: var(--radius-small);
-  font-family: ui-monospace, monospace;
-  font-size: .92em;
-  padding: 1px var(--space-1);
-}
-.assistant-markdown pre {
-  background: var(--canvas);
-  border: 1px solid var(--divider);
-  padding: var(--space-3);
-  border-radius: var(--radius-medium);
-  white-space: pre;
-}
-.assistant-markdown pre, .assistant-markdown .katex-display { overflow: auto; }
-.assistant-table .md-table { font-size: var(--font-ui-size); }
-.assistant-table[data-more-left] { --fade-left: var(--space-4); }
-.assistant-table[data-more-right] { --fade-right: var(--space-4); }
-.assistant-table:is([data-more-left], [data-more-right]) {
-  cursor: grab;
-  --edge-mask: linear-gradient(to right, transparent, black var(--fade-left, 0px),
-    black calc(100% - var(--fade-right, 0px)), transparent);
-  -webkit-mask-image: var(--edge-mask);
-  mask-image: var(--edge-mask);
-}
-.assistant-table:is([data-more-left], [data-more-right]):active { cursor: grabbing; }
-.assistant-markdown hr { border: 0; border-top: 1px solid var(--divider); }
-.assistant-markdown .katex { font-size: 1.06em; }
 
 @container (max-width: 350px) {
   .assistant-compose {
@@ -827,19 +794,3 @@
   .assistant-rich-field .cm-scroller { max-height: 90px; }
   .assistant-skills [role="listbox"] { max-height: 25vh; }
 }
-
-.assistant-code { position: relative; }
-.assistant-code-language {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-3);
-  max-width: calc(100% - var(--space-5));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  font: 500 var(--font-ui-size)/1.25 ui-monospace, monospace;
-  user-select: none;
-  pointer-events: none;
-}
-.assistant-code-language + pre { padding-top: 32px; }

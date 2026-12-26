@@ -1,4 +1,4 @@
-import { findClusterBreak, type EditorState, type Text } from "@codemirror/state";
+import { findClusterBreak, Text, type EditorState } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { reviewInstructions, type ReviewAction } from "./reply";
@@ -15,6 +15,25 @@ export interface Context extends Reference {
   doc: Text;
   from: number;
   to: number;
+}
+
+export interface TableQuote {
+  source: Text;
+  text: string;
+  from?: number;
+  to?: number;
+}
+
+/** A displayed cell may hide Markdown link targets and escaped delimiters.
+ * Keep the selected text read-only even when it maps exactly to the source. */
+export function captureTableQuote(quote: TableQuote, name: string, translated: boolean): Context {
+  const { source, text, from, to } = quote;
+  const exact = from !== undefined && to !== undefined && source.sliceString(from, to) === text;
+  const doc = exact ? source : Text.of(text.split("\n"));
+  return {
+    scope: "selection", name, text, translated, editable: false,
+    doc, from: exact ? from : 0, to: exact ? to : doc.length,
+  };
 }
 
 // Same bound as run_assistant. A JS string length is a lower bound only:

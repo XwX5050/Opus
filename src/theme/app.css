@@ -380,6 +380,62 @@ input[type="number"]::-webkit-inner-spin-button {
   color: var(--danger-strong);
 }
 
+/* Only the context menu uses glass. Sort and folder controls also use
+   the base menu class, but keep their solid surfaces and focus styles. */
+.context-popup {
+  min-width: 164px;
+  max-height: calc(100vh - var(--space-2));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  gap: 0;
+  border-radius: var(--radius-large);
+  border-color: var(--menu-glass-edge);
+  box-shadow: inset 0 1px 0 var(--menu-glass-sheen), var(--menu-glass-shadow);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .context-popup {
+    background: var(--menu-glass);
+    -webkit-backdrop-filter: blur(13px) saturate(180%);
+    backdrop-filter: blur(13px) saturate(180%);
+  }
+}
+
+.context-menu.context-popup .context-menu-item {
+  min-height: 30px;
+  gap: var(--space-3);
+  border-radius: var(--radius-medium);
+  background: transparent;
+  outline: none;
+  transition: none;
+}
+
+.context-popup[data-keyboard="false"] .context-menu-item:hover:not(:disabled),
+.context-popup[data-keyboard="true"] .context-menu-item:focus {
+  background: var(--menu-glass-hover);
+}
+
+.context-popup .context-menu-separator {
+  margin: var(--space-1) var(--space-2);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .context-popup {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  .context-popup[data-keyboard="true"] .context-menu-item:focus,
+  .context-popup[data-keyboard="false"] .context-menu-item:hover:not(:disabled) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 /* Header action controls are ghost buttons: quiet until hovered. */
 .app-header-actions > button {
   border-color: transparent;
@@ -448,29 +504,6 @@ input[type="number"]::-webkit-inner-spin-button {
 .icon-button[aria-pressed="true"] {
   background: var(--surface-active);
   color: var(--text-primary);
-}
-
-/* Document actions stay in the outline toolbar. */
-.outline-document-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-0-5);
-}
-
-.outline-toolbar .icon-button.translate-toggle[aria-pressed="true"],
-.outline-toolbar .icon-button.view-mode-toggle[aria-pressed="true"],
-.outline-toolbar .icon-button.presentation-toggle[aria-pressed="true"] {
-  background: var(--surface-active);
-  color: var(--text-primary);
-}
-
-.outline-toolbar .icon-button.translate-toggle[aria-pressed="true"]:hover,
-.outline-toolbar .icon-button.translate-toggle[aria-pressed="true"]:active,
-.outline-toolbar .icon-button.view-mode-toggle[aria-pressed="true"]:hover,
-.outline-toolbar .icon-button.view-mode-toggle[aria-pressed="true"]:active,
-.outline-toolbar .icon-button.presentation-toggle[aria-pressed="true"]:hover,
-.outline-toolbar .icon-button.presentation-toggle[aria-pressed="true"]:active {
-  background: var(--surface-active);
 }
 
 /* ---------- Windows caption controls + edge-resize hotzones ---------- */
@@ -1041,6 +1074,9 @@ body.sidebar-resizing * {
 }
 
 .outline-rail[data-collapsed="true"] {
+  /* The hidden panel keeps its preferred width. Keep it out of the shell's
+     scroll range when a focus or scrollIntoView request reveals a file. */
+  overflow: clip;
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
@@ -1056,63 +1092,6 @@ body.sidebar-resizing * {
   flex-direction: column;
   background: var(--surface-panel);
   overflow: hidden;
-}
-
-.outline-toolbar {
-  min-height: 48px;
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--divider);
-}
-
-.outline-toolbar .outline-title-button {
-  flex-shrink: 0;
-  margin-right: auto;
-}
-
-/* Keep the document actions together on a narrow outline. */
-@container (max-width: 207px) {
-  .outline-toolbar .icon-button,
-  .outline-toolbar .outline-icon-button {
-    width: 32px;
-  }
-
-  .outline-toolbar {
-    row-gap: 0;
-  }
-
-  .outline-document-actions {
-    order: 1;
-    flex: 0 0 100%;
-    justify-content: center;
-  }
-}
-
-.outline-icon-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border-color: transparent;
-  border-radius: var(--radius-medium);
-  background: transparent;
-  color: var(--text-muted);
-}
-
-.outline-icon-button:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-.outline-icon-button:active:not(:disabled) {
-  background: var(--surface-active);
 }
 
 .outline-content {
@@ -1133,15 +1112,7 @@ body.sidebar-resizing * {
 .outline-tree-group {
   list-style: none;
   margin: 0;
-}
-
-.outline-tree {
   padding: 0;
-}
-
-.outline-tree-group {
-  /* Leave room for a level-six label even at the 120px panel minimum. */
-  padding-left: min(8%, var(--space-4));
 }
 
 .outline-tree-node {
@@ -1342,13 +1313,6 @@ body.outline-resizing * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.document-title input {
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-small);
-  background: var(--surface);
 }
 
 /* Large-document light-mode notice: inline, dismissible, token-driven. */
@@ -1552,27 +1516,6 @@ body.outline-resizing * {
 
 .cm-live-preview-quote {
   color: var(--text-primary);
-}
-
-.markdown-editor .cm-line.cm-live-preview-quote-line {
-  width: 100%;
-  background: var(--surface-quote);
-  padding-inline: var(--space-quote-inline);
-}
-
-.markdown-editor .cm-line.cm-live-preview-quote-line-single {
-  border-radius: var(--radius-medium);
-  padding-block: var(--space-quote-block);
-}
-
-.markdown-editor .cm-line.cm-live-preview-quote-line-first {
-  border-radius: var(--radius-medium) var(--radius-medium) 0 0;
-  padding-top: var(--space-quote-block);
-}
-
-.markdown-editor .cm-line.cm-live-preview-quote-line-last {
-  border-radius: 0 0 var(--radius-medium) var(--radius-medium);
-  padding-bottom: var(--space-quote-block);
 }
 
 .cm-live-preview-horizontal-rule {
@@ -2532,6 +2475,23 @@ input.md-table-horizontal-slider:focus-visible:not([data-mouse-focus]) {
   border-bottom-color: var(--table-header-rule);
 }
 
+/* Keep the rename indicator inside the field without painting the global
+   focus outline over its border. Retain a system outline in forced colors. */
+.document-view-bar .document-title input[type="text"],
+.file-sidebar .file-tree-row[data-entry-path] input[type="text"] {
+  border: 1px solid color-mix(in srgb, var(--text-primary) 13%, transparent);
+  border-radius: min(var(--radius-floating), 0.67em);
+  background: var(--canvas);
+  outline: none;
+}
+
+@media (prefers-contrast: more) {
+  .document-view-bar .document-title input[type="text"],
+  .file-sidebar .file-tree-row[data-entry-path] input[type="text"] {
+    border-color: var(--focus-ring);
+  }
+}
+
 /* Draw inside the cell so the first/last column and the horizontal
    scroller cannot clip the focus indicator. */
 .md-table [contenteditable="true"]:focus {
@@ -2540,6 +2500,8 @@ input.md-table-horizontal-slider:focus-visible:not([data-mouse-focus]) {
 }
 
 @media (forced-colors: active) {
+  .document-view-bar .document-title input[type="text"]:focus,
+  .file-sidebar .file-tree-row[data-entry-path] input[type="text"]:focus,
   .md-table [contenteditable="true"]:focus {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -2598,7 +2560,6 @@ button,
 .file-tree-row,
 .outline-tree-row,
 .app-header button,
-.outline-icon-button,
 .outline-heading-button,
 .recent-list button,
 .perf-banner button,

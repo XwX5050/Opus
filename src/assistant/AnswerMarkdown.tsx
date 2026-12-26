@@ -6,6 +6,7 @@ import { extractBlockMathSource } from "../editor/mathSyntax";
 import { renderMathElement } from "../editor/mathRender";
 import { renderCellInlineMarkdown } from "../editor/tableInline";
 import AnswerTable from "./AnswerTable";
+import "./answerMarkdown.css";
 
 const markdown = parser.configure([GFM, mathMarkdownExtension]);
 

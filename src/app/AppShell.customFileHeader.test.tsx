@@ -148,6 +148,26 @@ describe("AppShell custom file header", () => {
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeVisible();
   });
 
+  it("keeps the custom file menu available alongside the expanded sidebar tools", async () => {
+    const user = userEvent.setup();
+    renderLinuxHeader(
+      new MemoryDocumentPort(new Map([["/notes/a.md", file("/notes/a.md")]])),
+    );
+    fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+    await user.click(await screen.findByRole("button", { name: "展开右侧栏" }));
+
+    const actions = within(titlebar()).getByLabelText("右侧栏工具");
+    expect(within(actions).getByRole("button", { name: "AI 助手" })).toBeVisible();
+    expect(railButton("AI 助手")).toBeVisible();
+    expect(within(titlebar()).queryByRole("button", { name: "更多文档操作" })).toBeNull();
+    await user.click(fileMenuToggle());
+    const fileMenu = within(screen.getByRole("menu", { name: "文件" }));
+    expect(fileMenu.getByRole("menuitem", { name: "打开文件" })).toBeVisible();
+    expect(fileMenu.queryByRole("menuitem", { name: "关闭标签" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(fileMenuToggle()).toHaveFocus();
+  });
+
   it("opens settings from the sidebar in the empty state", async () => {
     const user = userEvent.setup();
     renderLinuxHeader(new MemoryDocumentPort(new Map()));

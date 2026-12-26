@@ -8,6 +8,7 @@ import {
   type TranslationTextRange,
 } from "./translate";
 import type { TranslationSettings } from "./types";
+import { MAX_TRANSLATABLE_CHUNK_LENGTH } from "./segments";
 
 const settings: TranslationSettings = {
   endpoint: "https://example.com/v1",
@@ -530,6 +531,88 @@ describe("translateDocument", () => {
     await expect(
       translateDocument(port, settings, "one\n\ntwo\n"),
     ).resolves.toBe("译文one\n\n译文two\n");
+  });
+
+  it("keeps Markdown structure, whitespace and link destinations when the provider localizes punctuation", async () => {
+    const text = [
+      "## Tide ##", "", "> **Note:** Wait  ", ">   - [x] [Read](https://host/Path?q=1)", "",
+      "| Phase | Level |", "| :--- | ---: |", "| High | 4 |", "",
+      "Go to [the guide][ref] or ![diagram](Images/Tide.png).", "", "[ref]: /Guide.md",
+    ].join("\r\n");
+    const port = transformPort(s => s.trim().replaceAll("#", "＃").replaceAll("|", "｜")
+      .replaceAll("-", "－").replaceAll("*", "＊").replaceAll(">", "＞").replaceAll("[", "［")
+      .replaceAll("Path", "路径").replaceAll("ref", "引用").replaceAll("Guide", "指南")
+      .replaceAll("Tide", "潮汐").replaceAll("Note:", "注意：").replaceAll("Wait", "稍候")
+      .replaceAll("Read", "阅读").replaceAll("Phase", "阶段").replaceAll("High", "高潮")
+      .replaceAll("guide", "指南").replaceAll("diagram", "图示"));
+    const result = await translateDocument(port, settings, text);
+    expect(result).toBe([
+      "## 潮汐 ##", "", "> **注意：** 稍候  ", ">   - [x] [阅读](https://host/Path?q=1)", "",
+      "| 阶段 | Level |", "| :--- | ---: |", "| 高潮 | 4 |", "",
+      "Go to [the 指南][ref] or ![图示](Images/Tide.png).", "", "[ref]: /Guide.md",
+    ].join("\r\n"));
+  });
+
+  it("keeps a translated note renderable when a reply includes an outer Markdown fence", async () => {
+    const port = transformPort(s => "```markdown\n" + s.trim().replace("Read", "阅读") + "\n```");
+    const text = "Read\n\n```ts\nconst x = 1;\n```\n";
+    await expect(translateDocument(port, settings, text)).resolves.toBe(text.replace("Read", "阅读"));
+  });
+
+  it("recovers the prose without exposing structure when placeholders are damaged or reordered", async () => {
+    const text = "> **Start:** Read `foo()` and $x^2$ in [Guide](https://example.org/Guide).";
+    for (const damaged of ["lost", "reordered"]) {
+      const port = transformPort(s => {
+        expect(s).not.toMatch(/foo\(\)|https:|\*\*|\$x/);
+        const ids = s.match(/⟪\d+⟫/g) ?? [];
+        return s.replace(/⟪\d+⟫/g, () => damaged === "lost" ? "" : ids.pop()!)
+          .replace("Start:", "开始：").replace("Read", "阅读").replace("Guide", "指南");
+      });
+      const result = await translateDocument(port, settings, text);
+      expect(result).toBe("> **开始：** 阅读 `foo()` and $x^2$ in [指南](https://example.org/Guide).");
+    }
+  });
+
+  it("keeps the line break before a list marker at the start of the next translation chunk", async () => {
+    // The first marker and the following word fill exactly one provider unit.
+    const text = "- " + "x".repeat(MAX_TRANSLATABLE_CHUNK_LENGTH - 4) + "\r\n- Next item\r\n";
+    await expect(translateDocument(echoPort(), settings, text)).resolves.toBe(text.toUpperCase());
+  });
+
+  it("keeps rows and short cell contents intact when chunking a large Markdown table", async () => {
+    const text = [
+      "| Key | Reading | Description |", "| --- | ---: | --- |",
+      ...Array.from({ length: 140 }, (_, i) =>
+        "| **Site " + i + "** | " + i + " | [Brief](local/" + i + ".md) and temperature $T$ |"),
+    ].join("\r\n");
+    const translate = (s: string) => s.replaceAll("Brief", "说明").replaceAll("temperature", "温度");
+    const port = transformPort(s => translate(s.trim()));
+    const result = await translateDocument(port, settings, text);
+    expect(result.split("\r\n").findIndex(row => row.includes("Brief"))).toBe(-1);
+    expect(result).toBe(translate(text));
+    for (const [, batch] of vi.mocked(port.translateSegments).mock.calls) {
+      for (const part of batch) expect(part.length).toBeLessThanOrEqual(MAX_TRANSLATABLE_CHUNK_LENGTH);
+    }
+  });
+
+  it("preserves user-written brackets next to translated Markdown", async () => {
+    const text = "## Symbols ⟪1⟫ and ⟪word⟫, even a lone ⟪";
+    await expect(translateDocument(echoPort(), settings, text)).resolves.toBe(text.toUpperCase());
+  });
+
+  it("guards emphasis next to translated punctuation without changing ordinary CJK emphasis", async () => {
+    const text = "**Alert**Read now.\n\nSee**Note**below.\n\nSee**Guidelines**below.";
+    const port = transformPort(s => s.replace("Alert", "注意：").replace("Read now.", "请阅读。")
+      .replace("See", "参见").replace("Note", "“注释”").replace("Guidelines", "指南").replace("below.", "了解详情。"));
+    await expect(translateDocument(port, settings, text)).resolves.toBe(
+      "**注意：** 请阅读。\n\n参见 **“注释”** 了解详情。\n\n参见**指南**了解详情。",
+    );
+  });
+
+  it("keeps hard breaks, indentation and soft wrapping when the provider trims or reflows plain lines", async () => {
+    const text = "  First line  \r\n  Second line\r\nThird line\r\n";
+    const port = transformPort(s => s.toUpperCase().trim().replace(/\s*\r?\n\s*/g, " "));
+    await expect(translateDocument(port, settings, text)).resolves.toBe(text.toUpperCase());
   });
 
   it("falls back to the original text when the model returns an empty result", async () => {

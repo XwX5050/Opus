@@ -33,7 +33,7 @@ const seed = async (page: Page, fixture: E2eFixtureSpec) => {
 /** Session with the translation provider preconfigured (no key in it). */
 const sessionWithTranslation = (
   ...paths: string[]
-): E2eFixtureSpec["session"] => ({
+): NonNullable<E2eFixtureSpec["session"]> => ({
   recent: [],
   openPaths: paths,
   activePath: paths.at(-1) ?? null,
@@ -65,6 +65,270 @@ const editorContent = (page: Page) => page.locator(".cm-content");
 
 const translationCallCount = (page: Page) =>
   page.evaluate(() => window.__E2E_PORT__?.translationCallCount ?? -1);
+
+const selectionPopup = (page: Page) => page.getByRole("dialog", { name: "选区翻译" });
+
+async function openPassageMenu(page: Page, phrase: string) {
+  const point = await editorContent(page).evaluate((root, value) => {
+    const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      const node = nodes.currentNode;
+      const start = node.textContent?.indexOf(value) ?? -1;
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + value.length);
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, y: (rect.top + rect.bottom) / 2 };
+    }
+    throw new Error("Visible text missing");
+  }, phrase);
+  await page.mouse.move(point.left + 1, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.right - 1, point.y, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe(phrase);
+  await page.mouse.click((point.left + point.right) / 2, point.y, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: "翻译文档", exact: true })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "翻译所选内容", exact: true }).click();
+  await expect(selectionPopup(page)).toBeVisible();
+}
+
+for (const mode of ["editing", "reading"] as const) {
+  test("shows only the selected translation in a glass popup in " + mode, async ({ page }) => {
+    const path = "/docs/field.md";
+    const phrase = "the sea breeze";
+    const source = "Secret note before " + phrase + " and private text after.";
+    await seed(page, {
+      files: [{ path, text: source }],
+      session: { ...sessionWithTranslation(path), theme: mode === "editing" ? "light" : "dark" },
+    });
+    await seedTranslationKey(page);
+    await expect(editorContent(page)).toContainText(source);
+    if (mode === "reading") await page.getByRole("button", { name: "编辑模式" }).click();
+    await page.evaluate(expected => {
+      const port = window.__E2E_PORT__!;
+      const translate = port.translateSegments.bind(port);
+      port.translateSegments = async (settings, texts, options) => {
+        await translate(settings, texts, options);
+        if (texts.length !== 1 || texts[0] !== expected) throw new Error("HTTP 403");
+        return ["**海风**轻拂"];
+      };
+      Object.defineProperty(navigator, "clipboard", { value: {
+        writeText: async (value: string) => { document.body.dataset.copied = value; },
+      } });
+    }, phrase);
+    await openPassageMenu(page, phrase);
+    const popup = selectionPopup(page);
+    await expect(popup.locator(".cm-live-preview-strong")).toHaveText("海风");
+    await expect(popup).toContainText("轻拂");
+    await expect(popup).not.toContainText("Secret");
+    await expect(popup).toHaveCSS("border-radius", "22px");
+    await expect(popup).toHaveCSS("outline-style", "none");
+    const blur = await popup.evaluate(el => {
+      const css = getComputedStyle(el);
+      return css.getPropertyValue("backdrop-filter") || css.getPropertyValue("-webkit-backdrop-filter");
+    });
+    expect(blur).toContain("blur(");
+    await expect(editorContent(page)).toHaveText(source);
+    await expect(editorHost(page)).toHaveAttribute("data-view-mode", mode);
+    await expect(page.locator(".translation-veil, .translation-banner")).toHaveCount(0);
+    await popup.getByRole("button", { name: "复制译文" }).click();
+    await expect(page.locator("body")).toHaveAttribute("data-copied", "**海风**轻拂");
+    if (mode === "editing") await page.keyboard.press("Escape");
+    else await page.mouse.click(600, 610);
+    await expect(popup).toHaveCount(0);
+    await expect(page.locator(".tab-dirty")).toHaveCount(0);
+    expect(await page.evaluate(() => window.__E2E_PORT__!.writes)).toEqual([]);
+    expect(await translationCallCount(page)).toBe(1);
+    await page.getByRole("button", { name: "更多文档操作" }).click();
+    await expect(page.getByRole("menuitem", { name: "翻译文档" })).toBeEnabled();
+  });
+}
+
+test("sends only a rendered table label, with no link destination or previous selection", async ({ page }) => {
+  // Use the final cell coordinates throughout the pointer drag.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const path = "/docs/table.md";
+  const text = "Other text.\n\n| Place | Note |\n| --- | --- |\n| [Wind atlas](private.md) | Secret |";
+  await seed(page, { files: [{ path, text }], session: sessionWithTranslation(path) });
+  await seedTranslationKey(page);
+  await page.getByRole("button", { name: "编辑模式" }).click();
+  await expect(editorContent(page).locator(".md-table td").first()).toHaveText("Wind atlas");
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.translateSegments = async (_, texts) =>
+      texts.length === 1 && texts[0] === "Wind atlas" ? ["风向图"] : ["范围错误"];
+  });
+  await openPassageMenu(page, "Wind atlas");
+  await expect(selectionPopup(page)).toContainText("风向图");
+  await selectionPopup(page).getByRole("button", { name: "关闭选区翻译" }).click();
+  await expect(selectionPopup(page)).toHaveCount(0);
+  await expect(editorContent(page).locator(".md-table td").first()).toHaveText("Wind atlas");
+});
+
+test("closing a pending selection popup cancels its request and a late answer cannot reopen it", async ({ page }) => {
+  const path = "/docs/pending.md";
+  await seed(page, { files: [{ path, text: "Before short phrase after." }], session: sessionWithTranslation(path) });
+  await seedTranslationKey(page);
+  await page.evaluate(() => {
+    window.__E2E_PORT__!.translateSegments = async (_settings, _texts, options) => {
+      document.body.dataset.run = "running";
+      return new Promise<string[]>(resolve => options?.signal?.addEventListener("abort", () => {
+        document.body.dataset.run = "cancelled";
+        resolve(["迟到的译文"]);
+      }, { once: true }));
+    };
+  });
+  await expect(editorContent(page)).toContainText("short phrase");
+  await openPassageMenu(page, "short phrase");
+  await expect(page.locator("body")).toHaveAttribute("data-run", "running");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveAttribute("data-run", "cancelled");
+  await expect(selectionPopup(page)).toHaveCount(0);
+  await expect(editorContent(page)).toHaveText("Before short phrase after.");
+});
+
+test("keeps a cached document translation independent of a selection popup", async ({ page }) => {
+  const path = "/docs/both.md";
+  const text = "Before short phrase after.";
+  await seed(page, { files: [{ path, text }], session: sessionWithTranslation(path) });
+  await seedTranslationKey(page);
+  const more = page.getByRole("button", { name: "更多文档操作" });
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  await more.click();
+  await item("翻译文档").click();
+  await expect(editorContent(page)).toContainText("Ｂｅｆｏｒｅ");
+  await more.click();
+  await item("显示原文").click();
+  await expect(editorContent(page)).toHaveText(text);
+  await openPassageMenu(page, "short phrase");
+  await expect(selectionPopup(page)).toContainText("ｓｈｏｒｔ ｐｈｒａｓｅ");
+  await expect(editorContent(page)).toHaveText(text);
+  await page.keyboard.press("Escape");
+  await more.click();
+  await item("显示译文").click();
+  await expect(editorContent(page)).toHaveText("Ｂｅｆｏｒｅ ｓｈｏｒｔ ｐｈｒａｓｅ ａｆｔｅｒ.");
+  expect(await translationCallCount(page)).toBe(2);
+});
+
+test("retries just the passage and keeps a long selection popup inside a small viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 430 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const path = "/docs/long-passage.md";
+  const text = "Some context.\n\n".repeat(4) + "An evening walk near the coast.";
+  await seed(page, {
+    files: [{ path, text }],
+    session: {
+      ...sessionWithTranslation(path),
+      translationSettings: { endpoint: "http://localhost:8080/v1", model: "test", targetLanguage: "中文", concurrency: 3 },
+    },
+  });
+  await expect(editorContent(page)).toContainText("near the coast");
+  await page.evaluate(() => {
+    window.addEventListener("error", event => {
+      if (event.message.includes("ResizeObserver")) document.body.dataset.resizeError = event.message;
+    });
+    let calls = 0;
+    window.__E2E_PORT__!.translateSegments = async (_, texts) => {
+      if (calls++ === 0 || texts.length !== 1 || texts[0] !== "near the coast") throw new Error("HTTP 401");
+      return ["沿着海岸散步，听潮水拍打岩石。".repeat(50)];
+    };
+  });
+  await openPassageMenu(page, "near the coast");
+  const popup = selectionPopup(page);
+  await expect(popup.getByRole("alert")).toContainText("翻译失败");
+  await popup.getByRole("button", { name: "重试" }).click();
+  await expect(popup).toContainText("沿着海岸");
+  await expect(popup).toBeInViewport({ ratio: 1 });
+  await expect(popup).toHaveCSS("animation-name", "none");
+  const body = popup.locator(".selection-translation-body");
+  expect(await body.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await page.setViewportSize({ width: 500, height: 325 });
+  await expect(popup).toBeInViewport({ ratio: 1 });
+  await expect(popup.getByRole("button", { name: "关闭选区翻译" })).toBeInViewport({ ratio: 1 });
+  expect(await page.locator("body").getAttribute("data-resize-error")).toBeNull();
+});
+
+test("a missing translation key opens settings from the selection popup without a provider call", async ({ page }) => {
+  const path = "/docs/no-key.md";
+  await seed(page, { files: [{ path, text: "Before short phrase after." }], session: sessionWithTranslation(path) });
+  await expect(editorContent(page)).toContainText("short phrase");
+  await openPassageMenu(page, "short phrase");
+  const popup = selectionPopup(page);
+  await expect(popup).toContainText("请先在设置中配置翻译 API");
+  await popup.getByRole("button", { name: "打开设置" }).click();
+  await expect(popup).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "设置" })).toBeVisible();
+  expect(await translationCallCount(page)).toBe(0);
+});
+
+test("translates from the editor menu without losing rendered Markdown or the original note", async ({ page }) => {
+  const path = "/docs/tide.md";
+  const text = [
+    "## Tide", "", "**Note**Observe the water.", "", "> Read the [guide](https://example.org/Guide).", "",
+    "| Phase | Level |", "| :--- | ---: |", "| High | 4 |",
+  ].join("\n");
+  await seed(page, { files: [{ path, text }], session: sessionWithTranslation(path) });
+  await seedTranslationKey(page);
+  const content = editorContent(page);
+  await expect(content).toContainText("Observe the water.");
+  await page.evaluate(() => {
+    // Emulate a provider that trims whitespace and localizes punctuation.
+    window.__E2E_PORT__!.translateSegments = async (_settings, texts) => texts.map(part =>
+      part.trim().replaceAll("## ", "##").replaceAll("** ", "**").replaceAll("|", "｜")
+        .replace("Tide", "潮汐").replace("Note", "注意：").replace("Observe the water.", "观察水位。")
+        .replace("Read the", "阅读").replace("guide", "指南").replace("Phase", "阶段")
+        .replace("Level", "水位").replace("High", "高潮"),
+    );
+  });
+  const rightClick = () => content.click({ button: "right", position: { x: 20, y: 10 } });
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  await rightClick();
+  await item("翻译文档").click();
+  await expect(content).toContainText("观察水位。");
+  await expect(content.locator(".cm-live-preview-heading-2")).toContainText("潮汐");
+  await expect(content.locator(".cm-live-preview-strong")).toHaveText("注意：");
+  await expect(content.locator(".cm-block-card-quote .cm-live-preview-link")).toContainText("指南");
+  await expect(content.locator(".md-table td").first()).toHaveText("高潮");
+  await expect(content).not.toContainText("**");
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  await rightClick();
+  await expect(item("演示模式")).toHaveCount(0);
+  await item("显示原文").click();
+  await expect(content).toContainText("Observe the water.");
+  await expect(content).toHaveAttribute("contenteditable", "true");
+  await rightClick();
+  await item("显示译文").click();
+  await expect(content.locator(".md-table td").first()).toHaveText("高潮");
+  expect(await page.evaluate(() => window.__E2E_PORT__!.writes.length)).toBe(0);
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
+});
+
+test("shares translation state with the document menu while the right sidebar is closed", async ({ page }) => {
+  const path = "/docs/notes.md";
+  await seed(page, {
+    files: [{ path, text: "Reading this note." }],
+    session: sessionWithTranslation(path),
+  });
+  await seedTranslationKey(page);
+  const more = page.getByRole("button", { name: "更多文档操作" });
+  const menu = page.getByRole("menu");
+  const item = (name: string) => menu.getByRole("menuitem", { name, exact: true });
+  await more.click();
+  await item("翻译文档").click();
+  await expect(menu).toHaveCount(0);
+  await expect(editorContent(page)).toContainText("Ｒｅａｄｉｎｇ");
+  await expect(page.getByRole("button", { name: "展开右侧栏" })).toBeVisible();
+  await more.click();
+  await item("显示原文").click();
+  await expect(editorContent(page)).toHaveText("Reading this note.");
+  await page.getByRole("button", { name: "展开右侧栏" }).click();
+  await page.getByRole("button", { name: "显示译文", exact: true }).click();
+  await more.click();
+  await item("显示原文").click();
+  await expect(page.getByRole("button", { name: "显示译文", exact: true })).toBeVisible();
+  expect(await translationCallCount(page)).toBe(1);
+});
 
 test("previews the first streamed answer without rewriting the editor or committing after cancel", async ({ page }) => {
   await seed(page, {
@@ -129,6 +393,32 @@ const startSlowTranslation = async (page: Page) => {
   await expect(progress).toContainText("89%");
   return progress;
 };
+
+test("keeps an open document menu current when a background translation finishes", async ({ page }) => {
+  const progress = await startSlowTranslation(page);
+  await progress.getByRole("button", { name: "边译边读" }).click();
+  await page.getByRole("button", { name: "收起右侧栏" }).click();
+  await page.getByRole("button", { name: "更多文档操作" }).click();
+  const action = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  await expect(action("取消翻译")).toBeEnabled();
+  await expect(action("演示模式")).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-translation")));
+  await expect(action("显示原文")).toBeEnabled();
+  await expect(action("演示模式")).toBeEnabled();
+  await action("显示原文").click();
+  await expect(editorContent(page)).toContainText("Small paragraph 8");
+});
+
+test("cancels live reading from the editor menu without leaving translated text behind", async ({ page }) => {
+  const progress = await startSlowTranslation(page);
+  await progress.getByRole("button", { name: "边译边读" }).click();
+  await expect(editorContent(page)).toContainText("小段落 0");
+  await editorContent(page).click({ button: "right", position: { x: 26, y: 10 } });
+  await page.getByRole("menuitem", { name: "取消翻译" }).click();
+  await expect(editorContent(page)).toContainText("Small paragraph 0");
+  await expect(editorContent(page)).toHaveAttribute("contenteditable", "true");
+  await expect(page.getByRole("button", { name: "翻译文档", exact: true })).toBeVisible();
+});
 
 // macOS runners can request reduced transparency independently of motion.
 // Pin both preferences so the host's accessibility settings cannot select
@@ -308,11 +598,12 @@ test("translates a document, forces reading mode, and toggles back without new A
   await expect(content).toContainText("Hello Opus, 第一段文字。");
   await expect(content).not.toContainText("Ｈｅｌｌｏ");
 
-  // The translate/view-mode toggles render only while the outline is open.
+  // Translation is a header action while the right sidebar is open.
   await page.getByRole("button", { name: "展开右侧栏" }).click();
+  const actions = page.locator('.app-header .right-sidebar-actions[aria-label="右侧栏工具"]');
 
   // Translate: the pseudo-translation full-widths the ASCII letters.
-  await page.getByRole("button", { name: "翻译文档", exact: true }).click();
+  await actions.getByRole("button", { name: "翻译文档", exact: true }).click();
   await expect(content).toContainText("Ｈｅｌｌｏ Ｏｐｕｓ, 第一段文字。");
   await expect(content).toContainText("Ｓｅｃｏｎｄ ｐａｒａｇｒａｐｈ, 第二段文字。");
 
@@ -337,7 +628,7 @@ test("translates a document, forces reading mode, and toggles back without new A
   expect(await translationCallCount(page)).toBe(1);
 
   // Back to the original: restored verbatim, no full-width letters anywhere.
-  const toggle = page.getByRole("button", { name: "显示原文", exact: true });
+  const toggle = actions.getByRole("button", { name: "显示原文", exact: true });
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await toggle.click();
   await expect(content).not.toContainText("Ｈｅｌｌｏ");
@@ -345,12 +636,12 @@ test("translates a document, forces reading mode, and toggles back without new A
   // Frontmatter survived the round trip untranslated.
   await expect(content).toContainText("title: 示例文档");
   await expect(
-    page.getByRole("button", { name: "显示译文", exact: true }),
+    actions.getByRole("button", { name: "显示译文", exact: true }),
   ).toBeVisible();
 
   // Showing the translation again reuses the in-memory session result: the
   // same segments hit the cache, so no new calls are issued.
-  await page.getByRole("button", { name: "显示译文", exact: true }).click();
+  await actions.getByRole("button", { name: "显示译文", exact: true }).click();
   await expect(content).toContainText("Ｈｅｌｌｏ Ｏｐｕｓ, 第一段文字。");
   expect(await translationCallCount(page)).toBe(1);
   await expect(toggle).toHaveAttribute("aria-pressed", "true");

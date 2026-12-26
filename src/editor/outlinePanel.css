@@ -1,40 +1,137 @@
-/* Current-location highlight for the outline tree. The neutral pill and text
-   color mirror the explorer's selected row through shared tokens, without
-   relying on the explorer's classes. */
+/* The toolbar and optional search stay outside the scroll container. */
+.outline-sidebar .outline-content {
+  min-width: 0;
+  overflow-x: hidden;
+  padding: 1px var(--space-0-5) var(--space-2) var(--space-2);
+}
 
+.outline-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  min-width: 0;
+  margin: 0 10px var(--space-4) var(--space-4);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  color: var(--text-muted);
+  box-shadow: var(--composer-shadow);
+}
+
+.outline-filter:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 36%, transparent);
+}
+
+.outline-filter svg {
+  flex: none;
+}
+
+/* Keep the frame and focus ring on the label. This selector must also
+ * override the global form-control background, border and padding. */
+.outline-sidebar .outline-filter input[type="search"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text-primary);
+  background: transparent;
+  font-size: var(--font-ui-size-large);
+}
+
+.outline-filter input[type="search"]::-webkit-search-decoration,
+.outline-filter input[type="search"]::-webkit-search-cancel-button,
+.outline-filter input[type="search"]::-webkit-search-results-button,
+.outline-filter input[type="search"]::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+.outline-filter input:focus-visible {
+  outline: none;
+}
+
+.outline-filter input::placeholder {
+  color: color-mix(in srgb, var(--text-muted) 60%, var(--surface));
+  opacity: 1;
+}
+
+/* Indent only the controls, so every hover and location fill spans the
+ * same width. At the narrowest size leave space for a level-six label. */
+.outline-content .outline-tree-row {
+  --outline-indent: clamp(var(--space-1), (100% - 80px) / 5, var(--space-5));
+  height: 35px;
+  padding-left: calc(var(--space-2) + var(--outline-depth, 0) * var(--outline-indent));
+  border-block: 1px solid transparent;
+  border-radius: var(--radius-large);
+}
+
+.outline-tree-row[data-current-ancestor="true"],
 .outline-tree-row.outline-heading-active,
 .outline-tree-row.outline-heading-active:hover {
-  background: var(--surface-active);
+  background: var(--surface-hover);
 }
 
-/* Keep row heights stable as the current location changes. */
-.outline-tree-row[data-level="1"] .outline-heading-button {
+.outline-content .outline-tree .outline-tree-row {
+  background-clip: padding-box;
+}
+
+.outline-content .outline-disclosure,
+.outline-content .outline-disclosure-spacer {
+  flex: 0 0 var(--space-5);
+  width: var(--space-5);
+  height: 100%;
+  border: 0;
+}
+
+.outline-content .outline-disclosure {
+  color: color-mix(in srgb, var(--text-muted) 48%, transparent);
+}
+
+.outline-content .outline-disclosure svg {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.outline-content .outline-heading-button {
+  height: 100%;
+  border: 0;
   font-size: var(--font-ui-size-large);
-  font-weight: 600;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
-.outline-tree-row[data-level="2"] .outline-heading-button {
+.outline-content .outline-tree-row button:focus-visible {
+  outline-offset: -2px;
+}
+
+.outline-content .outline-tree-row:hover .outline-heading-button,
+.outline-tree-row[data-current-ancestor="true"] .outline-disclosure {
+  color: var(--text-primary);
+}
+
+.outline-tree-row.outline-heading-active .outline-heading-button,
+.outline-tree-row[data-current-ancestor="true"] .outline-heading-button {
+  color: var(--text-primary);
   font-weight: 500;
 }
 
-.outline-tree-row:where([data-level="3"], [data-level="4"], [data-level="5"], [data-level="6"]) .outline-heading-button {
-  color: var(--text-muted);
+.outline-heading-button mark {
+  background: var(--search-match);
+  color: inherit;
+  border-radius: var(--space-0-5);
 }
 
-.outline-tree-row.outline-heading-active .outline-heading-button {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-/* The current heading sits inside a collapsed branch: its row is not
-   rendered, so the nearest visible collapsed ancestor carries the cue
-   instead of force-expanding the tree. */
-.outline-tree-row[data-current-ancestor="true"]
-  .outline-disclosure[aria-expanded="false"] {
-  color: var(--text-primary);
-}
-
-.outline-tree-row[data-current-ancestor="true"] .outline-heading-button {
-  color: var(--text-primary);
-  font-weight: 600;
+@media (prefers-reduced-motion: reduce) {
+  .outline-content .outline-disclosure span {
+    transition: none;
+  }
 }

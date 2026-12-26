@@ -11,7 +11,7 @@ import {
 } from "./motionRuntime";
 
 export const EDITOR_MOTION_SELECTOR =
-  ".cm-line, .md-image-widget, .md-table, .katex";
+  ":is(.cm-block-card, .cm-line, .md-image-widget, .md-table, .katex):not(.cm-block-card *)";
 
 const WIDGET_MOTION_SELECTOR = ".md-image-widget, .md-table, .katex";
 

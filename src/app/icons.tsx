@@ -90,14 +90,23 @@ const outlineIconProps = {
   "aria-hidden": true,
 } as const;
 
+export const PresentationIcon = () => (
+  <svg {...iconProps}>
+    <path d="M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M7 21l5-5 5 5" />
+  </svg>
+);
+
+export const MoreHorizontalIcon = () => (
+  <svg {...iconProps} fill="currentColor" stroke="none">
+    <circle cx="4.5" cy="12" r="1.85" />
+    <circle cx="12" cy="12" r="1.85" />
+    <circle cx="19.5" cy="12" r="1.85" />
+  </svg>
+);
+
 export const ListTreeIcon = () => (
   <svg {...iconProps}>
-    <path d="M3 6h.01" />
-    <path d="M7 6h14" />
-    <path d="M7 12h.01" />
-    <path d="M11 12h10" />
-    <path d="M7 18h.01" />
-    <path d="M11 18h10" />
+    <path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13" />
   </svg>
 );
 

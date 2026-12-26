@@ -28,6 +28,13 @@ describe("editor motion targets", () => {
     expect(collectEditorMotionTargets(host, "light")).toEqual([]);
   });
 
+  it("moves the card and its contents together on entry to reading mode", () => {
+    const host = document.createElement("div");
+    host.innerHTML = '<div class="cm-line">Intro</div><div class="cm-block-card">' +
+      '<div class="cm-line">Code</div><div class="cm-line"><span class="katex">x</span></div></div>';
+    expect(collectEditorMotionTargets(host, "full")).toEqual([...host.children]);
+  });
+
   it("keeps the editor host visible to interaction during its intro", () => {
     const host = document.createElement("div");
     host.innerHTML = '<div class="cm-line">line</div>';

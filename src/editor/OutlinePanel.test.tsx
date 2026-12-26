@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { createRef } from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { OutlineHeading } from "./outline";
-import OutlinePanel from "./OutlinePanel";
+import OutlinePanel, { type OutlinePanelHandle } from "./OutlinePanel";
 
 const leaf = (
   id: string,
@@ -67,15 +68,18 @@ const rect = (top: number, bottom: number): DOMRect => ({
 });
 
 describe("OutlinePanel", () => {
-  it("skips unchanged headings when the toolbar updates", () => {
+  it("skips unchanged headings when the toolbar updates", async () => {
+    const user = userEvent.setup();
     const heading = leaf("stable", "Stable", 1);
     const readChildren = vi.fn(() => heading.children);
     const headings = [{ ...heading, get children() { return readChildren(); } }];
     const { props, rerender } = renderPanel({ headings });
     expect(screen.getByRole("treeitem", { name: "Stable" })).toBeVisible();
     readChildren.mockClear();
-    rerender(<OutlinePanel {...props} actions={<button>操作</button>} />);
-    expect(screen.getByRole("button", { name: "操作" })).toBeVisible();
+    rerender(<OutlinePanel {...props} autoScroll={false} />);
+    expect(screen.getByRole("button", { name: "自动滚动至当前章节" })).toHaveAttribute("aria-pressed", "false");
+    await user.click(screen.getByRole("button", { name: "筛选" }));
+    await user.keyboard("{Escape}");
     expect(readChildren).not.toHaveBeenCalled();
   });
 
@@ -345,20 +349,187 @@ describe("OutlinePanel", () => {
     expect(screen.getByRole("button", { name: "全部折叠" })).toBeDisabled();
   });
 
-  it("renders the outline toolbar heading as a matching icon button and focuses headings on click", async () => {
-    const user = userEvent.setup();
-    renderPanel({ activeId: "child" });
-
-    const heading = screen.getByRole("heading", { name: "大纲" });
-    expect(heading).toHaveClass("visually-hidden");
-
-    const titleButton = screen.getByRole("button", { name: "大纲" });
-    expect(titleButton).toHaveAttribute("title", "大纲");
-    expect(titleButton).toHaveClass("icon-button", "outline-title-button");
-    expect(titleButton.querySelector("svg")).not.toBeNull();
-    expect(titleButton.textContent).toBe("");
-
-    await user.click(titleButton);
+  it("exposes the current location to the header without duplicating its title button", () => {
+    const ref = createRef<OutlinePanelHandle>();
+    const { props, rerender } = renderPanel({ ref, activeId: "child", autoScroll: false });
+    expect(screen.queryByRole("button", { name: "大纲" })).toBeNull();
+    const tools = screen.getByRole("toolbar", { name: "大纲工具" });
+    expect(within(tools).getAllByRole("button")).toHaveLength(3);
+    act(() => ref.current!.focusCurrent());
     expect(screen.getByRole("treeitem", { name: "Child" })).toHaveFocus();
+    rerender(<OutlinePanel {...props} collapsedIds={new Set(["alpha"])} />);
+    act(() => ref.current!.focusCurrent());
+    expect(screen.getByRole("treeitem", { name: "Alpha，包含当前标题" })).toHaveFocus();
+    expect(props.onToggle).not.toHaveBeenCalled();
+    expect(props.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("uses structural depth, even for a document starting at h3 and skipping h4", () => {
+    renderPanel({ headings: [{ ...leaf("top", "Top", 3), children: [leaf("nested", "Nested", 5)] }] });
+    expect(rowOf("Top").style.getPropertyValue("--outline-depth")).toBe("0");
+    expect(rowOf("Nested").style.getPropertyValue("--outline-depth")).toBe("1");
+    expect(rowOf("Nested")).toHaveAttribute("data-level", "5");
+  });
+
+  it("marks headings without following while disabled, then immediately reveals the current location", async () => {
+    const user = userEvent.setup();
+    const onAutoScrollChange = vi.fn();
+    const { props, rerender } = renderPanel({ onAutoScrollChange });
+    const button = screen.getByRole("button", { name: "自动滚动至当前章节" });
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    await user.click(button);
+    expect(onAutoScrollChange).toHaveBeenCalledWith(false);
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    const content = document.querySelector<HTMLElement>(".outline-content")!;
+    content.getBoundingClientRect = () => rect(0, 200);
+    rowOf("Omega").getBoundingClientRect = () => rect(255, 290);
+    rerender(<OutlinePanel {...props} activeId="omega" />);
+    expect(rowOf("Omega")).toHaveClass("outline-heading-active");
+    expect(content.scrollTop).toBe(0);
+    await user.click(button);
+    expect(onAutoScrollChange).toHaveBeenLastCalledWith(true);
+    expect(content.scrollTop).toBe(90);
+  });
+
+  it("supports keyboard navigation across structural rows and preserves disclosure behavior", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel();
+    screen.getByRole("treeitem", { name: "Alpha" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("treeitem", { name: "Child" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("treeitem", { name: "Grandchild" })).toHaveFocus();
+    await user.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(props.onToggle).toHaveBeenCalledWith("child");
+    await user.keyboard("{End}{Enter}");
+    expect(props.onNavigate).toHaveBeenCalledWith(tree[1]);
+    await user.keyboard("{Home}");
+    expect(screen.getByRole("treeitem", { name: "Alpha" })).toHaveFocus();
+  });
+});
+
+describe("outline filtering", () => {
+  const filterButton = () => screen.getByRole("button", { name: "筛选" });
+  const filterInput = () => screen.getByRole("searchbox", { name: "筛选大纲" });
+  const labels = () => screen.getAllByRole("treeitem").map((row) => row.textContent);
+
+  it("leaves document folds untouched even when the filter field is still empty", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ collapsedIds: new Set(["child"]) });
+    await user.click(filterButton());
+    expect(labels()).toEqual(["Alpha", "Child", "Second", "Omega"]);
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(labels()).toEqual(["Alpha", "Omega"]);
+    expect(props.onCollapseAll).not.toHaveBeenCalled();
+    await user.click(filterButton());
+    expect(labels()).toEqual(["Alpha", "Child", "Second", "Omega"]);
+  });
+
+  it("restores the reader's manual scroll on clearing or closing a search with follow off", async () => {
+    const user = userEvent.setup();
+    renderPanel({ autoScroll: false });
+    const content = document.querySelector<HTMLElement>(".outline-content")!;
+    content.scrollTop = 140;
+    await user.click(filterButton());
+    await user.keyboard("grand");
+    expect(content.scrollTop).toBe(0);
+    await user.clear(filterInput());
+    expect(content.scrollTop).toBe(140);
+    await user.keyboard("omega{Escape}");
+    expect(content.scrollTop).toBe(140);
+  });
+
+  it("shows matching descendants and ancestors even behind existing folds, and restores folds on Escape", async () => {
+    const user = userEvent.setup();
+    const { props } = renderPanel({ collapsedIds: new Set(["alpha", "child"]), activeId: "grandchild" });
+    await user.click(filterButton());
+    expect(filterInput()).toHaveFocus();
+    expect(filterInput()).toHaveAttribute("placeholder", "搜索…");
+    await user.type(filterInput(), "gRaNd");
+    expect(labels()).toEqual(["Alpha", "Child", "Grandchild"]);
+    const match = screen.getByRole("treeitem", { name: "Grandchild" });
+    expect(match.querySelector("mark")).toHaveTextContent("Grand");
+    expect(match).toHaveAttribute("aria-current", "location");
+    await user.keyboard("{ArrowDown}");
+    expect(match).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(props.onNavigate).toHaveBeenCalledExactlyOnceWith(tree[0].children[0].children[0]);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(filterButton()).toHaveFocus();
+    expect(labels()).toEqual(["Alpha", "Omega"]);
+    expect(props.onToggle).not.toHaveBeenCalled();
+    expect(props.onExpandAll).not.toHaveBeenCalled();
+  });
+
+  it("treats punctuation as literal text and keeps the original heading when navigating", async () => {
+    const user = userEvent.setup();
+    const heading = {
+      ...leaf("cpp", "C++ [a.b] (1) C++", 1), children: [leaf("other", "Other", 2)],
+    };
+    const { props } = renderPanel({ headings: [heading, leaf("decoy", "CCCC [azb]", 1)] });
+    await user.click(filterButton());
+    fireEvent.change(filterInput(), { target: { value: "[a.b] (1)" } });
+    expect(labels()).toEqual([heading.text]);
+    expect(screen.getByRole("treeitem").querySelector("mark")).toHaveTextContent("[a.b] (1)");
+    fireEvent.change(filterInput(), { target: { value: "c++" } });
+    expect(screen.getByRole("treeitem").querySelectorAll("mark")).toHaveLength(2);
+    await user.keyboard("{Enter}");
+    expect(vi.mocked(props.onNavigate).mock.calls[0][0]).toBe(heading);
+  });
+
+  it("keeps filtered folds local, reopens matches for a different query, and clears on tab change", async () => {
+    const user = userEvent.setup();
+    const { props, rerender } = renderPanel({ documentId: "one" });
+    await user.click(filterButton());
+    await user.keyboard("child");
+    expect(labels()).toEqual(["Alpha", "Child", "Grandchild"]);
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(labels()).toEqual(["Alpha"]);
+    await user.click(screen.getByRole("button", { name: "全部展开" }));
+    await user.click(screen.getByRole("button", { name: "收起 Child" }));
+    expect(labels()).toEqual(["Alpha", "Child"]);
+    expect(props.onToggle).not.toHaveBeenCalled();
+    expect(props.onCollapseAll).not.toHaveBeenCalled();
+    expect(props.onExpandAll).not.toHaveBeenCalled();
+    await user.clear(filterInput());
+    await user.type(filterInput(), "grand");
+    expect(labels()).toEqual(["Alpha", "Child", "Grandchild"]);
+    rerender(<OutlinePanel {...props} documentId="two" />);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(filterButton()).toHaveAttribute("aria-pressed", "false");
+    expect(labels()).toHaveLength(5);
+  });
+
+  it("preserves IME confirmation keys and updates a partial outline without losing input", async () => {
+    const user = userEvent.setup();
+    const { props, rerender } = renderPanel({ partial: true });
+    await user.click(filterButton());
+    await user.keyboard("中文");
+    const field = filterInput();
+    expect(screen.getByRole("button", { name: "全部折叠" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "自动滚动至当前章节" })).toBeEnabled();
+    expect(screen.getByText("正在生成其余大纲…")).toBeVisible();
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(field).toHaveFocus();
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    rerender(<OutlinePanel {...props} partial={false} />);
+    expect(screen.getByRole("status")).toHaveTextContent("没有匹配的标题");
+    rerender(<OutlinePanel {...props} headings={[...tree, leaf("cn", "中文标题", 1)]} partial={false} />);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("中文");
+    expect(labels()).toEqual(["中文标题"]);
+  });
+
+  it("locates the current section from the header when a filter excluded it", async () => {
+    const user = userEvent.setup();
+    const ref = createRef<OutlinePanelHandle>();
+    renderPanel({ ref, activeId: "omega" });
+    await user.click(filterButton());
+    await user.keyboard("child");
+    expect(screen.queryByRole("treeitem", { name: "Omega" })).toBeNull();
+    act(() => ref.current!.focusCurrent());
+    expect(screen.getByRole("treeitem", { name: "Omega" })).toHaveFocus();
   });
 });

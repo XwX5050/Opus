@@ -2,9 +2,12 @@
 
 Click the robot speech bubble below **打开快速切换** on the left rail, or press
 **Cmd+K** on macOS or **Ctrl+K** on Windows/Linux. Chat fills the right
-pane. Click the bubble again to close it or **大纲** to return to the
-outline. Each panel has its own width. Right-click a selection for
-**询问选中内容**. On the welcome screen chat has no active note, so
+pane. With a note open, the title bar also shows **AI 助手** and **大纲**
+while the pane is visible. Switching between them preserves the chat.
+Click the left bubble again to close chat. Each panel has its own width.
+Select text and choose **询问 AI** in the document context menu. For a
+rendered table selection the assistant receives only the selected cell text
+as a read-only excerpt. On the welcome screen chat has no active note, so
 note edits and automatic attachments are unavailable.
 
 ## Continue a conversation

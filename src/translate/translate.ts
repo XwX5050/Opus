@@ -1,6 +1,6 @@
 /**
- * Document translation pipeline: segments the Markdown, protects inline
- * code/math spans with placeholders, subdivides over-long paragraphs into
+ * Document translation pipeline: segments the Markdown, protects layout,
+ * code and math with placeholders, subdivides over-long paragraphs into
  * provider-friendly chunks, drops chunks already written in the target
  * language, and packs the remainder into static batches — at most
  * TRANSLATION_BATCH_MAX_UNITS units or TRANSLATION_BATCH_MAX_CHARS characters
@@ -17,9 +17,9 @@
 import type { DocumentPort, TranslateSegmentsOptions } from "../document/DocumentPort";
 import { translationAlignment, type TranslationAlignment } from "./alignment";
 import { hasTranslatableLetters, isLikelyTargetLanguage } from "./languageGuess";
+import { markdownChunks, protectMarkdown, restoreMarkdown, retryMarkdown, unwrapTranslation } from "./markdownLayout";
 import {
   PLACEHOLDER_OPEN,
-  protectInlineSpans,
   replaceInlineSpans,
   restoreInlineSpans,
   type InlineSpan,
@@ -28,7 +28,6 @@ import {
   MAX_TRANSLATABLE_CHUNK_LENGTH,
   reassembleTranslation,
   splitMarkdownSegments,
-  subdivideSegment,
 } from "./segments";
 import type { TranslationSettings } from "./types";
 
@@ -141,13 +140,14 @@ const spansForChunk = (
   spans: readonly InlineSpan[],
 ): readonly InlineSpan[] => {
   if (spans.length === 0 || !chunk.includes(PLACEHOLDER_OPEN)) return [];
-  const present = new Set<number>();
+  // The generated ids are consecutive. A large table can have tens of
+  // thousands of markers, so visit only the ones in this provider unit.
+  const present: InlineSpan[] = [];
   for (const match of chunk.matchAll(/⟪(\d+)⟫/g)) {
-    present.add(Number(match[1]));
+    const span = spans[Number(match[1]) - spans[0].index];
+    if (span) present.push(span);
   }
-  return present.size === 0
-    ? []
-    : spans.filter((span) => present.has(span.index));
+  return present;
 };
 
 export interface TranslationCounts {
@@ -205,7 +205,7 @@ export interface TranslateDocumentOptions {
 /** One translation unit: a chunk of a translatable segment. */
 interface TranslationUnit {
   /**
-   * Chunk text as sent to the provider; inline code/math spans inside it are
+   * Chunk text as sent to the provider; protected Markdown spans inside it are
    * replaced with ⟪n⟫ placeholders. A segment's chunks stay contiguous in the
    * unit list and concatenate back to the segment's protected text exactly.
    */
@@ -218,6 +218,8 @@ interface TranslationUnit {
   readonly originalText: string;
   /** The segment's inline spans, restored from the provider's reply. */
   readonly spans: readonly InlineSpan[];
+  /** Layout delimiters have fixed positions, unlike inline math or code. */
+  readonly structured: boolean;
 }
 
 /**
@@ -307,7 +309,7 @@ export async function translateDocument(
   signal?.addEventListener("abort", onExternalAbort, { once: true });
 
   try {
-    // Protect inline code/math spans with placeholders *before* subdividing so
+    // Protect Markdown spans with placeholders *before* subdividing so
     // a chunk boundary can never land inside a span. Each chunk then becomes
     // its own translation unit; a segment's chunks are contiguous in `units`,
     // so their translations join back in order.
@@ -324,9 +326,9 @@ export async function translateDocument(
     for (let index = 0; index < translatable.length; index++) {
       if (shouldPause(index)) await pause();
       unitStartBySegment.push(units.length);
-      const protectedSegment = protectInlineSpans(translatable[index].text);
+      const protectedSegment = protectMarkdown(translatable[index].text);
       const spans = protectedSegment.spans;
-      const chunks = subdivideSegment(protectedSegment.text);
+      const chunks = markdownChunks(protectedSegment);
       unitCountBySegment.push(chunks.length);
       for (const chunk of chunks) {
         const chunkSpans = spansForChunk(chunk, spans);
@@ -334,6 +336,7 @@ export async function translateDocument(
           text: chunk,
           originalText: replaceInlineSpans(chunk, chunkSpans),
           spans: chunkSpans,
+          structured: !!protectedSegment.structured,
         });
         unitSegmentIndex.push(index);
       }
@@ -414,7 +417,7 @@ export async function translateDocument(
       const unit = units[index];
       if (
         !hasTranslatableLetters(unit.text) ||
-        isLikelyTargetLanguage(unit.originalText, settings.targetLanguage)
+        isLikelyTargetLanguage(unit.structured ? unit.text : unit.originalText, settings.targetLanguage)
       ) {
         // Already in the target language or contains no translatable letters
         // (e.g. horizontal rules, pure numbers, standalone code spans): keep
@@ -705,10 +708,27 @@ export async function translateDocument(
       }
     };
 
-    /** One-unit request, used for the un-protected fallback retry. */
-    const translateSingle = async (text: string): Promise<string | undefined> => {
-      const results = await translateWithRetry([text]);
-      return results[0];
+    const restoreUnit = (unit: TranslationUnit, reply: string | undefined) => {
+      if (reply === undefined) return unit.originalText;
+      const translated = unwrapTranslation(reply);
+      // Structural slots already carry the exact line breaks, including a
+      // leading newline if a chunk starts at the next row or list item.
+      if (unit.structured) return restoreMarkdown(unit.text, unit.spans, translated);
+      const restored = unit.spans.length
+        ? restoreInlineSpans(unit.text, translated, unit.spans)
+        : translated;
+      return restored === null ? null : normalizeTranslatedBlock(unit.originalText, restored);
+    };
+
+    const retryUnit = async (unit: TranslationUnit) => {
+      if (unit.structured) {
+        return await retryMarkdown(unit.text, unit.spans, TRANSLATION_BATCH_MAX_UNITS, translateBatchWithBisect)
+          ?? unit.originalText;
+      }
+      const [plain] = await translateWithRetry([unit.originalText]);
+      return plain === undefined
+        ? unit.originalText
+        : normalizeTranslatedBlock(unit.originalText, unwrapTranslation(plain));
     };
 
     const applyBatchResults = async (
@@ -720,40 +740,20 @@ export async function translateDocument(
         if (failed || runController.signal.aborted) return;
         const unit = batch.units[offset];
         const unitIndex = batch.unitIndices[offset];
-        const translated = results[offset];
-        if (unit.spans.length === 0) {
-          const result =
-            translated === undefined
-              ? unit.originalText
-              : normalizeTranslatedBlock(unit.text, translated);
+        const result = restoreUnit(unit, results[offset]);
+        if (result === null) {
+          fallbackUnits.push({ unit, unitIndex });
+        } else {
           setUnitResult(unitIndex, result);
           completeUnit();
-        } else if (translated === undefined) {
-          setUnitResult(unitIndex, unit.originalText);
-          completeUnit();
-        } else {
-          const restored = restoreInlineSpans(unit.text, translated, unit.spans);
-          if (restored !== null) {
-            setUnitResult(
-              unitIndex,
-              normalizeTranslatedBlock(unit.text, restored),
-            );
-            completeUnit();
-          } else {
-            fallbackUnits.push({ unit, unitIndex });
-          }
         }
       }
       if (fallbackUnits.length > 0) {
         await Promise.all(
           fallbackUnits.map(async ({ unit, unitIndex }) => {
             if (failed || runController.signal.aborted) return;
-            const plain = await translateSingle(unit.originalText);
+            const result = await retryUnit(unit);
             if (failed || runController.signal.aborted) return;
-            const result =
-              plain === undefined
-                ? unit.originalText
-                : normalizeTranslatedBlock(unit.originalText, plain);
             setUnitResult(unitIndex, result);
             completeUnit();
           }),

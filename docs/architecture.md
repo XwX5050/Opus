@@ -67,6 +67,13 @@ covers setup and checks.
   Track path changes on rename and prune file and folder targets after trash.
   Seed missing `workspaceFolders` from legacy recents. An explicit empty list
   survives restore. Forgetting a folder removes only its history entries.
+- `app/useDocumentBookmarks.ts` opens a saved passage through the same
+  guarded navigation path as the file tree. Use the current LF-normalized
+  editor revision and wait for composition to finish. A jump changes only
+  selection and scroll. `workspace/passageAnchor.ts` stores UTF-16 offsets,
+  a one-based line, bounded text samples and a text check for long selections.
+  If the text moves, verify its location against its surroundings before
+  refreshing the anchor. Ambiguous or missing text leaves the editor alone.
 - `workspace.rs` anchors relative paths at the opened canonical root. Validate
   extensions and reject traversal and escaping symlinks. Search saved content
   only. Recheck root access, file identity and timestamps on cache hits in
@@ -85,13 +92,30 @@ covers setup and checks.
   A narrow window reclaims the right pane before the explorer. Preserve saved
   preferences during automatic hiding, the restore margin on resize and
   independent widths for the outline and chat.
-- Keep scroll inside each pane and preserve native titlebar dragging. Render
-  the document title inside the editor scroller but outside editable content.
-  Reserve its measured height so the scrollbar stays stable at the first line.
+- Keep scrolling inside each pane and preserve native titlebar dragging.
+  The document title follows the editor scroll inside a reserved title row.
+  The reading toggle and current-tab menu stay in that row above the text.
+  The menu shares translation and presentation actions with the title bar.
+  The editor context menu offers passage translation for a selection and
+  document translation otherwise. Resolve document actions against the
+  active tab while the menu is open so a completed background translation
+  updates both the label and presentation availability.
+  The expanded right pane exposes translation, presentation, outline and
+  assistant controls in the title bar. The activity rail also opens chat.
+- `editor/OutlinePanel.tsx` filters the published heading tree and keeps
+  temporary folds separate from document folds. The auto-scroll switch
+  controls only outline movement. The current section still tracks editor
+  scroll with the same inset as outline navigation. When a short document
+  cannot scroll to that inset, honor the chosen heading at the bottom.
 - `app/TabList.tsx` owns keyboard navigation and horizontal overflow.
   `app/TabButton.tsx` keeps 160 px tabs, both ends of long names, a full name
   on hover for truncated labels and full accessible names. Selection, dirty,
   conflict and missing-file states remain distinct.
+- `app/ContextMenu.tsx` restores focus and native selection before running
+  an action. Pointer and keyboard highlighting are exclusive. The document
+  menu distinguishes CodeMirror ranges from table DOM ranges, including
+  a collapsed cell caret. A selection offers a single passage bookmark
+  action. Only accurately mapped source spans can become passage bookmarks.
 - Use `theme/tokens.css` and validated preferences. Keep native window colors
   synchronized with the canvas. Preserve the plain hex dark canvas and keep
   the user accent independent of code colors and the effort slider. Use
@@ -114,6 +138,13 @@ covers setup and checks.
   to the CodeMirror document. Reading mode stays read-only. Switch grammar via
   a `Compartment` to preserve history. Only a complete outline may prune
   collapsed headings. See [large-file behavior](performance.md#light-mode-and-core-markdown-grammar).
+- Document editing and reading use CodeMirror block wrappers for fenced and
+  indented code, blockquotes and standalone HTML comments. Wrap only the
+  outer block, map its range during composition and keep padding on measured
+  lines. Paint the background and shadow once per block. Reading-mode
+  transitions move the whole card together and restore its position on
+  interruption. Keep the content focusable when switching to read-only mode.
+  Inline code and presentation slides retain their own styling.
 - Preserve native table editing, clipboard and undo behavior. Focus reveals
   raw cell text with one inset glow or a system outline in forced colors.
   `editor/tableInline.ts` emits only text and known spans.
@@ -174,7 +205,17 @@ context accounting, reference access, prompt limits or proposal handling.
   settings. Ignore stale key lookups and cancel obsolete retries and requests.
   Keep translations read-only and restore the original editor state, undo
   history and reading position when returning to the source.
-- `translate/segments.ts` protects non-translatable Markdown.
+- `app/SelectionTranslationPopover.tsx` owns a separate cancellable request.
+  Capture the selection before the menu takes focus. For rendered table
+  cells use the selected DOM text, which may omit link destinations.
+  Only send the captured passage to the translation pipeline. Dismiss it on
+  tab or document changes and never publish it as the tab's translation.
+- `translate/segments.ts` protects non-translatable Markdown blocks.
+  `translate/markdownLayout.ts` uses the editor's Markdown grammar to keep
+  delimiters, link destinations, table rules and their spacing in order
+  across translated prose. If a reply loses or reorders layout tokens,
+  retry only the text between them. Keep original line breaks when joining
+  translated chunks and discard provider-added Markdown wrappers.
   `translate/placeholders.ts` validates inline placeholders separately from
   batch markers. `translate/translate.ts` schedules bounded viewport-first
   work, shares backoff on rate limits and splits failing batches. Avoid

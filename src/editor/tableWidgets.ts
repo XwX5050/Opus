@@ -11,6 +11,7 @@ import {
 } from "@codemirror/view";
 import {
   appendedTableRow,
+  decodeTableCell,
   extractMarkdownTables,
   findCurrentTable,
   serializeTableCell,
@@ -357,6 +358,77 @@ const cellSelectionTextOffsets = (cell: HTMLElement, range: Range) => {
   return { text, start: pointOffsets[0], end: pointOffsets[1] };
 };
 
+const ownedCellAtPoint = (view: EditorView, node: Node) => {
+  const element = (node instanceof Element ? node : node.parentElement)
+    ?.closest<HTMLElement>("th, td");
+  const root = element?.closest<HTMLElement>(".md-table-scroll");
+  if (!element || !root || !view.contentDOM.contains(root)) return null;
+  const context = widgetContexts.get(root);
+  if (context?.view !== view || !context.ownedCells.includes(element)) return null;
+  return { root, context, element };
+};
+
+interface TableMenuSelection {
+  hasText: boolean;
+  editable?: true;
+  from?: number;
+  to?: number;
+}
+
+/**
+ * A native cell selection takes precedence over CodeMirror's last selection,
+ * even for a caret. Keep ambiguous selections DOM-only: formatted labels may
+ * hide source text such as a link destination that the user never selected.
+ */
+export function tableSelectionForMenu(view: EditorView): TableMenuSelection | null {
+  const selection = view.dom.ownerDocument.getSelection();
+  if (!view.dom.isConnected || !selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  const start = ownedCellAtPoint(view, range.startContainer);
+  if (!start) return null;
+  const { root, context, element } = start;
+  if (selection.rangeCount !== 1) return { hasText: false };
+  const text = range.toString();
+  const result: TableMenuSelection = { hasText: text.length > 0 };
+  if (!element.contains(range.endContainer)) {
+    return ownedCellAtPoint(view, range.endContainer) ? result : null;
+  }
+  if (view.compositionStarted || context.composing.has(element)) return result;
+  const resolved = resolveCurrentOwnedCell(root, context, element);
+  if (!resolved) return result;
+  const { model } = resolved;
+  const offsets = cellSelectionTextOffsets(element, range);
+  if (
+    !offsets ||
+    offsets.text !== model.displayText ||
+    element.textContent !== model.displayText ||
+    offsets.text.slice(offsets.start, offsets.end) !== text
+  ) return result;
+
+  // Focusing a formatted cell replaces its text nodes and invalidates the range.
+  const preservesRange = element.ownerDocument.activeElement === element ||
+    (element.childNodes.length === 1 && element.firstChild instanceof Text);
+  if (
+    preservesRange &&
+    context.editable &&
+    !view.state.readOnly &&
+    element.getAttribute("contenteditable") === "true"
+  ) {
+    result.editable = true;
+  }
+  if (!result.hasText) return result;
+  let from = model.from + offsets.start;
+  if (model.source !== model.displayText) {
+    // Re-encode both sides, never the selection. This accounts for escaped
+    // pipes before the range and rejects a range cutting through an escape.
+    const before = serializeTableCell(offsets.text.slice(0, offsets.start));
+    const after = serializeTableCell(offsets.text.slice(offsets.end));
+    if (before + text + after !== model.source) return result;
+    from = model.from + before.length;
+  }
+  return { ...result, from, to: from + text.length };
+}
+
 const selectCellContents = (cell: HTMLElement) => {
   const selection = document.getSelection();
   if (!selection) return;
@@ -371,6 +443,10 @@ const handleClick = (root: HTMLElement, event: MouseEvent) => {
   const context = widgetContexts.get(root);
   const element = cellContainingEvent(root, event);
   if (!context || !element || context.editable || !context.onRequestEdit) return;
+  // A text drag also ends with a click. Switching to the editable source
+  // here would discard the native selection before a context-menu action.
+  const range = currentDomSelectionRange();
+  if (range && !range.collapsed && root.contains(range.commonAncestorContainer) && range.intersectsNode(element)) return;
   const resolved = resolveCurrentOwnedCell(root, context, element);
   if (!resolved) return;
   context.onRequestEdit({
@@ -641,6 +717,61 @@ const ownedCellAt = (
   }
   return element;
 };
+
+/** Mirror an already-selected source passage into its rendered table cell. */
+export function revealTablePassage(view: EditorView, from: number, to: number): boolean {
+  const { state } = view;
+  const { main } = state.selection;
+  const doc = view.dom.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection || !view.dom.isConnected || view.compositionStarted ||
+      from >= to || main.from !== from || main.to !== to) return false;
+
+  for (const root of view.contentDOM.querySelectorAll<HTMLElement>(".md-table-scroll")) {
+    const context = widgetContexts.get(root);
+    if (context?.view !== view || from < context.table.from || to > context.table.to) continue;
+    if (context.composing.size) return false;
+    const table = findCurrentTable(state, context.table.from, context.table.source);
+    if (!table) return false;
+    const cells = tableCells(table);
+    const index = cells.findIndex(cell => cell.from <= from && to <= cell.to);
+    const element = ownedCellAt(root, context, table, index);
+    if (!element || element.closest("[hidden], [inert]")) return false;
+
+    // Invert tableSelectionForMenu: only the two unselected sides may
+    // contain encoded pipes. Never widen or shift the passage to fit.
+    const cell = cells[index];
+    const start = from - cell.from;
+    const end = to - cell.from;
+    const before = decodeTableCell(cell.source.slice(0, start));
+    const text = cell.source.slice(start, end);
+    if (before + text + decodeTableCell(cell.source.slice(end)) !== cell.displayText) return false;
+
+    if (context.editable && !state.readOnly) {
+      if (element.getAttribute("contenteditable") !== "true") return false;
+      // Focus would reset a plain cell containing an uncommitted DOM edit.
+      if (!element.firstElementChild && element.textContent !== cell.displayText) return false;
+      // The normal focus handler replaces formatted spans with editable text.
+      element.focus({ preventScroll: true });
+      if (doc.activeElement !== element) return false;
+    }
+    // Reading mode leaves markup intact. Hidden link targets, math and
+    // formatted labels cannot be mapped by searching the visible text.
+    const node = element.firstChild;
+    if (!element.isConnected || view.state !== state || widgetContexts.get(root) !== context ||
+        view.compositionStarted || context.composing.size ||
+        ownedCellAt(root, context, table, index) !== element || element.childNodes.length !== 1 ||
+        !(node instanceof Text) || node.data !== cell.displayText) return false;
+    const range = doc.createRange();
+    range.setStart(node, before.length);
+    range.setEnd(node, before.length + text.length);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    return true;
+  }
+  return false;
+}
 
 const placeCaretInCell = (
   cell: HTMLElement,
@@ -1032,6 +1163,9 @@ export class MarkdownTableWidget extends WidgetType {
 
     const scroll = document.createElement("div");
     scroll.className = "md-table-scroll";
+    // Let the table take pointer focus without adding a tab stop. Otherwise
+    // focusing the outer editor on drag start restores its old caret.
+    scroll.tabIndex = -1;
     scroll.contentEditable = "false";
     scroll.setAttribute("contenteditable", "false");
 
@@ -1224,6 +1358,9 @@ export class MarkdownTableWidget extends WidgetType {
   }
 
   ignoreEvent(event: Event) {
+    // CodeMirror sees this widget as a single atomic replacement. Mapping a
+    // native reading-mode selection to that replacement collapses its range.
+    if (event.type === "selectionchange" && (!this.editable || this.readOnly)) return true;
     if (
       event.target instanceof Element &&
       event.target.closest(".md-table-horizontal-slider")

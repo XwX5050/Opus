@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
-import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
 import type { ClipboardImageInput, DirectoryEntry, DocumentPort } from "../document/DocumentPort";
@@ -21,7 +20,8 @@ import MarkdownEditor, {
   type TableFocusRequest,
 } from "../editor/MarkdownEditor";
 import { ASSISTANT_MIN, defaultAssistant } from "../assistant/types";
-import OutlinePanel from "../editor/OutlinePanel";
+import OutlinePanel, { type OutlinePanelHandle } from "../editor/OutlinePanel";
+import { DocumentViewActions, RightSidebarActions } from "./RightSidebarActions";
 import { useDocumentOutline } from "./useDocumentOutline";
 import { REDUCED_SYNTAX_MIN_LENGTH } from "../editor/performanceMode";
 import { useAutomaticPerformanceMode } from "./usePerformanceMode";
@@ -39,14 +39,14 @@ import {
   FileTextIcon,
   PanelLeftIcon,
   PanelRightIcon,
-  PencilLineIcon,
   QuickSwitchIcon,
-  TranslateIcon,
 } from "./icons";
 import SettingsDialog from "./SettingsDialog";
 import TabList from "./TabList";
 import TranslationProgress from "./TranslationProgress";
+import SelectionTranslationPopover, { type SelectionAnchor } from "./SelectionTranslationPopover";
 import WelcomeScreen from "./WelcomeScreen";
+import { useDocumentBookmarks } from "./useDocumentBookmarks";
 import { useSearchNavigation } from "./useSearchNavigation";
 import WindowControls, {
   isWindowsNative,
@@ -60,7 +60,9 @@ import {
 } from "./updates";
 import { type EventSubscriber, useAppController } from "./useAppController";
 import type { TranslationTextRange } from "../translate/translate";
-import type { TableCellEditRequest } from "../editor/tableWidgets";
+import { TRANSLATION_KEY_MISSING_MESSAGE } from "../translate/access";
+import { tableSelectionForMenu, type TableCellEditRequest } from "../editor/tableWidgets";
+import type { TableQuote } from "../assistant/content";
 import {
   animateDialogIntro,
   animatePanelIntro,
@@ -151,16 +153,16 @@ const AssistantPanel = lazy(() => import("../assistant/AssistantPanel"));
 const PresentationOverlay = lazy(() => import("../present/PresentationOverlay"));
 
 const ACTIVITY_RAIL_WIDTH = SHELL_ACTIVITY_RAIL_WIDTH;
-/**
- * Message the controller writes when the configured provider has no API key
- * in the credential store. The shell treats it as a configuration hint (not
- * a failure) and offers the settings action next to it.
- */
-const TRANSLATION_KEY_MISSING_MESSAGE = "请先在设置中配置翻译 API";
 
 interface PendingTableFocus extends TableFocusRequest {
   readonly tabId: string;
 }
+
+type ShellMenu = { x: number; y: number } & (
+  | { kind: "context"; items: readonly ContextMenuItem[] }
+  | { kind: "editor"; tabId: string; items: readonly ContextMenuItem[]; selectionAction?: ContextMenuItem }
+  | { kind: "document"; tabId: string }
+);
 
 /** A click on the toolbar can move focus away from the editor. Prefer the
  * caret if still in sight. After scrolling away, start at the reading line. */
@@ -256,27 +258,6 @@ export const withAssetScopeForSavedImage = (
   };
 };
 
-// Presentation/projection-screen glyph for the 演示模式 toggle, matching the
-// Lucide-style icon set in icons.tsx (24 viewBox, 2px strokes, round caps).
-const PresentationIcon = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width={20}
-    height={20}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={2}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M2 3h20" />
-    <path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" />
-    <path d="m7 21 5-5 5 5" />
-  </svg>
-);
-
 export default function AppShell({
   port,
   subscribeToEvents = null,
@@ -343,15 +324,14 @@ export default function AppShell({
   const [fileSwitcherOpen, setFileSwitcherOpen] = useState(false);
   const [quickEntry, setQuickEntry] = useState<DirectoryEntry>();
   const [focusOpenedTab, setFocusOpenedTab] = useState<string | null>(null);
-  // The shared right-click context menu; at most one open at a time. Items
-  // carry their own handlers, so the state only needs the position and the
-  // item list. The menu itself is intentionally not part of anyDialogOpen:
-  // the background stays interactive behind it.
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    items: ReadonlyArray<ContextMenuItem>;
+  const [contextMenu, setContextMenu] = useState<ShellMenu | null>(null);
+  const [selectionTranslation, setSelectionTranslation] = useState<{
+    tab: DocumentSnapshot;
+    doc: EditorView["state"]["doc"];
+    text: string;
+    anchor: SelectionAnchor;
   } | null>(null);
+  const closeSelectionTranslation = useCallback(() => setSelectionTranslation(null), []);
   const editorRef = useRef<MarkdownEditorHandle>(null);
   // Document-title rename (Obsidian-style): the title opens an inline editor
   // on click; the tab menu's 重命名 routes through `titleEditRequest` so the
@@ -371,7 +351,7 @@ export default function AppShell({
   const titleEditSequenceRef = useRef(0);
   // Rename failures surface through the same app-alert channel, dismissible
   // like external errors.
-  const [renameError, setRenameError] = useState<string | null>(null);
+  const [documentError, setDocumentError] = useState<string | null>(null);
   // Startup update check result; non-null only while the update prompt is
   // still pending or downloading.
   const [updateOffer, setUpdateOffer] = useState<UpdateOffer | null>(null);
@@ -383,8 +363,11 @@ export default function AppShell({
     useState<UpdateCheckState>("idle");
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [followOutline, setFollowOutline] = useState(true);
+  const outlinePanelRef = useRef<OutlinePanelHandle>(null);
   const [showAssistant, setShowAssistant] = useState(false);
   const [assistantAutofocus, setAssistantAutofocus] = useState<AbortController | null>(null);
+  const [tableQuote, setTableQuote] = useState<TableQuote>();
   const assistant = controller.assistantPreferences ?? defaultAssistant;
   const rightMin = showAssistant ? ASSISTANT_MIN : SIDEBAR_MIN_WIDTH;
   const [outlineResizing, setOutlineResizing] = useState(false);
@@ -405,6 +388,11 @@ export default function AppShell({
     outlineOpen,
   });
   const sidebarPanelVisible = panelDisplay.sidebarVisible;
+  const headerLeadingWidth = ACTIVITY_RAIL_WIDTH + (sidebarPanelVisible ? panelDisplay.sidebarWidth : 0);
+  // Browser shells have four file actions in place of the native menu. Use
+  // the same compact menu as Windows/Linux when they would displace the tabs.
+  const compactFiles = fileActionsInHeader && windowWidth - headerLeadingWidth < (outlineOpen ? 672 : 528);
+  const inlineFiles = fileActionsInHeader && !compactFiles;
   useLayoutEffect(() => {
     if (!sidebarPanelVisible) {
       setSidebarView("files");
@@ -431,11 +419,12 @@ export default function AppShell({
   // outline makes the explorer give way when both preferred widths no longer
   // fit. Expanding the explorer lets the guard close (and remember) the
   // outline through the same space rule.
-  const openRightPanel = (chat: boolean) => {
+  const openRightPanel = (chat: boolean, quote?: TableQuote) => {
     panelLayoutGuard.noteManualOutlineToggle();
     const width = chat ? assistantWidth : outline.width;
     if (!sidebar.collapsed) setSidebarAutoHidden(sidebar.width + width > panelDisplay.room);
     setShowAssistant(chat);
+    setTableQuote(quote);
     if (chat) setAssistantAutofocus(new AbortController());
     setOutlineOpen(true);
   };
@@ -683,6 +672,7 @@ export default function AppShell({
       maxWidth,
       direction: -1,
       setResizing: setOutlineResizing,
+      onLiveWidthChange: width => headerRef.current?.style.setProperty("--header-right-width", width + "px"),
       commit: commitRightWidth,
     });
   };
@@ -957,6 +947,12 @@ export default function AppShell({
     activeTranslation?.state.phase === "ready" &&
     activeTranslation.visible === true;
   const translationShown = translationReady || translatingPartial !== undefined;
+  // Don't retain a table's document revision after leaving the note.
+  useEffect(() => {
+    if (tableQuote && (!outlineOpen || activeEditorView?.state.doc !== tableQuote.source)) {
+      setTableQuote(undefined);
+    }
+  }, [tableQuote, outlineOpen, activeEditorView, active?.text, translationShown]);
   const presentationInvoker = useRef<HTMLElement | null>(null);
   const startPresentation = (initialMode: StageMode, selected = false) => {
     const view = activeEditorViewRef.current;
@@ -975,13 +971,13 @@ export default function AppShell({
   if (translationProgress) translationLabel = "取消翻译";
   else if (translationReady) translationLabel = "显示原文";
   else if (activeTranslation?.state.phase === "ready") translationLabel = "显示译文";
-  // While the outline is collapsed, the reading/translation state would be
-  // invisible (both controls live in the outline toolbar). A slim status bar
-  // above the editor keeps the state visible and offers an exit action.
-  const editorStateAction = translationReady ? "显示原文" : "返回编辑";
-  const showEditorStateBar = Boolean(
-    active && (!outlineOpen || showAssistant) && (translationShown || viewMode === "reading"),
-  );
+  const toggleDocumentTranslation = () => {
+    if (active) controller.toggleTranslation(active.id);
+  };
+  const presentDocument = (selected = false) => startPresentation("talk", selected);
+  // The reading control is always reachable. A translated document still
+  // needs a way back to its source when the titlebar tools are hidden.
+  const showEditorStateBar = translationShown && !outlineOpen;
   // The translation scheduler picks batches nearest the visible character
   // range of the active editor. The range is provided on demand — the getter
   // is read fresh at every batch pick, so no scroll listener is needed — and
@@ -1025,6 +1021,7 @@ export default function AppShell({
   const editorScrollState = useEditorScrollState(
     activeEditorView,
     outlineOpen && !showAssistant ? documentOutline.headings : null,
+    documentOutline.navigation,
   );
   // The title must never be made inert/aria-hidden while it owns focus: a
   // wheel scroll with the title button focused would otherwise drop focus to
@@ -1033,6 +1030,19 @@ export default function AppShell({
   const [titleHasFocus, setTitleHasFocus] = useState(false);
   const titleCompact =
     editorScrollState.titleCompact && titleEditing === null && !titleHasFocus;
+  // The title and controls share a fixed slot. Only the title follows the
+  // document scroll, leaving the buttons clear of CodeMirror's text and caret.
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    const scroller = activeEditorView?.scrollDOM;
+    if (!title || !scroller || titleCompact) return;
+    const follow = () => {
+      title.style.translate = titleEditing || titleHasFocus ? "" : `0 ${-scroller.scrollTop}px`;
+    };
+    follow();
+    scroller.addEventListener("scroll", follow, { passive: true });
+    return () => scroller.removeEventListener("scroll", follow);
+  }, [activeEditorView, titleCompact, titleEditing, titleHasFocus]);
   // Closing the inline title editor removes the focused input; browsers move
   // focus to the body without a React blur in that case, so clear the flag
   // unless focus really stayed inside the title.
@@ -1104,6 +1114,13 @@ export default function AppShell({
   const showTranslationProgress =
     activeTranslation?.visible && !anyDialogOpen && !fileSwitcherOpen && !presenting;
   const stageOpen = presenting && !anyDialogOpen && !fileSwitcherOpen;
+  const selectionOpen = selectionTranslation !== null &&
+    active?.id === selectionTranslation.tab.id && active.path === selectionTranslation.tab.path &&
+    active.text === selectionTranslation.tab.text && activeEditorView?.state.doc === selectionTranslation.doc &&
+    !anyDialogOpen && !fileSwitcherOpen && !presenting && !translationProgress && !contextMenu;
+  useEffect(() => {
+    if (selectionTranslation && !selectionOpen) setSelectionTranslation(null);
+  }, [selectionTranslation, selectionOpen]);
   useLayoutEffect(() => {
     if (presenting || anyDialogOpen || !presentationInvoker.current) return;
     const el = presentationInvoker.current;
@@ -1113,7 +1130,7 @@ export default function AppShell({
   }, [presenting, anyDialogOpen]);
   // The app-wide alert channel. A missing translation key is a setup hint,
   // not a failure: it gets a quieter accent tone and a direct settings action.
-  const alertMessage = renameError ?? controller.error ?? externalError;
+  const alertMessage = documentError ?? controller.error ?? externalError;
   const translationKeyHint = alertMessage === TRANSLATION_KEY_MISSING_MESSAGE;
 
   useGSAP(
@@ -1185,7 +1202,7 @@ export default function AppShell({
         Boolean(active),
         outlineOpen,
         showAssistant,
-        fileActionsInHeader,
+        inlineFiles,
       ],
       revertOnUpdate: true,
     },
@@ -1373,6 +1390,12 @@ export default function AppShell({
     return tab.id;
   }, []);
 
+  const documentBookmarks = useDocumentBookmarks({
+    active, view: activeEditorView, controller, navigation,
+    openFile: openSidebarFile, report: setDocumentError,
+    translated: translationShown, translating: !!translationProgress,
+  });
+
   // Enter in the switcher or a new note field should lead straight to
   // typing. Wait for the newly activated tab's own CodeMirror instance.
   const openForEditing = useCallback(async (path: string, valid?: () => boolean) => {
@@ -1453,7 +1476,7 @@ export default function AppShell({
     } catch (caught) {
       // The title falls back to the still-valid old name; the error message
       // explains why through the app-alert channel.
-      setRenameError(errorMessage(caught));
+      setDocumentError(errorMessage(caught));
       setTitleEditing(null);
     }
   };
@@ -1499,6 +1522,7 @@ export default function AppShell({
   const openShellContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     setContextMenu({
+      kind: "context",
       x: event.clientX,
       y: event.clientY,
       items: [
@@ -1532,177 +1556,198 @@ export default function AppShell({
     });
   };
 
-  // Editor-area context menu: undo/redo, clipboard, select-all and the
-  // view-mode switch. In reading mode or while a translation is on screen
-  // the editing commands are disabled; 复制/全选 and the mode switch stay
-  // available.
-  const runEditorCommand = (command: "cut" | "copy" | "paste" | "selectAll") => {
-    void (async () => {
-      // A rendered table cell owns the DOM selection when the user is
-      // editing a cell: the menu command must then read/write that cell's
-      // DOM selection (restored by the context menu before the item runs),
-      // never CodeMirror's state selection.
-      const handledByCell =
-        (await editorRef.current?.runTableCellClipboardCommand(command)) ?? false;
-      if (handledByCell) return;
-      editorRef.current?.focus();
-      // jsdom and older engines lack execCommand; the editor still receives
-      // focus, which is the part the menu can guarantee.
-      document.execCommand?.(command);
-    })();
-  };
-
   const openEditorAreaContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
-    // No active tab: the empty state falls through to the shell fallback.
-    if (!active) return;
-    event.preventDefault();
+    if (!active) return; // The welcome screen uses the shell's file commands.
     event.stopPropagation();
-    const isMac = detectPathPlatform() === "macos";
-    const mod = isMac ? "⌘" : "Ctrl+";
-    const shiftMod = isMac ? "⇧⌘" : "Ctrl+Shift+";
-    const editing = viewMode === "editing" && !translationShown;
-    const disabledItem = (id: string, label: string, shortcut: string) => ({
-      id,
-      label,
-      shortcut,
-      disabled: true,
-      onSelect: () => {},
-    });
-    const selected = activeEditorViewRef.current?.state.selection.main;
-    const items: ReadonlyArray<ContextMenuItem> = [
-      editing
-        ? {
-            id: "undo",
-            label: "撤销",
-            shortcut: `${mod}Z`,
-            onSelect: () => {
-              editorRef.current?.undo();
-            },
+    // Native text controls own their selection and undo stack. Opening a
+    // document menu on a title field would also commit the rename on blur.
+    if (event.target instanceof Element && event.target.closest("input, textarea")) return;
+    event.preventDefault();
+
+    const view = activeEditorView;
+    if (!view) return;
+    const { doc, selection: { main, ranges } } = view.state;
+    // The browser can collapse the selection on right-click one event
+    // before CodeMirror receives selectionchange. Never reuse that old range.
+    const dom = view.dom.ownerDocument.getSelection();
+    const inDocument = view.contentDOM.contains(event.target as Node);
+    const blank = event.button === 2 && !inDocument;
+    const cleared = inDocument && dom?.isCollapsed && view.contentDOM.contains(dom.anchorNode);
+    const table = !blank ? tableSelectionForMenu(view) : null;
+    const selected = table ? table.hasText : !blank && !cleared && !main.empty;
+    const editing = viewMode === "editing" && !translationShown && !translationProgress;
+    const writable = editing && (!table || table.editable);
+    const mod = detectPathPlatform() === "macos" ? "⌘" : "Ctrl+";
+    const isCurrent = () => activeEditorViewRef.current === view && view.state.doc === doc;
+    const run = async (command: "cut" | "copy" | "paste" | "selectAll") => {
+      if (!isCurrent()) return;
+      if (table) {
+        if (table.editable) {
+          await editorRef.current?.runTableCellClipboardCommand(command);
+          return;
+        }
+        // Rendered table text may omit markup. Copy the restored DOM range,
+        // never a previous selection in the surrounding editor.
+        if (command === "copy") {
+          const selection = view.dom.ownerDocument.getSelection();
+          if (selection && !selection.isCollapsed && tableSelectionForMenu(view)?.hasText) {
+            await navigator.clipboard?.writeText(selection.toString()).catch(() => {});
           }
-        : disabledItem("undo", "撤销", `${mod}Z`),
-      editing
-        ? {
-            id: "redo",
-            label: "重做",
-            shortcut: `${shiftMod}Z`,
-            onSelect: () => {
-              editorRef.current?.redo();
-            },
-          }
-        : disabledItem("redo", "重做", `${shiftMod}Z`),
-      { type: "separator" },
-      editing
-        ? {
-            id: "cut",
-            label: "剪切",
-            shortcut: `${mod}X`,
-            onSelect: () => runEditorCommand("cut"),
-          }
-        : disabledItem("cut", "剪切", `${mod}X`),
-      {
-        id: "copy",
-        label: "复制",
-        shortcut: `${mod}C`,
-        onSelect: () => runEditorCommand("copy"),
-      },
-      editing
-        ? {
-            id: "paste",
-            label: "粘贴",
-            shortcut: `${mod}V`,
-            onSelect: () => runEditorCommand("paste"),
-          }
-        : disabledItem("paste", "粘贴", `${mod}V`),
-      { type: "separator" },
-      {
-        id: "select-all",
-        label: "全选",
-        shortcut: `${mod}A`,
-        onSelect: () => runEditorCommand("selectAll"),
-      },
-      { type: "separator" },
-      {
-        id: "assistant",
-        label: selected && !selected.empty ? "询问选中内容" : "询问助手",
-        shortcut: `${mod}K`,
-        disabled: !!translationProgress,
-        onSelect: openAssistant,
-      },
-      {
-        id: "toggle-mode",
-        label: editing ? "切换到阅读模式" : "切换到编辑模式",
-        shortcut: `${mod}E`,
-        onSelect: () => controller.toggleReading(active.id),
-      },
-      {
-        id: "focus-reading",
-        label: "专注阅读",
-        shortcut: `${shiftMod}E`,
-        disabled: !!translationProgress,
-        onSelect: () => startPresentation("reading"),
-      },
-      {
-        id: "presentation",
-        label: "演示模式",
-        shortcut: `${shiftMod}Enter`,
-        disabled: !!translationProgress,
-        onSelect: () => startPresentation("talk"),
-      },
-      ...(selected && !selected.empty && !translationProgress
-        ? [{ id: "present-selection", label: "演示选中内容", onSelect: () => startPresentation("talk", true) }]
-        : []),
-    ];
-    setContextMenu({ x: event.clientX, y: event.clientY, items });
+          return;
+        }
+      }
+      if (view.compositionStarted) return;
+      view.focus();
+      if (command === "selectAll") view.dispatch({ selection: { anchor: 0, head: doc.length } });
+      else document.execCommand?.(command);
+    };
+    const ask = () => {
+      if (!isCurrent() || view.compositionStarted) return;
+      if (table) {
+        const range = document.getSelection();
+        if (!range || range.isCollapsed || !tableSelectionForMenu(view)?.hasText) return;
+        const text = range.toString();
+        openRightPanel(true, { source: doc, text, from: table.from, to: table.to });
+      } else if (view.state.selection.main.eq(main)) {
+        openAssistant();
+      }
+    };
+
+    const items: ContextMenuItem[] = [];
+    if (editing) {
+      items.push({
+        id: "undo", label: "撤销", shortcut: mod + "Z",
+        onSelect: () => { if (isCurrent()) editorRef.current?.undo(); },
+      }, { type: "separator" });
+    }
+    if (selected) {
+      if (writable) items.push({ id: "cut", label: "剪切", shortcut: mod + "X", onSelect: () => void run("cut") });
+      items.push({ id: "copy", label: "复制", shortcut: mod + "C", onSelect: () => void run("copy") });
+    }
+    if (writable) items.push({ id: "paste", label: "粘贴", shortcut: mod + "V", onSelect: () => void run("paste") });
+    items.push({ id: "select-all", label: "全选", shortcut: mod + "A", onSelect: () => void run("selectAll") });
+    const range = !selected ? undefined : !table ? main :
+      table.from !== undefined && table.to !== undefined ? { from: table.from, to: table.to } : null;
+    items.push({ type: "separator" }, documentBookmarks.menuItem(range));
+    if (selected && !translationProgress && !view.compositionStarted) {
+      items.push({
+        id: "assistant", label: "询问 AI", shortcut: mod + "K", onSelect: ask,
+      });
+    }
+    const x = event.clientX, y = event.clientY;
+    let selectionAction: ContextMenuItem | undefined;
+    // The primary range can be an empty caret beside other selections.
+    // Keep separate passages separate, without sending the text between them.
+    const passages = table || blank || (cleared && !main.empty) ? [] : ranges.filter(range => !range.empty);
+    if (table?.hasText || passages.length) {
+      // Capture before the menu takes focus. A table's rendered text can
+      // differ from its source and from CodeMirror's previous selection.
+      const text = table ? dom?.toString() ?? ""
+        : passages.map(range => doc.sliceString(range.from, range.to)).join("\n\n");
+      const rect = dom?.rangeCount && !dom.isCollapsed
+        ? dom.getRangeAt(0).getBoundingClientRect?.() : null;
+      const anchor = rect?.height ? rect : { left: x, right: x, top: y, bottom: y };
+      selectionAction = {
+        id: "translate-selection",
+        label: "翻译所选内容",
+        disabled: !text.trim() || view.compositionStarted,
+        onSelect: () => {
+          if (!isCurrent() || view.compositionStarted || !text.trim()) return;
+          setSelectionTranslation({ tab: active, doc, text, anchor });
+        },
+      };
+    }
+    setContextMenu({ kind: "editor", tabId: active.id, x, y, items, selectionAction });
   };
 
-  // Tab context menu: rename (untitled documents have no file to rename, so
-  // naming one goes through Save As), save (only dirty), close.
-  const openTabContextMenu = (tabId: string, event: ReactMouseEvent) => {
-    const tab = controller.state.tabs.find((candidate) => candidate.id === tabId);
-    if (!tab) return;
-    setContextMenu({
-      x: event.clientX,
-      y: event.clientY,
-      items: [
-        {
-          id: "rename",
-          label: "重命名",
-          onSelect: () => {
-            if (tab.path === null) {
-              void controller.saveAs(tabId);
-              return;
-            }
-            controller.activate(tabId);
-            titleEditSequenceRef.current += 1;
-            setTitleEditRequest({
-              tabId,
-              sequence: titleEditSequenceRef.current,
-            });
-          },
-        },
-        {
-          id: "save",
-          label: "保存",
-          disabled: tab.status !== "dirty" || Boolean(tab.pendingSave),
-          onSelect: () => void controller.save(tabId),
-        },
-        ...(tab.path ? [{
-          id: "bookmark",
-          label: fileBookmarked(tab.path) ? "移除书签" : "加入书签",
-          onSelect: () => {
-            const path = controllerRef.current.state.tabs.find(candidate => candidate.id === tabId)?.path;
-            if (path === tab.path && path) bookmarkFile(path);
-          },
-        }] : []),
-        { type: "separator" },
-        {
-          id: "close",
-          label: "关闭标签",
-          onSelect: () => closeTab(tabId),
-        },
-      ],
-    });
+  const translationItem: ContextMenuItem = {
+    id: "translate", label: translationLabel, onSelect: toggleDocumentTranslation,
   };
+
+  const tabMenuItems = (tab: DocumentSnapshot, includeTools = false): ContextMenuItem[] => {
+    const tabId = tab.id;
+    const items: ContextMenuItem[] = [
+      {
+        id: "rename",
+        label: "重命名",
+        onSelect: () => {
+          if (tab.path === null) {
+            void controller.saveAs(tabId);
+            return;
+          }
+          controller.activate(tabId);
+          titleEditSequenceRef.current += 1;
+          setTitleEditRequest({
+            tabId,
+            sequence: titleEditSequenceRef.current,
+          });
+        },
+      },
+      {
+        id: "save",
+        label: "保存",
+        disabled: tab.status !== "dirty" || Boolean(tab.pendingSave),
+        onSelect: () => void controller.save(tabId),
+      },
+      ...(tab.path ? [{
+        id: "bookmark",
+        label: fileBookmarked(tab.path) ? "移除书签" : "加入书签",
+        onSelect: () => {
+          const path = controllerRef.current.state.tabs.find(candidate => candidate.id === tabId)?.path;
+          if (path === tab.path && path) bookmarkFile(path);
+        },
+      }] : []),
+    ];
+    if (includeTools) {
+      items.push(
+        { type: "separator" },
+        translationItem,
+        {
+          id: "present",
+          label: "演示模式",
+          disabled: !!translationProgress,
+          onSelect: presentDocument,
+          onShiftSelect: () => presentDocument(true),
+        },
+      );
+    }
+    items.push({ type: "separator" }, { id: "close", label: "关闭标签", onSelect: () => closeTab(tabId) });
+    return items;
+  };
+
+  const openTabContextMenu = (tabId: string, event: ReactMouseEvent) => {
+    const tab = controller.state.tabs.find(candidate => candidate.id === tabId);
+    if (tab) setContextMenu({ kind: "context", x: event.clientX, y: event.clientY, items: tabMenuItems(tab) });
+  };
+
+  const documentMenuOpen = contextMenu?.kind === "document" && contextMenu.tabId === active?.id;
+  const toggleDocumentMenu = (button: HTMLButtonElement) => {
+    if (!active) return;
+    if (documentMenuOpen) {
+      setContextMenu(null);
+      return;
+    }
+    const rect = button.getBoundingClientRect();
+    button.focus({ preventScroll: true });
+    setContextMenu({ kind: "document", x: rect.right, y: rect.bottom + 4, tabId: active.id });
+  };
+
+  // Preserve the selection captured on right-click, but keep translation and
+  // presentation actions in sync if a background translation finishes.
+  const staleMenu = contextMenu !== null && contextMenu.kind !== "context" && contextMenu.tabId !== active?.id;
+  const currentMenuItems = () => {
+    if (!contextMenu || staleMenu) return null;
+    switch (contextMenu.kind) {
+      case "document": return active && tabMenuItems(active, true);
+      case "editor": return [...contextMenu.items,
+        translationProgress ? translationItem : contextMenu.selectionAction ?? translationItem];
+      case "context": return contextMenu.items;
+    }
+  };
+  const menuItems = currentMenuItems();
+  useEffect(() => {
+    if (staleMenu) setContextMenu(null);
+  }, [staleMenu]);
 
   const installUpdate = () => {
     if (updateOffer === null || updateDownloading) return;
@@ -1802,6 +1847,9 @@ export default function AppShell({
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const fileMenuAnchorRef = useRef<HTMLDivElement>(null);
   const fileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!compactFiles && !customFileHeader) setFileMenuOpen(false);
+  }, [compactFiles, customFileHeader]);
 
   useEffect(() => {
     if (!fileMenuOpen) return;
@@ -1907,14 +1955,6 @@ export default function AppShell({
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
   }, []);
-
-  const wasAssistant = useRef(false);
-  useLayoutEffect(() => {
-    if (wasAssistant.current && !showAssistant && outlineOpen) {
-      outlineRef.current?.querySelector<HTMLElement>(".outline-title-button")?.focus({ preventScroll: true });
-    }
-    wasAssistant.current = showAssistant;
-  }, [showAssistant, outlineOpen]);
 
   const onShellKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (anyDialogOpen || fileSwitcherOpen || presenting) return;
@@ -2079,6 +2119,62 @@ export default function AppShell({
     void getCurrentWindow().startDragging();
   };
 
+  const fileMenu = (customFileHeader || compactFiles) && (
+    <div className="file-menu-anchor" ref={fileMenuAnchorRef}>
+      <button
+        ref={fileMenuButtonRef}
+        type="button"
+        className="icon-button file-menu-toggle"
+        aria-haspopup="menu"
+        aria-expanded={fileMenuOpen}
+        aria-controls="file-menu"
+        aria-label="文件"
+        title="文件"
+        onClick={() => setFileMenuOpen((open) => !open)}
+      >
+        <FileTextIcon size={16} />
+      </button>
+      {fileMenuOpen && (
+        <div
+          id="file-menu"
+          role="menu"
+          aria-label="文件"
+          className="file-menu"
+          onKeyDown={onFileMenuKeyDown}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => runFileMenuAction(() => controller.newDocument())}
+          >
+            新建
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => runFileMenuAction(() => void controller.openFiles())}
+          >
+            打开文件
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => runFileMenuAction(openWorkspaceFromUser)}
+          >
+            打开文件夹
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => runFileMenuAction(() => void controller.saveAs(active?.id))}
+          >
+            另存为…
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <main
       ref={shellRef}
@@ -2114,69 +2210,17 @@ export default function AppShell({
         aria-label="应用标题栏"
         className="app-header"
         data-sidebar-collapsed={sidebarPanelVisible ? "false" : "true"}
+        data-file-actions={inlineFiles}
         data-tauri-drag-region
         onMouseDown={onHeaderMouseDown}
         onDoubleClick={onHeaderDoubleClick}
         style={{
-          "--header-leading-width": `${ACTIVITY_RAIL_WIDTH + (sidebarAvailable && sidebarPanelVisible ? panelDisplay.sidebarWidth : 0)}px`,
+          "--header-right-width": panelDisplay.outlineWidth + "px",
+          "--header-leading-width": headerLeadingWidth + "px",
         } as CSSProperties}
       >
         <div className="app-header-leading">
-        {customFileHeader && (
-          <div className="file-menu-anchor" ref={fileMenuAnchorRef}>
-            <button
-              ref={fileMenuButtonRef}
-              type="button"
-              className="icon-button file-menu-toggle"
-              aria-haspopup="menu"
-              aria-expanded={fileMenuOpen}
-              aria-controls="file-menu"
-              aria-label="文件"
-              title="文件"
-              onClick={() => setFileMenuOpen((open) => !open)}
-            >
-              <FileTextIcon size={16} />
-            </button>
-            {fileMenuOpen && (
-              <div
-                id="file-menu"
-                role="menu"
-                aria-label="文件"
-                className="file-menu"
-                onKeyDown={onFileMenuKeyDown}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => runFileMenuAction(() => controller.newDocument())}
-                >
-                  新建
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => runFileMenuAction(() => void controller.openFiles())}
-                >
-                  打开文件
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => runFileMenuAction(openWorkspaceFromUser)}
-                >
-                  打开文件夹
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => runFileMenuAction(() => void controller.saveAs(active?.id))}
-                >
-                  另存为…
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+          {customFileHeader && fileMenu}
         {sidebarAvailable && (
           <button
             type="button"
@@ -2213,13 +2257,27 @@ export default function AppShell({
         <div className="app-header-actions">
         {controller.state.tabs.length > 0 && (
           <>
-            {fileActionsInHeader && (
+            {compactFiles && fileMenu}
+            {inlineFiles && (
               <>
                 <button type="button" onClick={controller.newDocument}>新建</button>
                 <button type="button" onClick={() => void controller.openFiles()}>打开文件</button>
                 <button type="button" onClick={openWorkspaceFromUser}>打开文件夹</button>
                 <button type="button" onClick={() => void controller.saveAs(active?.id)}>另存为…</button>
               </>
+            )}
+            {active && outlineOpen && (
+              <RightSidebarActions
+                assistant={showAssistant}
+                translationLabel={translationLabel}
+                translated={translationReady}
+                translating={!!translationProgress}
+                presenting={presenting}
+                onTranslate={toggleDocumentTranslation}
+                onPresent={presentDocument}
+                onOutline={() => showAssistant ? openOutlinePanel() : outlinePanelRef.current?.focusCurrent()}
+                onAssistant={openAssistant}
+              />
             )}
             {rightPanelAvailable && (
               <button
@@ -2306,6 +2364,7 @@ export default function AppShell({
               reveal={revealEntry} onReveal={revealSidebarPanel}
               onView={view => { setRevealEntry(undefined); setSidebarView(view); }}
               onOpenFile={openSidebarFile}
+              onOpenPassage={documentBookmarks.openPassage}
               onOpenCreatedNote={openForEditing} createdEntry={quickEntry}
               onSearchResult={match => { navigation.current++; void search.openResult(match); }}
               onNewNote={controller.newDocument}
@@ -2345,64 +2404,72 @@ export default function AppShell({
           className="editor-area"
           onContextMenu={openEditorAreaContextMenu}
         >
-        {active && activeEditorView && createPortal(
-          <div
-            ref={titleRef}
-            className="document-title"
-            data-compact={titleCompact ? "true" : undefined}
-            inert={titleCompact ? true : undefined}
-            aria-hidden={titleCompact ? true : undefined}
-            onFocus={() => setTitleHasFocus(true)}
-            onBlur={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setTitleHasFocus(false);
-              }
-            }}
-          >
-            {titleEditing?.tabId === active.id && titleEditableFor(active) ? (
-              <InlineNameInput
-                key={titleEditing.sequence}
-                ariaLabel="文档标题"
-                defaultValue={titleBaseName(active.title)}
-                commitOnBlur
-                onCommit={(name) => void submitDocumentRename(name)}
-                onCancel={() => setTitleEditing(null)}
-              />
-            ) : titleEditableFor(active) && !translationShown ? (
-              <button
-                type="button"
-                className="document-title-button"
-                title="重命名"
-                onClick={() => {
-                  titleEditSequenceRef.current += 1;
-                  setTitleEditing({
-                    tabId: active.id,
-                    sequence: titleEditSequenceRef.current,
-                  });
-                }}
-              >
-                {titleBaseName(active.title)}
-              </button>
-            ) : active.path === null &&
-              active.pendingSave === undefined &&
-              !translationShown ? (
-              // An untitled document has no file to rename; clicking its
-              // title names it by saving it.
-              <button
-                type="button"
-                className="document-title-button"
-                title="命名并保存"
-                onClick={() => void controller.saveAs(active.id)}
-              >
-                {active.title}
-              </button>
-            ) : (
-              <span className="document-title-static">
-                {titleBaseName(active.title)}
-              </span>
-            )}
-          </div>,
-          activeEditorView.scrollDOM,
+        {active && (
+          <div className="document-view-bar">
+            <div
+              ref={titleRef}
+              className="document-title"
+              data-compact={titleCompact ? "true" : undefined}
+              inert={titleCompact ? true : undefined}
+              aria-hidden={titleCompact ? true : undefined}
+              onFocus={() => setTitleHasFocus(true)}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setTitleHasFocus(false);
+                }
+              }}
+            >
+              {titleEditing?.tabId === active.id && titleEditableFor(active) ? (
+                <InlineNameInput
+                  key={titleEditing.sequence}
+                  ariaLabel="文档标题"
+                  defaultValue={titleBaseName(active.title)}
+                  commitOnBlur
+                  onCommit={(name) => void submitDocumentRename(name)}
+                  onCancel={() => setTitleEditing(null)}
+                />
+              ) : titleEditableFor(active) && !translationShown ? (
+                <button
+                  type="button"
+                  className="document-title-button"
+                  title="重命名"
+                  onClick={() => {
+                    titleEditSequenceRef.current += 1;
+                    setTitleEditing({
+                      tabId: active.id,
+                      sequence: titleEditSequenceRef.current,
+                    });
+                  }}
+                >
+                  {titleBaseName(active.title)}
+                </button>
+              ) : active.path === null &&
+                active.pendingSave === undefined &&
+                !translationShown ? (
+                // An untitled document has no file to rename; clicking its
+                // title names it by saving it.
+                <button
+                  type="button"
+                  className="document-title-button"
+                  title="命名并保存"
+                  onClick={() => void controller.saveAs(active.id)}
+                >
+                  {active.title}
+                </button>
+              ) : (
+                <span className="document-title-static">
+                  {titleBaseName(active.title)}
+                </span>
+              )}
+            </div>
+            <DocumentViewActions
+              reading={translationShown || viewMode === "reading"}
+              translated={translationShown || !!translationProgress}
+              menuOpen={documentMenuOpen}
+              onToggleReading={() => controller.toggleReading(active.id)}
+              onMenu={toggleDocumentMenu}
+            />
+          </div>
         )}
         {showEditorStateBar && active && (
           <div className="editor-state-bar" role="group" aria-label="视图状态">
@@ -2410,27 +2477,19 @@ export default function AppShell({
               type="button"
               className="editor-state-chip"
               title="展开大纲"
-              aria-label={`${
-                translationShown ? "正在查看译文" : "阅读模式"
-              }，打开大纲`}
+              aria-label="正在查看译文，打开大纲"
               onClick={openOutlinePanel}
             >
               <BookOpenIcon />
-              <span>
-                {translationShown ? "正在查看译文" : "阅读模式"}
-              </span>
+              <span>正在查看译文</span>
             </button>
             {!translationProgress && (
               <button
                 type="button"
                 className="editor-state-exit"
-                onClick={() =>
-                  translationShown
-                    ? controller.toggleTranslation(active.id)
-                    : controller.toggleReading(active.id)
-                }
+                onClick={() => controller.toggleTranslation(active.id)}
               >
-                {editorStateAction}
+                显示原文
               </button>
             )}
           </div>
@@ -2625,6 +2684,7 @@ export default function AppShell({
                     <AssistantPanel
                       visible={showAssistant && outlineOpen}
                       focusRequest={assistantAutofocus.signal}
+                      tableQuote={tableQuote}
                       port={port}
                       tabId={active?.id ?? "welcome"}
                       tabIds={tabIdsKey}
@@ -2641,50 +2701,14 @@ export default function AppShell({
                         ...(previous ?? assistant),
                         selections: { ...previous?.selections, [assistant.provider]: choice },
                       }))}
-                      onOutline={openOutlinePanel}
                     />
                   </Suspense>
                 )}
                 {!showAssistant && active && <OutlinePanel
-                  actions={
-                    <>
-                      <button
-                        type="button"
-                        className="icon-button translate-toggle"
-                        aria-pressed={translationReady}
-                        aria-label={translationLabel}
-                        title={translationLabel}
-                        onClick={() => controller.toggleTranslation(active.id)}
-                      >
-                        <TranslateIcon />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button view-mode-toggle"
-                        aria-pressed={viewMode === "reading"}
-                        aria-label={viewMode === "reading" ? "阅读模式" : "编辑模式"}
-                        title={
-                          viewMode === "reading"
-                            ? "切换到编辑模式"
-                            : "切换到阅读模式"
-                        }
-                        onClick={() => controller.toggleReading(active.id)}
-                      >
-                        {viewMode === "reading" ? <PencilLineIcon /> : <BookOpenIcon />}
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button presentation-toggle"
-                        aria-pressed={presenting}
-                        aria-label="演示模式"
-                        title="从当前位置演示（右键正文可选专注阅读）"
-                        disabled={!!translationProgress}
-                        onClick={() => startPresentation("talk")}
-                      >
-                        <PresentationIcon />
-                      </button>
-                    </>
-                  }
+                  ref={outlinePanelRef}
+                  documentId={active.id}
+                  autoScroll={followOutline}
+                  onAutoScrollChange={setFollowOutline}
                   headings={documentOutline.headings}
                   partial={documentOutline.partial}
                   activeId={editorScrollState.activeHeadingId}
@@ -2701,7 +2725,7 @@ export default function AppShell({
       </section>
       </div>
 
-      {(controller.error || externalError || renameError) && (
+      {(controller.error || externalError || documentError) && (
         <div
           role="alert"
           className="app-alert"
@@ -2721,11 +2745,11 @@ export default function AppShell({
               打开设置
             </button>
           )}
-          {renameError ? (
+          {documentError ? (
             <button
               type="button"
               aria-label="关闭错误提示"
-              onClick={() => setRenameError(null)}
+              onClick={() => setDocumentError(null)}
             >
               ×
             </button>
@@ -2904,10 +2928,20 @@ export default function AppShell({
         </div>
       )}
 
-      {contextMenu && (
+      {selectionOpen && (
+        <SelectionTranslationPopover
+          text={selectionTranslation.text}
+          anchor={selectionTranslation.anchor}
+          port={port}
+          settings={controller.translationSettings}
+          onClose={closeSelectionTranslation}
+          onSettings={() => openSettingsFrom(activeEditorView.contentDOM)}
+        />
+      )}
+      {contextMenu && menuItems && (
         <ContextMenu
-          position={{ x: contextMenu.x, y: contextMenu.y }}
-          items={contextMenu.items}
+          position={{ x: contextMenu.x, y: contextMenu.y, alignEnd: documentMenuOpen }}
+          items={menuItems}
           onClose={() => setContextMenu(null)}
         />
       )}

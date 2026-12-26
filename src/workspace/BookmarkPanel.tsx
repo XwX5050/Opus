@@ -17,6 +17,7 @@ export interface BookmarkPanelProps {
   setBookmarks: Dispatch<SetStateAction<readonly Bookmark[]>>;
   activePath: string | null;
   onOpenFile: (path: string) => void;
+  onOpenPassage?: (item: Bookmark) => void;
   onOpenFolder: (path: string) => void;
   onOpenSearch: (query: string) => void;
 }
@@ -25,10 +26,46 @@ type Editor =
   | { kind: "create"; root: string | null }
   | { kind: "rename" | "move"; id: string };
 
-const defaultName = (item: Bookmark) => item.kind === "file" || item.kind === "folder"
-  ? item.value.split(item.value.startsWith("/") ? "/" : /[\\/]/).at(-1) || item.value
-  : item.value;
+const fileName = (path: string) => path.split(path.startsWith("/") ? "/" : /[\\/]/).at(-1) || path;
+
+function defaultName(item: Bookmark) {
+  if (item.kind === "file" || item.kind === "folder") return fileName(item.value);
+  if (item.kind === "passage") {
+    const text = item.anchor?.head.trim() || item.anchor?.tail.trim() || "选段";
+    return text.replace(/\s+/g, " ");
+  }
+  return item.value;
+}
+
 const label = (item: Bookmark) => item.title || defaultName(item);
+
+function passageDetails(item: Bookmark, name: string) {
+  const source = fileName(item.value);
+  const line = item.anchor && `第 ${item.anchor.line} 行`;
+  const summary = item.title ? defaultName(item) : name;
+  const preview = summary === name ? name : `${name}\n${summary}`;
+  const location = line ? `${item.value} · ${line}` : item.value;
+  return {
+    source, line,
+    accessibleName: [name, source, line].filter(Boolean).join("，"),
+    title: `${preview}\n${location}`,
+  };
+}
+
+function BookmarkRowIcon({ kind }: { kind: Bookmark["kind"] }) {
+  switch (kind) {
+    case "group": return <DisclosureChevronIcon />;
+    case "search": return <SearchIcon size={15} />;
+    case "folder": return <FolderIcon size={15} />;
+    case "file": return <FileTextIcon size={15} />;
+    case "passage": return (
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+        <path d="M3 4v16M8 6h13M8 12h10M8 18h7" />
+      </svg>
+    );
+  }
+}
 
 function destinations(bookmarks: readonly Bookmark[], item: Bookmark) {
   const names: string[] = [];
@@ -60,7 +97,7 @@ export default function BookmarkPanel(props: BookmarkPanelProps) {
 }
 
 function BookmarkView({
-  root, bookmarks, setBookmarks, activePath, onOpenFile, onOpenFolder, onOpenSearch,
+  root, bookmarks, setBookmarks, activePath, onOpenFile, onOpenPassage, onOpenFolder, onOpenSearch,
 }: BookmarkPanelProps) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -104,6 +141,7 @@ function BookmarkView({
     switch (item.kind) {
       case "group": return expand(item.id, collapsed.has(item.id));
       case "file": return onOpenFile(item.value);
+      case "passage": return onOpenPassage ? onOpenPassage(item) : onOpenFile(item.value);
       case "folder": return onOpenFolder(item.value);
       case "search": return onOpenSearch(item.value);
     }
@@ -150,6 +188,8 @@ function BookmarkView({
     const { id, kind } = item;
     const group = kind === "group";
     const name = label(item);
+    const passage = kind === "passage" ? passageDetails(item, name) : null;
+    const accessibleName = passage?.accessibleName ?? name;
     const editing = editor && editor.kind !== "create" && editor.id === id;
     const active = kind === "file" && sameBookmarkRoot(item.value, current);
     return (
@@ -179,15 +219,23 @@ function BookmarkView({
             }} />
         ) : (
           <>
-            <button type="button" className="bookmark-link" title={item.value} aria-label={name}
+            <button type="button" className="bookmark-link" title={passage?.title ?? item.value}
+              aria-label={accessibleName}
               aria-expanded={group ? !collapsed.has(id) : undefined} aria-current={active ? "page" : undefined}
               onClick={() => activate(item)} onKeyDown={event => onKeyDown(event, item)}>
-              {group ? <DisclosureChevronIcon /> : kind === "search" ? <SearchIcon size={15} />
-                : kind === "folder" ? <FolderIcon size={15} /> : <FileTextIcon size={15} />}
-              <span className="bookmark-name">{name}</span>
+              <BookmarkRowIcon kind={kind} />
+              {passage ? (
+                <span className="bookmark-passage">
+                  <span className="bookmark-name">{name}</span>
+                  <span className="bookmark-location">
+                    <span>{passage.source}</span>
+                    {passage.line && <span className="bookmark-line">{passage.line}</span>}
+                  </span>
+                </span>
+              ) : <span className="bookmark-name">{name}</span>}
               {group && <span className="bookmark-count" aria-hidden="true">{childCount}</span>}
             </button>
-            <button type="button" className="icon-button bookmark-more" aria-label={"书签操作：" + name}
+            <button type="button" className="icon-button bookmark-more" aria-label={"书签操作：" + accessibleName}
               aria-haspopup="menu" aria-expanded={target?.id === id} title="更多操作"
               onClick={event => showMenu(id, event.currentTarget)}>
               <ActionIcon action="more" />

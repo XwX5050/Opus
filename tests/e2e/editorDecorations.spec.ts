@@ -149,17 +149,7 @@ const nestedQuoteCodeFixture: E2eFixtureSpec = {
   },
 };
 
-/** Parses `rgb(r, g, b)` / `rgba(r, g, b, a)` into channels. */
-const channels = (color: string) => {
-  const match = color.match(/rgba?\(([^)]+)\)/);
-  if (!match) throw new Error(`Unsupported color: ${color}`);
-  return match[1]
-    .split(",")
-    .slice(0, 3)
-    .map((part) => Number.parseFloat(part.trim()));
-};
-
-test("renders quiet code surfaces, a legible corner language label, and monospace inline code", async ({
+test("renders a floating code card, a legible corner language label, and monospace inline code", async ({
   page,
 }) => {
   await seed(page);
@@ -213,10 +203,13 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
     )!;
     const lineRect = line.getBoundingClientRect();
     const badgeRect = badge.getBoundingClientRect();
-    const body = getComputedStyle(document.body);
+    const card = getComputedStyle(line.closest(".cm-block-card")!, "::before");
     return {
-      canvas: body.backgroundColor,
-      surface: getComputedStyle(line).backgroundColor,
+      surface: card.backgroundColor,
+      corner: parseFloat(card.borderTopLeftRadius),
+      shadow: card.boxShadow,
+      edgeTop: parseFloat(card.top),
+      firstStatement: document.querySelector(".cm-live-preview-code-line-middle")!.getBoundingClientRect().top,
       lineRect: {
         left: lineRect.left,
         right: lineRect.right,
@@ -226,6 +219,7 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
         left: badgeRect.left,
         right: badgeRect.right,
         top: badgeRect.top,
+        bottom: badgeRect.bottom,
         width: badgeRect.width,
       },
       badgeFontSize: Number.parseFloat(getComputedStyle(badge).fontSize),
@@ -234,15 +228,13 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
     };
   });
 
-  // The block surface stays within a few RGB steps of the canvas: a whisper
-  // of contrast, never a card.
-  const canvas = channels(geometry.canvas);
-  const surface = channels(geometry.surface);
-  const channelDelta = Math.max(
-    ...surface.map((value, index) => Math.abs(value - canvas[index]!)),
-  );
-  expect(channelDelta).toBeLessThanOrEqual(10);
-  expect(surface).not.toEqual(canvas);
+  expect(geometry.corner).toBe(22);
+  expect(geometry.shadow).not.toBe("none");
+  expect(geometry.surface).not.toBe("rgba(0, 0, 0, 0)");
+  expect(await page.locator(".cm-block-card-code .cm-line").evaluateAll(lines =>
+    lines.every(line => getComputedStyle(line).boxShadow === "none" &&
+      getComputedStyle(line).backgroundColor === "rgba(0, 0, 0, 0)"),
+  )).toBe(true);
 
   // The label sits inside the block's top-right inset.
   expect(geometry.badgeText).toBe("ts");
@@ -251,8 +243,9 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
   expect(geometry.badgeRect.left).toBeGreaterThanOrEqual(
     geometry.lineRect.left,
   );
-  expect(geometry.lineRect.right - geometry.badgeRect.right).toBeLessThan(24);
-  expect(geometry.badgeRect.top - geometry.lineRect.top).toBeLessThan(14);
+  expect(geometry.lineRect.right - geometry.badgeRect.right).toBeLessThanOrEqual(24);
+  expect(geometry.badgeRect.top - geometry.lineRect.top - geometry.edgeTop).toBeGreaterThanOrEqual(8);
+  expect(geometry.badgeRect.bottom).toBeLessThanOrEqual(geometry.firstStatement);
   expect(geometry.badgeRect.right).toBeLessThan(geometry.lineRect.right);
   expect(geometry.lineBorderWidth).toBe("0px");
 
@@ -279,11 +272,11 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
       codeBottom: Number.parseFloat(style(lastCodeLine).paddingBottom),
     };
   });
-  // One shared inset/rhythm scale across quote, code, rule, and table.
+  // Extra space belongs to the card. Tables and rules keep their original rhythm.
   expect(rhythm.quotePadding).toBeCloseTo(rhythm.codeTop, 0);
   expect(rhythm.codeBottom).toBeCloseTo(rhythm.codeTop, 0);
-  expect(rhythm.rulePadding).toBeGreaterThanOrEqual(rhythm.codeTop);
-  expect(rhythm.tableMargin).toBeGreaterThanOrEqual(rhythm.codeTop);
+  expect(rhythm.rulePadding).toBe(12);
+  expect(rhythm.tableMargin).toBe(8);
 
   await expect(page.locator(".cm-live-preview-quote-line")).toHaveCount(1);
   expect(
@@ -291,6 +284,84 @@ test("renders quiet code surfaces, a legible corner language label, and monospac
       .locator(".cm-live-preview-quote-line")
       .evaluate((element) => getComputedStyle(element, "::before").content),
   ).toBe("none");
+});
+
+test("keeps independent cards editable through reading mode, save and undo", async ({ page }) => {
+  const path = "/docs/cards.md";
+  const text = [
+    "Intro <!-- inline -->", "", "> Note", "> Second line",
+    "```ts", "const size = 10;", "```", "<!--", "check size", "-->", "", "Tail",
+  ].join("\n");
+  await page.setViewportSize({ width: 720, height: 760 });
+  await seed(page, {
+    files: [{ path, text }],
+    session: { recent: [], openPaths: [path], activePath: path, workspacePath: null, theme: "light" },
+  });
+  const editor = page.locator(".markdown-editor");
+  const cards = editor.locator(".cm-block-card");
+  await expect(cards).toHaveCount(3);
+  await expect(editor.locator(".cm-block-card-comment .cm-line")).toHaveCount(3);
+  await expect(editor.locator(".cm-block-card-quote .cm-line")).toHaveCount(2);
+  const styles = await cards.evaluateAll(blocks => blocks.map(block => {
+    const style = getComputedStyle(block, "::before");
+    const { left, right } = block.getBoundingClientRect();
+    const scroller = block.closest(".cm-scroller")!.getBoundingClientRect();
+    return {
+      radius: style.borderTopLeftRadius, shadow: style.boxShadow !== "none",
+      fits: left > scroller.left && right < scroller.right,
+      gap: parseFloat(style.top) + parseFloat(style.bottom),
+    };
+  }));
+  for (const style of styles) {
+    expect(style).toMatchObject({ radius: "22px", shadow: true, fits: true });
+    expect(style.gap).toBeGreaterThan(0);
+  }
+  const code = editor.locator(".cm-live-preview-code-line-middle");
+  const rect = (await code.boundingBox())!;
+  await page.mouse.click(rect.x + rect.width - 40, rect.y + rect.height / 2);
+  await page.keyboard.insertText(" // OK");
+  await expect(code).toHaveText("const size = 10; // OK");
+  const saved = () => page.evaluate(() => window.__E2E_PORT__!.writes.at(-1)?.text);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saved).toBe(text.replace("10;", "10; // OK"));
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(editor).toHaveAttribute("data-view-mode", "reading");
+  await expect(editor.locator(".cm-content")).toBeFocused();
+  await expect(cards).toHaveCount(3);
+  await expect(editor.locator(".cm-live-preview-code-lang-badge")).toHaveText("ts");
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(editor).toHaveAttribute("data-view-mode", "editing");
+  await expect.poll(() => cards.evaluateAll(blocks => blocks.every(block =>
+    getComputedStyle(block).transform === "none",
+  ))).toBe(true);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(code).toHaveText("const size = 10;");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saved).toBe(text);
+});
+
+test("keeps one continuous card and virtualizes the middle of a long code block", async ({ page }) => {
+  const path = "/docs/long.md";
+  const text = ["Intro", "", "```", ...Array.from({ length: 1200 }, (_, i) => "row " + i), "```", "", "Tail"].join("\n");
+  await seed(page, {
+    files: [{ path, text }],
+    session: { recent: [], openPaths: [path], activePath: path, workspacePath: null },
+  });
+  const card = page.locator(".markdown-editor .cm-block-card-code");
+  const scroller = page.locator(".markdown-editor .cm-scroller");
+  await expect(card).toHaveCount(1);
+  await scroller.evaluate(element => { element.scrollTop = element.scrollHeight / 2; });
+  await expect(card.getByText(/^row 6\d\d$/).first()).toBeAttached();
+  const geometry = await card.evaluate(block => {
+    const bounds = block.getBoundingClientRect();
+    const viewport = block.closest(".cm-scroller")!.getBoundingClientRect();
+    return { count: block.querySelectorAll(".cm-line").length, covers: bounds.top < viewport.top && bounds.bottom > viewport.bottom };
+  });
+  expect(geometry.covers).toBe(true);
+  expect(geometry.count).toBeLessThan(300);
+  await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(card.getByText("row 1199", { exact: true })).toBeInViewport();
+  await expect(page.getByText("Tail", { exact: true })).toBeInViewport();
 });
 
 test("keeps the code surface on a fence nested inside a blockquote", async ({
@@ -311,18 +382,16 @@ test("keeps the code surface on a fence nested inside a blockquote", async ({
     probe.style.backgroundColor = "var(--surface-code)";
     document.body.append(probe);
     const surface = getComputedStyle(probe).backgroundColor;
-    probe.style.backgroundColor = "var(--surface-quote)";
-    const quote = getComputedStyle(probe).backgroundColor;
+    const quote = getComputedStyle(line.closest(".cm-block-card-quote")!, "::before").backgroundColor;
     probe.remove();
     return {
-      code: getComputedStyle(line).backgroundColor,
+      code: getComputedStyle(line, "::after").backgroundColor,
       surface,
       quote,
     };
   });
 
-  // Code lines win over the quote-line wash even when both classes sit on
-  // the same line.
+  await expect(page.locator(".cm-block-card")).toHaveCount(1);
   expect(backgrounds.code).toBe(backgrounds.surface);
   expect(backgrounds.code).not.toBe(backgrounds.quote);
 });
@@ -586,7 +655,7 @@ test("keeps the heading source visible and unshifted in a narrow window", async 
   expect((await linePadding()).first).toBe(0);
 });
 
-test("renders the same quiet code treatment in presentation mode", async ({
+test("keeps the flat code treatment in presentation mode", async ({
   page,
 }) => {
   await seed(page, presentationFixture);

@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import {
+  BlockWrapper,
   Decoration,
   type DecorationSet,
   EditorView,
@@ -21,6 +22,7 @@ import "./livePreviewRefinements.css";
 export type PlannedDecorationKind =
   | "mark"
   | "line"
+  | "block"
   | "replace"
   | "horizontal-rule"
   | "list-marker"
@@ -151,13 +153,16 @@ const shouldReplace = (owner: Structure, node: SyntaxNode) => {
       // An autolink's URL is also its label, so only its angle brackets disappear.
       return node.name === "LinkMark";
     case "Blockquote":
+    case "CodeBlock":
       return node.name === "QuoteMark";
     case "ListItem":
       return node.name === "ListMark";
     case "Task":
       return node.name === "TaskMarker";
     case "FencedCode":
-      return node.name === "CodeMark" || node.name === "CodeInfo";
+      // The parser puts continuation quote markers inside a nested fence.
+      // A literal comparison operator in the code remains CodeText.
+      return node.name === "CodeMark" || node.name === "CodeInfo" || node.name === "QuoteMark";
     default:
       return isHeading(owner.node.name) && node.name === "HeaderMark";
   }
@@ -241,6 +246,17 @@ export interface LivePreviewOptions {
    * mode, which stays fully rendered wherever the cursor sits. Default true.
    */
   readonly revealSelection?: boolean;
+  /** Use one surface per document block. Slides keep their own line styling. */
+  readonly blockCards?: boolean;
+}
+
+function cardKind(name: string) {
+  switch (name) {
+    case "FencedCode":
+    case "CodeBlock": return "code";
+    case "Blockquote": return "quote";
+    case "CommentBlock": return "comment";
+  }
 }
 
 export const planLivePreview = (
@@ -253,6 +269,7 @@ export const planLivePreview = (
   const markerCandidates: { owner: Structure; node: MarkerNode }[] = [];
   const tree = syntaxTree(state);
   const requestedRanges = normalizeRanges(state.doc.length, ranges);
+  const planned: PlannedDecoration[] = [];
 
   for (const range of requestedRanges) {
     const nodeNames: string[] = [];
@@ -264,6 +281,17 @@ export const planLivePreview = (
       enter(nodeRef) {
         if (diagnostics) diagnostics.visitedNodes += 1;
         const node = nodeRef.node;
+        // Wrap the outer block once, even if the viewport only intersects
+        // its middle. Indented blocks start partway into their first line.
+        const card = options?.blockCards && cardKind(node.name);
+        if (card && !nodeNames.some(cardKind)) {
+          planned.push({
+            kind: "block",
+            className: `cm-block-card cm-block-card-${card}`,
+            from: state.doc.lineAt(node.from).from,
+            to: state.doc.lineAt(Math.max(node.from, node.to - 1)).to,
+          });
+        }
         const createsStructure = isStructure(node, nodeNames) &&
           (node.name !== "Link" || hasLinkTarget(node, state.sliceDoc(node.to - 1, node.to)));
         nodeNames.push(node.name);
@@ -292,7 +320,6 @@ export const planLivePreview = (
     });
   }
 
-  const planned: PlannedDecoration[] = [];
   for (const structure of structures) {
     const { node, revealed } = structure;
     if (node.name === "Escape" || node.name === "HardBreak") {
@@ -722,11 +749,19 @@ const decorationSetsFor = (
   state: EditorState,
   ranges?: readonly LivePreviewRange[],
   options?: LivePreviewOptions,
-): { decorations: DecorationSet; atomicRanges: DecorationSet } => {
+) => {
   const decorations: ReturnType<Decoration["range"]>[] = [];
   const atomicRanges: ReturnType<Decoration["range"]>[] = [];
+  const wrappers: ReturnType<BlockWrapper["range"]>[] = [];
   for (const item of planLivePreview(state, ranges, undefined, options)) {
     let decoration: ReturnType<Decoration["range"]>;
+    if (item.kind === "block") {
+      wrappers.push(BlockWrapper.create({
+        tagName: "div",
+        attributes: { class: item.className ?? "" },
+      }).range(item.from, item.to));
+      continue;
+    }
     if (item.kind === "line") {
       decorations.push(
         Decoration.line({
@@ -777,6 +812,7 @@ const decorationSetsFor = (
   return {
     decorations: Decoration.set(decorations, true),
     atomicRanges: Decoration.set(atomicRanges, true),
+    wrappers: BlockWrapper.set(wrappers),
   };
 };
 
@@ -815,15 +851,12 @@ const hiddenFrontmatterField = StateField.define<DecorationSet>({
 });
 
 class LivePreviewPlugin {
-  decorations: DecorationSet;
-  atomicRanges: DecorationSet;
+  sets: ReturnType<typeof decorationSetsFor>;
   private composing: boolean;
 
   constructor(view: EditorView, private readonly options?: LivePreviewOptions) {
     this.composing = view.compositionStarted;
-    const sets = decorationSetsFor(view.state, planningRanges(view), this.options);
-    this.decorations = sets.decorations;
-    this.atomicRanges = sets.atomicRanges;
+    this.sets = decorationSetsFor(view.state, planningRanges(view), this.options);
   }
 
   update(update: ViewUpdate) {
@@ -835,8 +868,11 @@ class LivePreviewPlugin {
       // document changes keeps the frozen set at the right offsets
       // without touching the DOM.
       if (update.docChanged) {
-        this.decorations = this.decorations.map(update.changes);
-        this.atomicRanges = this.atomicRanges.map(update.changes);
+        this.sets = {
+          decorations: this.sets.decorations.map(update.changes),
+          atomicRanges: this.sets.atomicRanges.map(update.changes),
+          wrappers: this.sets.wrappers.map(update.changes),
+        };
       }
       return;
     }
@@ -851,9 +887,7 @@ class LivePreviewPlugin {
       syntaxChanged ||
       explicitlyRefreshed
     ) {
-      const sets = decorationSetsFor(update.state, planningRanges(update.view), this.options);
-      this.decorations = sets.decorations;
-      this.atomicRanges = sets.atomicRanges;
+      this.sets = decorationSetsFor(update.state, planningRanges(update.view), this.options);
     }
   }
 
@@ -880,11 +914,15 @@ const livePreviewPlugin = (options?: LivePreviewOptions) =>
       }
     },
     {
-      decorations: (plugin) => plugin.decorations,
-      provide: (plugin) =>
+      decorations: (plugin) => plugin.sets.decorations,
+      provide: (plugin) => [
         EditorView.atomicRanges.of(
-          (view) => view.plugin(plugin)?.atomicRanges ?? Decoration.none,
+          (view) => view.plugin(plugin)?.sets.atomicRanges ?? Decoration.none,
         ),
+        EditorView.blockWrappers.of(
+          (view) => view.plugin(plugin)?.sets.wrappers ?? RangeSet.empty,
+        ),
+      ],
       eventHandlers: {
         compositionstart() {
           this.startComposition();

@@ -22,7 +22,9 @@ import { extractMarkdownTables } from "./markdownTable";
 import {
   focusMarkdownTableCell,
   MarkdownTableWidget,
+  revealTablePassage,
   runTableCellClipboardCommand,
+  tableSelectionForMenu,
   type TableWidgetsOptions,
   tableWidgetsExtension,
 } from "./tableWidgets";
@@ -1286,6 +1288,21 @@ describe("tableWidgetsExtension", () => {
     expect(undoDepth(view.state)).toBe(historyBefore);
   });
 
+  it("keeps a dragged reading-mode cell selection available for the context menu", () => {
+    const doc = "| Name | Note |\n| --- | --- |\n| [Wind atlas](private.md) | old |";
+    const onRequestEdit = vi.fn();
+    const view = createView(doc, false, [], undefined, { onRequestEdit });
+    const cell = tableCell(view, 2);
+    selectCellContents(cell);
+    cell.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    expect(onRequestEdit).not.toHaveBeenCalled();
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+    expect(document.getSelection()?.toString()).toBe("Wind atlas");
+    selectCellContents(cell, true);
+    cell.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    expect(onRequestEdit).toHaveBeenCalledOnce();
+  });
+
   it("does not request editing from a static table without an owner callback", () => {
     const view = createView(
       ["| Name | Note |", "| --- | --- |", "| Ada | old |"].join("\n"),
@@ -2058,6 +2075,201 @@ const selectCellRange = (cell: HTMLElement, start: number, end: number) => {
   selection.removeAllRanges();
   selection.addRange(range);
 };
+
+describe("tableSelectionForMenu", () => {
+  const tableDoc = (left: string) => [
+    "Before", "", "| Name | Note |", "| --- | --- |", "| " + left + " | keep |", "", "After",
+  ].join("\n");
+
+  it("prioritizes a cell caret or exact repeated selection over a stale document selection without mutating either", () => {
+    const source = tableDoc("甲😀乙甲😀乙");
+    const view = createView(source);
+    view.dispatch({ selection: { anchor: 0, head: source.length } });
+    const cell = tableCell(view, 2);
+    cell.focus();
+    selectCellRange(cell, 1, 1);
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: false, editable: true });
+    selectCellRange(cell, 5, 8);
+    const state = view.state;
+    const from = source.lastIndexOf("😀乙");
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true, editable: true, from, to: from + 3 });
+    expect(view.state).toBe(state);
+    expect(document.getSelection()?.toString()).toBe("😀乙");
+    expect(document.activeElement).toBe(cell);
+  });
+
+  it("accounts for earlier pipe escapes without widening a selected pipe into its Markdown encoding", () => {
+    const source = tableDoc("one\\|two\\|three");
+    const view = createView(source);
+    const cell = tableCell(view, 2);
+    cell.focus();
+    selectCellRange(cell, 8, 13);
+    const from = source.indexOf("three");
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true, editable: true, from, to: from + 5 });
+    selectCellRange(cell, 3, 4);
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true, editable: true });
+  });
+
+  it("distinguishes a cross-cell selection from whole-document and foreign selections", () => {
+    const view = createView(tableDoc("Ada"));
+    const other = createView(tableDoc("Ada"));
+    const range = document.createRange();
+    range.setStart(tableCell(view, 2).firstChild!, 1);
+    range.setEnd(tableCell(view, 3).firstChild!, 2);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+    expect(tableSelectionForMenu(other)).toBeNull();
+    selectCellContents(view.contentDOM);
+    expect(tableSelectionForMenu(view)).toBeNull();
+    selection.removeAllRanges();
+    expect(tableSelectionForMenu(view)).toBeNull();
+  });
+
+  it("only maps literal read-only text, keeping inline markup and link destinations out of selections", () => {
+    const source = tableDoc("[Ada](https://example.test/private)");
+    for (const view of [createView(source, false), createView(source, true, EditorState.readOnly.of(true))]) {
+      selectCellContents(tableCell(view, 2));
+      expect(document.getSelection()?.toString()).toBe("Ada");
+      expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+      selectCellContents(tableCell(view, 3));
+      const from = source.indexOf("keep");
+      expect(tableSelectionForMenu(view)).toEqual({ hasText: true, from, to: from + 4 });
+      selectCellContents(tableCell(view, 3), true);
+      expect(tableSelectionForMenu(view)).toEqual({ hasText: false });
+    }
+  });
+
+  it("does not trust uncommitted DOM, composing cells, or changed cell identity", () => {
+    const source = tableDoc("Ada");
+    const view = createView(source);
+    const cell = tableCell(view, 2);
+    cell.focus();
+    cell.textContent = "pending";
+    selectCellContents(cell);
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+    cell.textContent = "Ada";
+    selectCellContents(cell);
+    cell.dataset.cellIndex = "3";
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+    cell.dataset.cellIndex = "2";
+    cell.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true });
+    expect(view.state.doc.toString()).toBe(source);
+    expect(undoDepth(view.state)).toBe(0);
+  });
+});
+
+describe("revealTablePassage", () => {
+  const source = [
+    "Before", "", "| Name | Note |", "| --- | --- |",
+    "| 甲😀乙\\|甲😀乙 | [Ada](hidden) |", "", "After",
+  ].join("\n");
+  const selectSource = (view: EditorView, text: string) => {
+    const from = source.lastIndexOf(text);
+    const to = from + text.length;
+    view.dispatch({ selection: { anchor: from, head: to } });
+    view.focus();
+    return [from, to] as const;
+  };
+
+  it("restores the exact repeated text after measuring a scroll and leaves history alone", async () => {
+    const view = createView(source);
+    const [from, to] = selectSource(view, "😀乙");
+    view.dispatch({ effects: EditorView.scrollIntoView(from, { y: "center" }) });
+    const state = view.state;
+    const restored = await new Promise<boolean>(resolve => {
+      view.requestMeasure({
+        read: () => view.hasFocus,
+        write: focused => resolve(focused && revealTablePassage(view, from, to)),
+      });
+    });
+    expect(restored).toBe(true);
+    expect(document.activeElement).toBe(tableCell(view, 2));
+    expect(document.getSelection()?.toString()).toBe("😀乙");
+    expect(tableSelectionForMenu(view)).toEqual({ hasText: true, editable: true, from, to });
+    expect(view.state).toBe(state);
+    expect(undoDepth(view.state)).toBe(0);
+  });
+
+  it("uses the editable source only after focusing a formatted cell", () => {
+    const view = createView(source);
+    const cell = tableCell(view, 3);
+    expect(cell.textContent).toBe("Ada");
+    expect(revealTablePassage(view, ...selectSource(view, "Ada"))).toBe(true);
+    expect(document.activeElement).toBe(cell);
+    expect(cell.textContent).toBe("[Ada](hidden)");
+    expect(document.getSelection()?.toString()).toBe("Ada");
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it("selects literal read-only text without editing or guessing hidden Markdown offsets", () => {
+    const onRequestEdit = vi.fn();
+    for (const view of [
+      createView(source, false, [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        EditorView.contentAttributes.of({ tabindex: "0" }),
+      ], undefined, { onRequestEdit }),
+      createView(source, true, EditorState.readOnly.of(true)),
+    ]) {
+      expect(revealTablePassage(view, ...selectSource(view, "😀乙"))).toBe(true);
+      expect(document.getSelection()?.toString()).toBe("😀乙");
+      expect(document.activeElement).not.toBe(tableCell(view, 2));
+      expect(revealTablePassage(view, ...selectSource(view, "hidden"))).toBe(false);
+      expect(tableCell(view, 3).textContent).toBe("Ada");
+      expect(view.state.doc.toString()).toBe(source);
+    }
+    expect(onRequestEdit).not.toHaveBeenCalled();
+  });
+
+  it("leaves ordinary text, overlapping cells, partial escapes and superseded selections alone", () => {
+    const view = createView(source);
+    for (const text of ["Before", "乙 | [Ada", "\\|", "|甲", "---"]) {
+      const range = selectSource(view, text);
+      expect(revealTablePassage(view, ...range)).toBe(false);
+      expect(document.activeElement).toBe(view.contentDOM);
+    }
+    const old = selectSource(view, "Name");
+    selectSource(view, "After");
+    expect(revealTablePassage(view, ...old)).toBe(false);
+    expect(document.getSelection()?.toString()).toBe("After");
+  });
+
+  it("rejects a composing, misidentified or detached cell without overwriting the DOM", () => {
+    const view = createView(source);
+    const range = selectSource(view, "Name");
+    const cell = tableCell(view, 0);
+    cell.textContent = "pending";
+    expect(revealTablePassage(view, ...range)).toBe(false);
+    expect(cell.textContent).toBe("pending");
+    cell.textContent = "Name";
+    cell.dataset.cellIndex = "1";
+    expect(revealTablePassage(view, ...range)).toBe(false);
+    cell.dataset.cellIndex = "0";
+    cell.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    cell.textContent = "正在输入";
+    expect(revealTablePassage(view, ...range)).toBe(false);
+    expect(cell.textContent).toBe("正在输入");
+    expect(view.state.doc.toString()).toBe(source);
+    const other = createView(source);
+    const otherRange = selectSource(other, "Name");
+    tableCell(other, 0).remove();
+    expect(revealTablePassage(other, ...otherRange)).toBe(false);
+  });
+
+  it("does not replace a newer selection made by a focus handler", () => {
+    const view = createView(source);
+    const range = selectSource(view, "Name");
+    tableCell(view, 0).addEventListener("focus", () => {
+      view.dispatch({ selection: { anchor: 0 } });
+    }, { once: true });
+    expect(revealTablePassage(view, ...range)).toBe(false);
+    expect(view.state.selection.main.head).toBe(0);
+    expect(view.state.doc.toString()).toBe(source);
+  });
+});
 
 describe("table cell clipboard commands", () => {
   const auditDoc = [

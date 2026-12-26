@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import FileTools from "./FileTools";
+import FileTools, { OutlineTools, ToolHint } from "./FileTools";
 
 const setup = () => {
   const props = {
@@ -27,6 +27,8 @@ describe("FileTools", () => {
     const user = userEvent.setup();
     const { props, rerender } = setup();
     const toolbar = screen.getByRole("toolbar", { name: "文件列表工具" });
+    expect(toolbar).toHaveClass("file-tools");
+    expect(toolbar.querySelector(".file-tools-actions")?.children).toHaveLength(5);
     const buttons = within(toolbar).getAllByRole("button");
     expect(buttons.map(item => item.getAttribute("aria-label"))).toEqual([
       "新建笔记", "新建文件夹", "排序", "自动显示当前文件", "全部折叠",
@@ -189,5 +191,134 @@ describe("FileTools", () => {
     await user.pointer({ keys: "[TouchA]", target: button("新建笔记") });
     expect(props.onNewNote).toHaveBeenCalledOnce();
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+});
+
+const outlineProps = () => ({
+  filtering: false,
+  autoScroll: true,
+  allCollapsed: false,
+  disabled: false,
+  onToggleFilter: vi.fn(),
+  onToggleScroll: vi.fn(),
+  onToggleAll: vi.fn(),
+});
+
+describe("OutlineTools", () => {
+  it("uses three icon buttons and preserves the focused toggle when the chevrons flip", async () => {
+    const user = userEvent.setup();
+    const props = outlineProps();
+    const { rerender } = render(<OutlineTools {...props} />);
+    const toolbar = screen.getByRole("toolbar", { name: "大纲工具" });
+    expect(toolbar).toHaveClass("outline-toolbar");
+    const buttons = within(toolbar).getAllByRole("button");
+    expect(buttons.map(item => item.getAttribute("aria-label"))).toEqual([
+      "筛选", "自动滚动至当前章节", "全部折叠",
+    ]);
+    const [filter, scroll, toggle] = buttons;
+    expect(filter).toHaveClass("outline-filter-toggle");
+    expect(filter.querySelector("svg circle")).not.toBeNull();
+    expect(filter).toHaveAttribute("aria-pressed", "false");
+    expect(scroll).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveClass("outline-collapse-all");
+    expect(toggle.querySelector("svg")).toHaveAttribute("data-expand", "false");
+    await user.click(filter);
+    await user.click(scroll);
+    await user.click(toggle);
+    expect(props.onToggleFilter).toHaveBeenCalledExactlyOnceWith();
+    expect(props.onToggleScroll).toHaveBeenCalledExactlyOnceWith();
+    expect(props.onToggleAll).toHaveBeenCalledExactlyOnceWith();
+    rerender(<OutlineTools {...props} filtering autoScroll={false} allCollapsed />);
+    expect(filter).toHaveAttribute("aria-pressed", "true");
+    expect(scroll).toHaveAttribute("aria-pressed", "false");
+    expect(button("全部展开")).toBe(toggle);
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle.querySelector("svg")).toHaveAttribute("data-expand", "true");
+  });
+
+  it("skips the disabled toggle without firing actions when moving focus", async () => {
+    const user = userEvent.setup();
+    const props = outlineProps();
+    render(<OutlineTools {...props} disabled />);
+    expect(button("全部折叠")).toBeDisabled();
+    await user.tab();
+    expect(button("筛选")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(button("自动滚动至当前章节")).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(button("筛选")).toHaveFocus();
+    expect(props.onToggleFilter).not.toHaveBeenCalled();
+    expect(props.onToggleScroll).not.toHaveBeenCalled();
+    expect(props.onToggleAll).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(props.onToggleFilter).toHaveBeenCalledOnce();
+    await user.pointer({ keys: "[TouchA]", target: button("自动滚动至当前章节") });
+    expect(props.onToggleScroll).toHaveBeenCalledOnce();
+  });
+
+  it("delays hover hints and replaces a stale label after the collapse state changes", () => {
+    vi.useFakeTimers();
+    const props = outlineProps();
+    const { rerender } = render(<OutlineTools {...props} />);
+    const toggle = button("全部折叠");
+    fireEvent.pointerEnter(toggle, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(549));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("全部折叠");
+    rerender(<OutlineTools {...props} allCollapsed />);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(550));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("全部展开");
+    fireEvent.pointerLeave(toggle);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+});
+
+describe("ToolHint", () => {
+  it("resets the delay on a new anchor and cancels on dismissal or unmount", () => {
+    vi.useFakeTimers();
+    const anchors = render(<><button>一</button><button>二</button></>);
+    const { rerender, unmount } = render(<ToolHint anchor={null} label="阅读模式" />);
+    const [first, second] = anchors.getAllByRole("button");
+    rerender(<ToolHint anchor={first} label="阅读模式" />);
+    act(() => vi.advanceTimersByTime(500));
+    rerender(<ToolHint anchor={second} label="阅读模式" />);
+    act(() => vi.advanceTimersByTime(549));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("阅读模式");
+    fireEvent.resize(window);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    rerender(<ToolHint anchor={first} label="阅读模式" />);
+    fireEvent.pointerDown(document.body);
+    act(() => vi.advanceTimersByTime(550));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    rerender(<ToolHint anchor={second} label="编辑模式" />);
+    anchors.unmount();
+    act(() => vi.advanceTimersByTime(550));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a hint in the viewport and points the notch at a right-hand control", () => {
+    vi.useFakeTimers();
+    render(<button>大纲</button>);
+    const anchor = button("大纲");
+    const { innerWidth, innerHeight } = window;
+    vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(innerWidth - 32, innerHeight - 32, 32, 32),
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(33);
+    render(<ToolHint anchor={anchor} label="自动滚动至当前章节" />);
+    act(() => vi.advanceTimersByTime(550));
+    const tip = screen.getByRole("tooltip");
+    expect(tip).toHaveAttribute("data-above", "true");
+    expect(tip.style.left).toBe(innerWidth - 108 + "px");
+    expect(tip.style.top).toBe(innerHeight - 73 + "px");
+    expect(tip.style.getPropertyValue("--file-tip-arrow")).toBe("92px");
   });
 });

@@ -4,6 +4,9 @@ import type { SyntaxNode } from "@lezer/common";
 
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
+/** Keep the location marker on the heading that a jump puts at this inset. */
+export const OUTLINE_SCROLL_INSET = 24;
+
 export interface OutlineHeading {
   readonly id: string;
   readonly level: HeadingLevel;
