@@ -234,4 +234,12 @@ and reading work without configuring an AI provider.
 
 ## License
 
-Opus is available under the [MIT License](LICENSE).
+Starting with v1.0.3, Opus is distributed under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`).
+This source-available license excludes Anthropic, PBC and the other parties
+defined in Section 2. Read the full text for the terms on redistribution
+and independent use of tools. This change does not remove the Claude Code
+integration or change the license of your own notes.
+
+Earlier releases distributed under [MIT](https://github.com/XwX5050/Opus/blob/v1.0.2/LICENSE)
+retain their original terms. Third-party components retain their respective licenses.

@@ -21,6 +21,9 @@ All notable changes to Opus are documented in this file.
 
 ### Changed
 
+- Starting with this release, Opus uses the source-available
+  [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). See Section 2 for the
+  exclusions. Previous releases and third-party licenses are unchanged.
 - Focused reading makes the current paragraph stand out more clearly.
   Turn off **减淡其他段落** to see the entire text at normal contrast.
 - Keep the macOS sidebar switch in place and align welcome shortcuts with

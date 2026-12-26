@@ -16,7 +16,7 @@ menus, window integration, installed-font enumeration, translation HTTP
 requests, credential storage, and updates.
 
 - Product name: **Opus**
-- Version: **1.0.2**, kept in sync in `package.json`, `package-lock.json`,
+- Version: **1.0.3**, kept in sync in `package.json`, `package-lock.json`,
   `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and
   `src-tauri/tauri.conf.json`
 - Bundle identifier: `com.xiongweini.markdown-edit`
@@ -24,7 +24,7 @@ requests, credential storage, and updates.
   Linux with WebKitGTK 4.1
 - UI language: Simplified Chinese (`zh-CN`); source, comments, and development
   documentation are primarily English
-- License: MIT (`LICENSE`)
+- License: MIT + NO CLAUDE (MITNC-1.0, source-available) (`LICENSE`)
 
 Major product areas include horizontal document tabs, session restore, a
 Markdown-only folder explorer and saved-content search, editing and read-only

@@ -2,6 +2,7 @@
   "name": "markdown-edit",
   "private": true,
   "version": "1.0.3",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420",
