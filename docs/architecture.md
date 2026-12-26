@@ -75,8 +75,10 @@ covers setup and checks.
   If the text moves, verify its location against its surroundings before
   refreshing the anchor. Ambiguous or missing text leaves the editor alone.
 - `workspace.rs` anchors relative paths at the opened canonical root. Validate
-  extensions and reject traversal and escaping symlinks. Search saved content
-  only. Recheck root access, file identity and timestamps on cache hits in
+  extensions and reject traversal and escaping symlinks. Read the entry's
+  own timestamps after closing a new file so sorting stays consistent with
+  the next directory refresh. Search saved content only. Recheck root access,
+  file identity and timestamps on cache hits in
   `workspace/search_index.rs`. Clear the memory index on workspace changes.
 - `app/useSearchNavigation.ts` must verify matches against the live editor.
   Use `column` for source coordinates and `previewColumn` for clipped snippets.

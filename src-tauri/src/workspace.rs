@@ -267,7 +267,13 @@ pub fn list_directory(root: &Path, relative: &Path) -> Result<Vec<DirectoryEntry
         if is_hidden(&path) {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        // Windows can cache an older timestamp in the directory enumeration.
+        // Skip unrelated files cheaply, then read the same non-following
+        // metadata used after creation and rename.
+        if !is_markdown(&path) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
         let kind = if metadata.is_symlink() {
@@ -617,11 +623,11 @@ pub fn create_markdown_file(
         .create_new(true)
         .open(&target)
         .map_err(|error| creation_error(&target, error))?;
-    Ok(DirectoryEntry::new(
-        target,
-        false,
-        file.metadata().ok().as_ref(),
-    ))
+    // Windows can finalize the last-write timestamp when the writer closes.
+    // Report the time the next directory refresh will see.
+    drop(file);
+    let metadata = fs::symlink_metadata(&target).ok();
+    Ok(DirectoryEntry::new(target, false, metadata.as_ref()))
 }
 
 /// Validates an entry name for a rename: non-empty, not hidden (no leading

@@ -20,7 +20,12 @@ fn assert_entry_times(entry: &DirectoryEntry) {
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         {
-            Some(duration) => assert_eq!(json[key], duration.as_millis() as u64, "{key}"),
+            Some(duration) => assert_eq!(
+                json[key],
+                duration.as_millis() as u64,
+                "{key} for {}",
+                entry.path.display()
+            ),
             None => assert!(json.get(key).is_none(), "{key} must be omitted"),
         }
     }
@@ -95,8 +100,15 @@ fn directory_entry_times_match_disk_after_listing_creation_and_rename() {
     }
     let created = create_markdown_file(&root, Path::new("notes/new.md")).unwrap();
     assert_entry_times(&created);
+    let refresh = list_directory(&root, Path::new("notes")).unwrap();
+    assert!(refresh.contains(&created), "new note changed on refresh");
     let renamed = rename_entry(&root, Path::new("notes/new.md"), "draft.md").unwrap();
     assert_entry_times(&renamed);
+    let refresh = list_directory(&root, Path::new("notes")).unwrap();
+    assert!(
+        refresh.contains(&renamed),
+        "renamed note changed on refresh"
+    );
     let folder = rename_entry(&root, Path::new("notes"), "renamed").unwrap();
     assert_entry_times(&folder);
 }
