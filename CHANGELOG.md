@@ -2,6 +2,38 @@
 
 All notable changes to Opus are documented in this file.
 
+## [1.0.3] - 2026-12-27
+
+### Added
+
+- Continue a conversation across notes and restarts with any of the six
+  assistants. Each assistant has its own recent chats. Choose **新对话**
+  to start fresh. Completed chats are stored locally and may include text
+  from your notes. See [data boundaries](docs/assistant.md#data-boundaries).
+- Switch or create files from the left rail. The sidebar groups files,
+  full-text search and bookmarks. Bookmark notes, folders, searches and
+  selected passages, then return to the matching text after edits.
+- Right-click a selection to translate only that passage in a floating
+  window. Copy the result or dismiss it without changing the note.
+- Filter the outline, follow the current section or browse independently.
+  Reading, translation and presentation controls remain available with
+  the right sidebar closed.
+
+### Changed
+
+- Focused reading makes the current paragraph stand out more clearly.
+  Turn off **减淡其他段落** to see the entire text at normal contrast.
+- Keep the macOS sidebar switch in place and align welcome shortcuts with
+  recent paths. Menus and dialogs share an acrylic finish. Code, comment
+  and quote blocks use rounded cards.
+
+### Fixed
+
+- Preserve Markdown headings, emphasis, table layout and link destinations
+  during translation, including when a provider changes punctuation.
+- Avoid recalculating styles across large tables while dragging the reading
+  column. Preserve native text selections in read-only table cells.
+
 ## [1.0.2] - 2026-12-24
 
 ### Added
