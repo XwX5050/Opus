@@ -420,7 +420,8 @@ test("shows a dark, centered context summary and keeps the exact sample accessib
   await expect(ring).toHaveAccessibleName(/25%/);
   await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "75");
   await ring.hover();
-  await expect(tip).toHaveCSS("background-color", "rgb(27, 28, 30)");
+  await expect(tip).toHaveCSS("background-color", /rgba?\(27, 28, 30/);
+  await expect(tip).toHaveCSS("backdrop-filter", /blur\(/);
   await expect(tip).toHaveCSS("text-align", "center");
   await expect(tip.locator(":scope > *")).toHaveText(["背景信息窗口：", "25% 已用（剩余 75%）", "已用 32k 标记，共 128k"]);
   await expect(ring).toHaveAccessibleName(/32,000.*128,000.*本次请求/);
@@ -541,7 +542,8 @@ test("a reference follow-up retains the last sample until fresh counters arrive 
   await expect(tip).toContainText("圆环显示上次占比");
   await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "19");
   await expect(tip).toContainText("总容量未知");
-  await expect(tip).toHaveCSS("background-color", "rgb(27, 28, 30)");
+  await expect(tip).toHaveCSS("background-color", /rgba?\(27, 28, 30/);
+  await expect(tip).toHaveCSS("backdrop-filter", /blur\(/);
   await expectUsageInsideInput(page);
   await expect(tip).not.toContainText("%");
   await expect(tip).toBeInViewport({ ratio: 1 });

@@ -168,10 +168,22 @@
 }
 
 [data-mode="reading"][data-dim="true"] .presentation-scroller .cm-line {
-  transition: opacity 200ms ease;
+  transition: opacity var(--anim-fast) ease, filter var(--anim-fast) ease;
 }
-[data-mode="reading"][data-dim="true"] .presentation-scroller .cm-line:not(.stage-current,.cm-live-preview-heading-line) {
-  opacity: .63;
+[data-mode="reading"][data-dim="true"] .presentation-scroller .cm-line:not(.stage-current) {
+  opacity: var(--reading-dim-opacity, .36);
+}
+/* Soften surrounding text without filtering large tables, images or the
+   entire scrolling layer. Light mode relies on opacity alone. */
+[data-mode="reading"][data-dim="true"]:not([data-light="true"]) .presentation-scroller
+  .cm-line:not(.stage-current, .cm-table-continuation, :has(> br:only-child, .md-table-frame, .md-image-widget)) {
+  filter: var(--reading-dim-filter, blur(.75px));
+}
+@media (prefers-contrast: more), (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .presentation-scroller {
+    --reading-dim-filter: none;
+    --reading-dim-opacity: 1;
+  }
 }
 [data-mode="reading"][data-dim="true"] .presentation-scroller .stage-first {
   position: relative;

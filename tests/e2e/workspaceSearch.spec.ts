@@ -125,8 +125,12 @@ test("keeps the 44px activity rail and adapts the welcome layout at three widths
     const layout = await page.evaluate(() => {
       const rail = document.querySelector(".activity-rail");
       const main = document.querySelector(".welcome-main");
-      if (!rail || !main) throw new Error("welcome layout missing");
+      const path = document.querySelector(".welcome-recent-path");
+      if (!rail || !main || !path) throw new Error("welcome layout missing");
       return {
+        pathRight: path.getBoundingClientRect().right,
+        shortcutRights: Array.from(document.querySelectorAll(".welcome-action kbd"),
+          key => key.getBoundingClientRect().right),
         railWidth: rail.getBoundingClientRect().width,
         mainVisible: main.getBoundingClientRect().width > 0,
         mainWidth: main.getBoundingClientRect().width,
@@ -137,6 +141,8 @@ test("keeps the 44px activity rail and adapts the welcome layout at three widths
       };
     });
     expect(layout.railWidth).toBe(44);
+    expect(layout.shortcutRights).toHaveLength(3);
+    for (const right of layout.shortcutRights) expect(right).toBeCloseTo(layout.pathRight, 0);
     expect(layout.mainVisible).toBe(true);
     expect(layout.decorationCount).toBe(0);
     expect(layout.horizontalOverflow).toBe(0);

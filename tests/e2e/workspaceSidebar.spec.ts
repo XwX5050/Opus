@@ -281,7 +281,7 @@ test("returns to the file list after the right pane temporarily hides the sideba
   await expect(sidebar(page).getByRole("combobox")).toHaveValue("例题");
 });
 
-test("the macOS sidebar toggle aligns with settings and stays clear of tab and window controls", async ({ page }) => {
+test("the macOS sidebar toggle stays fixed beside the window controls as the explorer opens and resizes", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await seed(page);
   await page.evaluate(() => document.documentElement.classList.add("tauri"));
@@ -290,14 +290,17 @@ test("the macOS sidebar toggle aligns with settings and stays clear of tab and w
     const { x, width } = (await element.boundingBox())!;
     return x + width / 2;
   };
-  expect(Math.abs(await center(toggle) - await center(button(page, "设置")))).toBeLessThan(1);
+  const expandedCenter = await center(toggle);
   await toggle.click();
   const box = (await toggle.boundingBox())!;
   const first = (await page.getByRole("tab", { name: "例题.md" }).boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(86);
   expect(box.x + box.width).toBeLessThanOrEqual(first.x);
+  expect(await center(toggle)).toBeCloseTo(expandedCenter, 1);
   await toggle.click();
   await expect(button(page, "文件列表")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("slider", { name: "调整侧栏宽度" }).press("ArrowRight");
+  expect(await center(toggle)).toBeCloseTo(expandedCenter, 1);
 });
 
 test("quick-switch reveal opens just the required ancestors while keeping the active file", async ({ page }) => {

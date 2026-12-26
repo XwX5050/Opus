@@ -16,31 +16,6 @@
   box-shadow: inset 0 1px 0 var(--menu-glass-sheen), var(--menu-glass-shadow);
 }
 
-/* The panel receives focus on open. Its buttons keep their keyboard rings. */
-.selection-translation:focus {
-  outline: none;
-}
-
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .selection-translation {
-    background: var(--menu-glass);
-    background: color-mix(in srgb, var(--menu-glass) 72%, var(--surface));
-    -webkit-backdrop-filter: blur(12px) saturate(175%);
-    backdrop-filter: blur(12px) saturate(175%);
-  }
-}
-
-/* WebKit sometimes reports backdrop-filter support without compositing
-   the blur. Keep a denser tint behind the text in that case. */
-@supports (-webkit-backdrop-filter: blur(1px)) {
-  .selection-translation {
-    background: linear-gradient(
-      color-mix(in srgb, var(--menu-glass) 32%, var(--surface)),
-      color-mix(in srgb, var(--menu-glass) 12%, var(--surface)) 48px
-    );
-  }
-}
-
 .selection-translation-header {
   display: flex;
   align-items: center;
@@ -117,12 +92,4 @@
 @keyframes selection-translation-in {
   from { opacity: 0; transform: translateY(3px) scale(.985); }
   to { opacity: 1; transform: none; }
-}
-
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .selection-translation {
-    background: var(--surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }

@@ -10,12 +10,11 @@ interface ActionProps {
   className: string;
   pressed: boolean;
   disabled?: boolean;
-  hint?: string;
   onClick: MouseEventHandler<HTMLButtonElement>;
   children: ReactNode;
 }
 
-function HeaderAction({ label, hint, className, pressed, disabled, onClick, children }: ActionProps) {
+function HeaderAction({ label, className, pressed, disabled, onClick, children }: ActionProps) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return <>
     <button type="button" className={"icon-button " + className}
@@ -27,7 +26,7 @@ function HeaderAction({ label, hint, className, pressed, disabled, onClick, chil
       onClick={event => { setAnchor(null); onClick(event); }}>
       {children}
     </button>
-    <ToolHint anchor={disabled ? null : anchor} label={hint ?? label} />
+    <ToolHint anchor={disabled ? null : anchor} label={label} />
   </>;
 }
 
@@ -54,7 +53,6 @@ export function RightSidebarActions({
         <TranslateIcon />
       </HeaderAction>
       <HeaderAction className="presentation-toggle" label="演示模式"
-        hint="演示模式 · 按住 Shift 点击可演示选区"
         disabled={translating} pressed={presenting} onClick={event => onPresent(event.shiftKey)}>
         <PresentationIcon />
       </HeaderAction>

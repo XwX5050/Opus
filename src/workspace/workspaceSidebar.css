@@ -155,14 +155,13 @@
   .workspace-search-pane .workspace-search-form input[type="search"] { flex-basis: 100%; }
 }
 
-/* Align the macOS toggle and the footer gear, keeping a full button clear
- * of the window controls and the first document tab even when collapsed. */
+/* Keep the toggle beside the window controls. Only the tab strip moves
+ * with the explorer, leaving room for the entire button when collapsed. */
 .tauri .app-header {
   grid-template-columns: max(var(--header-leading-width), calc(var(--header-safe-left) + 40px)) minmax(0, 1fr) auto;
 }
 .tauri .app-header-leading { padding-right: var(--space-2); }
 .tauri .app-header-leading .app-title { display: none; }
-.tauri .app-header-leading .sidebar-toggle { margin-left: auto; }
 
 .workspace-pane.workspace-search-pane { padding-top: var(--space-2); }
 .workspace-search-pane .workspace-search-dedicated { padding-top: var(--space-1); }

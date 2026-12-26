@@ -1,0 +1,103 @@
+/* Popup material only. Each component retains its own geometry, elevation,
+   animation and input behavior. The stage can use a theme of its own. */
+:root,
+.presentation-overlay[data-theme] {
+  --popup-filter: none;
+  --popup-fill: var(--surface);
+  --popup-hint-fill: var(--context-card);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  .presentation-overlay[data-theme] {
+    --popup-filter: blur(14px) saturate(175%);
+    --popup-fill: var(--menu-glass);
+    --popup-hint-fill: rgb(27 28 30 / 84%);
+  }
+}
+
+@supports (backdrop-filter: blur(1px)) and (background: color-mix(in srgb, black, white)) {
+  :root,
+  .presentation-overlay[data-theme] {
+    --popup-fill: color-mix(in srgb, var(--menu-glass) 72%, var(--surface));
+  }
+}
+
+/* Some WebKit compositing modes expose backdrop-filter without painting it.
+   Increase the tint under the text while retaining the translucent edge. */
+@supports (-webkit-backdrop-filter: blur(1px)) and (background: color-mix(in srgb, black, white)) {
+  :root,
+  .presentation-overlay[data-theme] {
+    --popup-fill: linear-gradient(
+      color-mix(in srgb, var(--menu-glass) 32%, var(--surface)),
+      color-mix(in srgb, var(--menu-glass) 12%, var(--surface)) 48px
+    );
+    --popup-hint-fill: rgb(27 28 30 / 92%);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root,
+  .presentation-overlay[data-theme] {
+    --popup-filter: none;
+    --popup-fill: var(--surface);
+    --popup-hint-fill: var(--context-card);
+  }
+}
+
+/* Fullscreen reading, the editor, docked sidebars and their inline search
+   results must remain unfiltered. Only the floating panel gets the blur. */
+:root :is(
+  .dialog-overlay > [role="dialog"],
+  dialog[open],
+  .selection-translation,
+  .context-menu,
+  .file-menu,
+  .app-alert,
+  .tab-tooltip,
+  .tree-note-preview,
+  .font-search-list,
+  .workspace-search:not(.workspace-search-dedicated) > .workspace-search-results,
+  .assistant-menu,
+  .assistant-effort-card,
+  .stage-options,
+  .stage-dialog,
+  .stage-mark-tools,
+  .stage-message,
+  .stage-inspector > .stage-detail-bar,
+  .stage-inspector > .stage-detail-body
+) {
+  background: var(--popup-fill);
+  -webkit-backdrop-filter: var(--popup-filter);
+  backdrop-filter: var(--popup-filter);
+}
+
+/* Compact tips keep their contrasting light text in both themes. */
+:root :is(.file-tool-tip, .tree-folder-tip, .assistant-context-info) {
+  background: var(--popup-hint-fill);
+  -webkit-backdrop-filter: var(--popup-filter);
+  backdrop-filter: var(--popup-filter);
+}
+
+@media (max-width: 960px) {
+  .presentation-overlay .stage-notes {
+    background: var(--popup-fill);
+    -webkit-backdrop-filter: var(--popup-filter);
+    backdrop-filter: var(--popup-filter);
+  }
+}
+
+/* Focus enters the shell of a modal before Tab reaches its first control.
+   Never apply this exception to the buttons, fields or links inside it. */
+.dialog-overlay > [role="dialog"]:focus,
+dialog[open]:focus,
+.selection-translation:focus,
+.stage-dialog:focus,
+.stage-inspector:focus {
+  outline: none;
+}
+
+dialog.translation-progress {
+  border-radius: var(--radius-floating);
+  box-shadow: inset 0 1px 0 var(--menu-glass-sheen), var(--menu-glass-shadow);
+}

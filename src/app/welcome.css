@@ -117,10 +117,10 @@
   white-space: nowrap;
 }
 
-/* The shortcut stays next to its action instead of floating at the far edge
-   of the column, so the label and the keys read as one pair. */
+/* Match the trailing edge of the recent paths, even for longer shortcuts. */
 .welcome-action kbd {
   flex: none;
+  margin-inline-start: auto;
   color: var(--text-muted);
   font-family: var(--font-ui);
   font-size: var(--font-ui-size-small);

@@ -135,8 +135,8 @@ test("uses visual theme cards, soft rounded controls, and adjacent numeric units
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(lightCard).toHaveAttribute("aria-checked", "true");
   await expect(systemCard).toHaveAttribute("aria-checked", "false");
-  // Light mode uses the clean pure-white dialog surface.
-  await expect(dialog).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  // The controls stay opaque while the dialog filters the editor behind it.
+  await expect(dialog).toHaveCSS("backdrop-filter", /blur\(/);
 
   await dialog.getByRole("tab", { name: "编辑器" }).click();
   const group = dialog.locator(".settings-group");
@@ -206,9 +206,9 @@ test("keeps cohesive surface contrast and zero overflow in both themes", async (
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "设置" });
 
-    const expectedBg =
-      theme === "dark" ? "rgb(41, 41, 41)" : "rgb(255, 255, 255)";
-    await expect(dialog).toHaveCSS("background-color", expectedBg);
+    await expect(dialog).toHaveCSS("backdrop-filter", /blur\(/);
+    const base = await dialog.evaluate(el => getComputedStyle(el).getPropertyValue("--settings-surface").trim());
+    expect(base.toLowerCase()).toBe(theme === "dark" ? "#292929" : "#ffffff");
 
     await dialog.getByRole("tab", { name: "编辑器" }).click();
     const widthInput = dialog.getByRole("spinbutton", { name: "内容宽度" });

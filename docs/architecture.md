@@ -102,6 +102,14 @@ covers setup and checks.
   updates both the label and presentation availability.
   The expanded right pane exposes translation, presentation, outline and
   assistant controls in the title bar. The activity rail also opens chat.
+- During a reading-column drag, preview the width on CodeMirror's content
+  element, title, status bar and handles once per frame. Changing inherited
+  root variables here would invalidate styles throughout large tables.
+  Publish the final preference on release and clear the preview on cancel.
+- `theme/popupSurfaces.css` shares the acrylic finish across app dialogs,
+  menus and tooltips. Keep focus on the initial dialog container without
+  outlining the entire surface. Keyboard targets inside keep their rings.
+  Use solid surfaces with reduced transparency or increased contrast.
 - `editor/OutlinePanel.tsx` filters the published heading tree and keeps
   temporary folds separate from document folds. The auto-scroll switch
   controls only outline movement. The current section still tracks editor

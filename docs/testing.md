@@ -256,8 +256,10 @@ Use two temporary folders and a nested Markdown note on each platform.
    and clicking outside should preserve the view and query. Verify ↑ and ↓, → at the end of
    the input, ← to leave the menu and Shift+Enter to create a note. Confirm
    that accepting an IME candidate does not open or create a file.
-2. Expand the sidebar from the title bar. In **文件列表**, hover over the
-   five dots, then reach the same tools with Tab and ← or →. Try all six
+2. Expand the sidebar from the title bar. The macOS toggle stays beside
+   the window controls through expansion, collapse and resizing.
+   In **文件列表**, hover over the five dots, then reach the same tools
+   with Tab and ← or →. Try all six
    sort orders. Folders stay first. Enable **自动显示当前文件**, switch to
    the nested note and verify that the tree reveals it without taking
    focus. **全部折叠** should keep the branches closed until the next tab
@@ -425,9 +427,11 @@ Use the operating system's IME and clipboard for manual acceptance.
 
 1. With a caret halfway through the document, open 专注阅读. Scroll, press
    M, advance one step, then press M again. Verify the same paragraph stays
-   in focus even after changing the font size or window width. Repeat with
-   a selection by holding Shift while clicking **演示模式** in the title
-   bar. Check that undo still works after exit.
+   in focus even after changing the font size or window width. With
+   **减淡其他段落** enabled, check that the active passage remains sharp
+   while neighboring text is muted. Turning it off restores every line.
+   Repeat with a selection by holding Shift while clicking **演示模式**
+   in the title bar. Check that undo still works after exit.
 2. Include a top-level heading, two second-level headings, a list, a code
    block, a formula, a wide table and a relative image. Test sequential
    reveal with Space and Shift+Space, then explicit separators using a
@@ -686,9 +690,10 @@ should keep its requirement and marker. Public builds must have no
     - **欢迎页与活动栏**: the welcome page is a single launch/recent column
       with `Opus`, neutral section headings, and no watermark or
       duplicate shortcut panel. Launch actions retain the real keyboard
-      shortcuts; recent rows have no file icons and show compact parent
-      directories. The 44 px activity rail stays at the far left when the
-      explorer is expanded, collapsed, or animating. Its two 32 px controls
+      shortcuts, aligned to the right edge of the recent parent directories.
+      Recent rows have no file icons. The 44 px activity rail stays at the
+      far left when the explorer is expanded, collapsed, or animating.
+      Its two 32 px controls
       are 打开快速切换 and AI 助手. Settings stay at the bottom right of
       the expanded sidebar. Run the [sidebar checks](#sidebar-acceptance-on-desktop).
       Check the launch/recent column at wide and narrow window sizes.
@@ -720,6 +725,14 @@ should keep its requirement and marker. Public builds must have no
     - Toggle 阅读/编辑 with the fixed document control or ⌘E. Verify it
       stays clear of long titles when the right pane closes. 阅读 renders
       fully and rejects typing, 编辑 restores live preview.
+    - Drag both reading-column handles with a wide table in view. Check
+      live text wrapping and title alignment. Losing focus cancels the
+      preview, releasing saves the width and double-clicking resets it.
+    - In light and dark themes, verify the recovery dialog has no outer
+      focus ring. Tab (Option+Tab when macOS skips buttons) should highlight
+      the first control. Check the quick
+      switcher, settings, menus and the 演示模式 tooltip over text and
+      repeat with reduced transparency.
     - **侧栏拖拽调宽**: drag the sidebar slider and try its arrow keys.
       Check the 320 px editor minimum, the width cap and persistence.
     - **行距与公式间距**: body text uses the tightened line height

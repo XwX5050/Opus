@@ -3833,13 +3833,12 @@ describe("AppShell window layout and scrolling title", () => {
     fireEvent.pointerDown(right, { pointerId: 11, button: 0, clientX: 900 });
     expect(document.body).toHaveClass("content-width-resizing");
     fireEvent.pointerMove(right, { pointerId: 11, clientX: 940, buttons: 1 });
-    await waitFor(() =>
-      expect(
-        document.documentElement.style.getPropertyValue("--editor-content-width"),
-      ).toBe("840px"),
-    );
-    expect(document.documentElement.dataset.editorWidthMode).toBe("fixed");
+    await waitFor(() => expect(editor().style.maxWidth).toBe("840px"));
+    expect(document.documentElement.style.getPropertyValue("--editor-content-width")).toBe("760px");
+    expect(document.documentElement.dataset.editorWidthMode).toBeUndefined();
     fireEvent.pointerUp(right, { pointerId: 11 });
+    expect(editor().style.maxWidth).toBe("");
+    expect(document.documentElement.dataset.editorWidthMode).toBe("fixed");
     expect(document.body).not.toHaveClass("content-width-resizing");
 
     await waitFor(() =>
@@ -3853,11 +3852,8 @@ describe("AppShell window layout and scrolling title", () => {
     // committed via lost-up buttons: 0 unstrand guard.
     fireEvent.pointerDown(left, { pointerId: 12, button: 0, clientX: 300 });
     fireEvent.pointerMove(left, { pointerId: 12, clientX: 330, buttons: 1 });
-    await waitFor(() =>
-      expect(
-        document.documentElement.style.getPropertyValue("--editor-content-width"),
-      ).toBe("780px"),
-    );
+    await waitFor(() => expect(editor().style.maxWidth).toBe("780px"));
+    expect(document.documentElement.style.getPropertyValue("--editor-content-width")).toBe("840px");
     fireEvent.pointerMove(left, { pointerId: 12, clientX: 330, buttons: 0 });
     expect(document.body).not.toHaveClass("content-width-resizing");
     await waitFor(() =>
@@ -3867,12 +3863,10 @@ describe("AppShell window layout and scrolling title", () => {
     // Cancelling restores the committed width without persisting.
     fireEvent.pointerDown(right, { pointerId: 13, button: 0, clientX: 900 });
     fireEvent.pointerMove(right, { pointerId: 13, clientX: 960, buttons: 1 });
-    await waitFor(() =>
-      expect(
-        document.documentElement.style.getPropertyValue("--editor-content-width"),
-      ).toBe("900px"),
-    );
+    await waitFor(() => expect(editor().style.maxWidth).toBe("900px"));
+    expect(document.documentElement.style.getPropertyValue("--editor-content-width")).toBe("780px");
     fireEvent.pointerCancel(right, { pointerId: 13 });
+    expect(editor().style.maxWidth).toBe("");
     expect(document.body).not.toHaveClass("content-width-resizing");
     expect(
       document.documentElement.style.getPropertyValue("--editor-content-width"),

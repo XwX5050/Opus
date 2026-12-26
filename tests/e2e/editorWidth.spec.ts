@@ -575,6 +575,52 @@ test("leaves text visible in a six-level outline at the minimum panel width", as
   })).toBe(true);
 });
 
+test("previews a large table resize locally and clears it on cancellation", async ({ page }) => {
+  await page.setViewportSize({ width: 1512, height: 879 });
+  const path = "/docs/large-table.md";
+  const text = [
+    "# 课程进度", "", "内容随拖动实时换行。".repeat(8), "",
+    "| 章节 | 题目 | 用时 | 进度 |", "| --- | --- | --- | --- |",
+    ...Array.from({ length: 350 }, (_, i) => "| 第 " + i + " 讲 | 平面运动与相对运动 | 25:39 | 已完成 |"),
+  ].join("\n");
+  await seed(page, { files: [{ path, text }], session: sessionWith(path) });
+  const table = page.locator(".markdown-editor .md-table");
+  await expect(table.locator("tbody tr")).toHaveCount(350);
+  const handle = page.locator(".editor-width-handle-left");
+  const box = (await handle.boundingBox())!;
+  const initial = await measureColumn(page);
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  const monitor = await page.evaluateHandle(() => {
+    const writes: string[] = [];
+    const root = document.documentElement;
+    const observer = new MutationObserver(records => {
+      for (const record of records) writes.push(record.attributeName!);
+    });
+    observer.observe(root, { attributeFilter: ["style", "data-editor-width-mode"] });
+    return { writes, observer, table: document.querySelector(".md-table") };
+  });
+  try {
+    await page.mouse.down();
+    await page.mouse.move(x + 92, y, { steps: 12 });
+    const target = Math.round(initial.width) - 184;
+    await expect.poll(async () => (await measureColumn(page)).width).toBeCloseTo(target, 0);
+    for (const selector of [".document-title", ".editor-width-frame"]) {
+      expect((await page.locator(selector).boundingBox())!.width).toBeCloseTo(target, 0);
+    }
+    expect(await monitor.evaluate(state => state.table === document.querySelector(".md-table"))).toBe(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect.poll(async () => (await measureColumn(page)).width).toBeCloseTo(initial.width, 0);
+    expect(await monitor.evaluate(state => state.writes)).toEqual([]);
+    await expect(page.locator("body")).not.toHaveClass(/content-width-resizing/);
+    await expect(page.locator(".tab-dirty")).toHaveCount(0);
+  } finally {
+    await page.mouse.up();
+    await monitor.evaluate(state => state.observer.disconnect());
+    await monitor.dispose();
+  }
+});
+
 test("resizes the reading column with hover-revealed edge handles, persists, and resets on double-click", async ({
   page,
 }) => {

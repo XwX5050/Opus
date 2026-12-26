@@ -5,6 +5,7 @@ import App from './app/App';
 import { detectPathPlatform } from './document/platform';
 import './theme/tokens.css';
 import './theme/app.css';
+import './theme/popupSurfaces.css';
 
 // On macOS the titlebar is overlaid (titleBarStyle: Overlay), so the header
 // leaves room for the native traffic lights. Other platforms get standard

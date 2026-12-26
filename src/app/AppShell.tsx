@@ -92,7 +92,7 @@ export type ImageDropSubscriber = (
   signal?: AbortSignal,
 ) => Promise<() => void>;
 
-// Live drag-resize state for the sidebar/outline handles. `frame` holds the
+// Live drag-resize state for the panel and reading-column handles. `frame` holds the
 // pending rAF id that coalesces width writes (null when no flush is queued);
 // `cleanup` detaches the window listeners, for unmount safety.
 type PanelDragState = {
@@ -100,19 +100,6 @@ type PanelDragState = {
   startX: number;
   startWidth: number;
   lastWidth: number;
-  frame: number | null;
-  cleanup: () => void;
-};
-
-// Live drag-resize state for the reading-column edge handles. Snapshots the
-// previous root CSS state so cancelling a drag restores auto/fixed sizing cleanly.
-type ContentWidthDragState = {
-  pointerId: number;
-  startX: number;
-  startWidth: number;
-  lastWidth: number;
-  previousCssWidth: string;
-  previousWidthMode: string | undefined;
   frame: number | null;
   cleanup: () => void;
 };
@@ -371,7 +358,6 @@ export default function AppShell({
   const assistant = controller.assistantPreferences ?? defaultAssistant;
   const rightMin = showAssistant ? ASSISTANT_MIN : SIDEBAR_MIN_WIDTH;
   const [outlineResizing, setOutlineResizing] = useState(false);
-  const [contentWidthResizing, setContentWidthResizing] = useState(false);
   // Runtime-only space hide for the explorer. It never writes the persisted
   // collapse preference, so a restart at a wide window shows the sidebar
   // again even if the previous session ended on a narrow window.
@@ -466,7 +452,7 @@ export default function AppShell({
   const outlineRailRef = useRef<HTMLDivElement>(null);
   const outlineRef = useRef<HTMLElement>(null);
   const outlineResizeRef = useRef<PanelDragState | null>(null);
-  const contentWidthResizeRef = useRef<ContentWidthDragState | null>(null);
+  const contentWidthResizeRef = useRef<PanelDragState | null>(null);
   // Move/up/cancel are tracked on window listeners registered at pointerdown
   // rather than on the handle element: WebKitGTK under Wayland cannot be
   // relied on to keep pointer capture, and a lost capture must never strand
@@ -708,11 +694,6 @@ export default function AppShell({
     document.body.classList.add("outline-resizing");
     return () => document.body.classList.remove("outline-resizing");
   }, [outlineResizing]);
-  useEffect(() => {
-    if (!contentWidthResizing) return;
-    document.body.classList.add("content-width-resizing");
-    return () => document.body.classList.remove("content-width-resizing");
-  }, [contentWidthResizing]);
   const workspacePath = controller.workspace?.path ?? null;
   const fileRoot = (path: string) => workspacePath && isBookmarkPathUnder(path, workspacePath) ? workspacePath : null;
   const fileBookmarked = (path: string) => hasBookmark(controller.bookmarks, fileRoot(path), "file", path);
@@ -791,33 +772,38 @@ export default function AppShell({
     event: ReactPointerEvent<HTMLDivElement>,
     direction: 1 | -1,
   ) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || contentWidthResizeRef.current) return;
+    const area = editorAreaRef.current;
+    const content = activeEditorViewRef.current?.contentDOM;
+    if (!area || !content) return;
     const maxWidth = contentWidthLiveLimit();
     if (maxWidth < EDITOR_PREFERENCE_LIMITS.contentWidthPx.min) return;
     const startWidth = measuredContentColumnWidth(maxWidth);
     event.preventDefault();
-    const root = document.documentElement;
-    const previousCssWidth = root.style.getPropertyValue(
-      "--editor-content-width",
+
+    // Root CSS variables cascade through every table cell and file-tree row.
+    // Preview directly on the column and its small, aligned siblings. Only
+    // the final preference change needs to reach the root via useTheme.
+    const aligned = area.querySelectorAll<HTMLElement>(
+      ".document-title, .editor-state-bar, .editor-width-frame",
     );
-    const previousWidthMode = root.dataset.editorWidthMode;
-    const applyWidth = (width: number) => {
-      root.dataset.editorWidthMode = "fixed";
-      root.style.setProperty("--editor-content-width", `${width}px`);
-    };
-    const drag: ContentWidthDragState = {
+    const originalMaxWidth = content.style.maxWidth;
+    const drag: PanelDragState = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth,
       lastWidth: startWidth,
-      previousCssWidth,
-      previousWidthMode,
       frame: null,
       cleanup: () => {},
     };
+    let displayedWidth = startWidth;
     const flush = () => {
       drag.frame = null;
-      applyWidth(drag.lastWidth);
+      if (displayedWidth === drag.lastWidth) return;
+      displayedWidth = drag.lastWidth;
+      const width = displayedWidth + "px";
+      content.style.maxWidth = width;
+      aligned.forEach(node => node.style.setProperty("--editor-column-width", width));
     };
     const scheduleFlush = () => {
       if (drag.frame !== null) return;
@@ -837,29 +823,15 @@ export default function AppShell({
         cancelAnimationFrame(drag.frame);
       }
       contentWidthResizeRef.current = null;
-      setContentWidthResizing(false);
+      document.body.classList.remove("content-width-resizing");
+      content.style.maxWidth = originalMaxWidth;
+      aligned.forEach(node => node.style.removeProperty("--editor-column-width"));
       if (commit && drag.lastWidth !== drag.startWidth) {
-        applyWidth(drag.lastWidth);
-        const currentPrefs = controllerRef.current.editorPreferences;
         controllerRef.current.setEditorPreferences({
-          ...currentPrefs,
+          ...controllerRef.current.editorPreferences,
           contentWidthPx: drag.lastWidth,
           contentWidthPinned: true,
         });
-      } else {
-        if (drag.previousCssWidth) {
-          root.style.setProperty(
-            "--editor-content-width",
-            drag.previousCssWidth,
-          );
-        } else {
-          root.style.removeProperty("--editor-content-width");
-        }
-        if (drag.previousWidthMode === undefined) {
-          delete root.dataset.editorWidthMode;
-        } else {
-          root.dataset.editorWidthMode = drag.previousWidthMode;
-        }
       }
     };
     const onMove = (move: PointerEvent) => {
@@ -868,10 +840,12 @@ export default function AppShell({
         finish(true);
         return;
       }
-      drag.lastWidth = clampContentResizeWidth(
+      const width = clampContentResizeWidth(
         drag.startWidth + direction * 2 * (move.clientX - drag.startX),
         maxWidth,
       );
+      if (width === drag.lastWidth) return;
+      drag.lastWidth = width;
       scheduleFlush();
     };
     const onUp = (up: PointerEvent) => {
@@ -893,7 +867,7 @@ export default function AppShell({
     drag.cleanup = () => finish(false);
     contentWidthResizeRef.current = drag;
     // No setPointerCapture for WebKitGTK/Wayland seat safety.
-    setContentWidthResizing(true);
+    document.body.classList.add("content-width-resizing");
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);

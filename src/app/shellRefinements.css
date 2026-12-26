@@ -301,12 +301,13 @@ body.content-width-resizing .editor-width-handle::after {
   width: 3px;
 }
 
-body.content-width-resizing {
+/* Capture hover on one transparent layer during a drag. Restyling every
+   descendant to change the cursor stalls large tables on press and release. */
+body.content-width-resizing .editor-width-handles::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
   cursor: col-resize;
   user-select: none;
-}
-
-body.content-width-resizing * {
-  cursor: col-resize !important;
-  user-select: none !important;
 }

@@ -69,6 +69,40 @@ test("starts with the visible caret, walks list steps and keeps the same paragra
   await expect(page.locator(".tab-dirty")).toHaveCount(0);
 });
 
+test("focused reading distinguishes the current paragraph and can restore the entire text", async ({ page }) => {
+  await seed(page, "# 阅读测试\n\n第一段\n\n第二段\n\n第三段");
+  await page.getByText("第二段", { exact: true }).click();
+  await key(page, "ControlOrMeta+Shift+e");
+  const line = (text: string) => shown(page).locator(".cm-line", { hasText: text });
+  const current = line("第二段");
+  const next = line("第三段");
+  await expect(current).toHaveClass(/stage-current/);
+  await expect(current).toHaveCSS("opacity", "1");
+  await expect(current).toHaveCSS("filter", "none");
+  expect(await next.evaluate(el => Number(getComputedStyle(el).opacity))).toBeLessThan(.5);
+  await expect(next).toHaveCSS("filter", /blur\(/);
+  await key(page, "ArrowRight");
+  await expect(next).toHaveClass(/stage-current/);
+  await expect(next).toHaveCSS("filter", "none");
+  await expect(current).toHaveCSS("filter", /blur\(/);
+  await button(page, "演示选项").click();
+  await button(page, "减淡其他段落").click();
+  await expect(current).toHaveCSS("filter", "none");
+  await expect(current).toHaveCSS("opacity", "1");
+  await expect(page.locator(".tab-dirty")).toHaveCount(0);
+});
+
+test("keeps surrounding text sharp with increased contrast in focused reading", async ({ page }) => {
+  await seed(page, "当前段落\n\n另一段文字");
+  await page.emulateMedia({ contrast: "more" });
+  await page.locator(".markdown-editor .cm-content").focus();
+  await key(page, "ControlOrMeta+Shift+e");
+  await expect(shown(page).locator(".stage-current")).toHaveText("当前段落");
+  const other = shown(page).locator(".cm-line", { hasText: "另一段文字" });
+  await expect(other).toHaveCSS("opacity", "1");
+  expect(await other.evaluate(el => getComputedStyle(el).filter)).toBe("none");
+});
+
 test("supports chapter jumps, formula, code line and table magnification", async ({ page }) => {
   await seed(page, lecture);
   await open(page);

@@ -103,10 +103,6 @@
   -webkit-user-select: none;
 }
 
-:root[data-theme="dark"] .assistant-effort-card {
-  background: var(--surface);
-}
-
 .effort-heading {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) 26px;
@@ -269,7 +265,6 @@
   padding: 5px;
   box-shadow: 0 5px 18px var(--divider), var(--shadow-popover);
 }
-:root[data-theme="dark"] .assistant-menu.assistant-picker { background: var(--surface); }
 .assistant-picker-heading {
   display: flex;
   align-items: center;
