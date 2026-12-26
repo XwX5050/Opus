@@ -54,7 +54,7 @@ test("keeps compact titlebar icons aligned and tabs flush with the header bottom
   expect(metrics.rightIconHeight).toBe(16);
   expect(metrics.leftButtonHeight).toBe(32);
   expect(metrics.rightButtonHeight).toBe(32);
-  expect(metrics.activityIconHeights).toEqual([18, 18, 18]);
+  expect(metrics.activityIconHeights).toEqual([18, 18]);
   await expect(page.locator(".sidebar-settings svg")).toHaveCSS("height", "16px");
   expect(metrics.railShadow).toBe("none");
   for (const center of [
@@ -68,7 +68,7 @@ test("keeps compact titlebar icons aligned and tabs flush with the header bottom
 });
 
 
-test("keeps icon buttons flat on hover in both themes without a rail divider", async ({
+test("keeps the rail and open sidebar on one seamless surface in both themes", async ({
   page,
 }) => {
   const fixture: E2eFixtureSpec = {
@@ -86,13 +86,14 @@ test("keeps icon buttons flat on hover in both themes without a rail divider", a
   }, fixture);
   await page.goto("/");
   await expect(page.locator(".app-header")).toHaveCSS("transform", "none");
-  const fileButton = page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "文件" });
+  const quickSwitch = page.getByRole("navigation", { name: "活动栏" })
+    .getByRole("button", { name: "打开快速切换" });
   const rightButton = page.locator(".right-sidebar-toggle");
   const rail = page.locator(".activity-rail");
 
   const expectFlatIconHovers = async () => {
-    await fileButton.hover();
-    await expect(fileButton).toHaveCSS("box-shadow", "none");
+    await quickSwitch.hover();
+    await expect(quickSwitch).toHaveCSS("box-shadow", "none");
     await rightButton.hover();
     await expect(rightButton).toHaveCSS("box-shadow", "none");
   };
@@ -100,32 +101,38 @@ test("keeps icon buttons flat on hover in both themes without a rail divider", a
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "light";
   });
-  await expect(fileButton).toHaveCSS("width", "36px");
-  await expect(fileButton).toHaveCSS("height", "36px");
-  await expect(fileButton).toHaveCSS("border-radius", "8px");
+  await expect(quickSwitch).toHaveCSS("width", "32px");
+  await expect(quickSwitch).toHaveCSS("height", "32px");
+  await expect(quickSwitch).toHaveCSS("border-radius", "8px");
+  await expect(rail.locator(".activity-rail-top")).toHaveCSS("row-gap", "8px");
+  await quickSwitch.hover();
+  await expect.poll(() => quickSwitch.evaluate((button) => {
+    const tip = getComputedStyle(button, "::after");
+    return tip.visibility === "visible" && tip.opacity === "1" ? tip.content : "";
+  })).toContain("打开快速切换");
   await expectFlatIconHovers();
 
-  const railStyles = await rail.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      boxShadow: style.boxShadow,
-      borderRightWidth: style.borderRightWidth,
-      borderLeftWidth: style.borderLeftWidth,
-      borderInlineEndWidth: style.borderInlineEndWidth,
-    };
-  });
-  expect(railStyles.boxShadow).toBe("none");
-  expect(railStyles.borderRightWidth).toBe("0px");
-  expect(railStyles.borderLeftWidth).toBe("0px");
-  expect(railStyles.borderInlineEndWidth).toBe("0px");
-
+  const expectSeamlessRail = async () => {
+    const railColor = await rail.evaluate(element => getComputedStyle(element).backgroundColor);
+    await expect(page.locator("#app-sidebar")).toHaveCSS("background-color", railColor);
+    await expect(rail).toHaveCSS("box-shadow", "none");
+    await expect(rail).toHaveCSS("border-right-width", "0px");
+    await expect(rail).toHaveCSS("border-left-width", "0px");
+    await expect(page.locator("#app-sidebar")).toHaveCSS("border-left-width", "0px");
+    expect(await rail.evaluate(element => getComputedStyle(element, "::after").content)).toBe("none");
+  };
+  await expectSeamlessRail();
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "dark";
   });
   await expectFlatIconHovers();
+  await expectSeamlessRail();
+  await page.getByRole("button", { name: "收起侧栏" }).click();
+  await expect(rail).toHaveAttribute("data-sidebar-collapsed", "true");
+  expect(await rail.evaluate((element) => getComputedStyle(element, "::after").content)).toBe("none");
 });
 
-test("aligns neutral activity selections with the explorer and search headings", async ({ page }) => {
+test("aligns the stacked sidebar views with the quick switcher and preserves the search query", async ({ page }) => {
   const fixture: E2eFixtureSpec = {
     files: [{ path: "/notes/doc.md", text: "The tide turns" }],
     workspace: { path: "/notes", title: "notes" },
@@ -133,32 +140,43 @@ test("aligns neutral activity selections with the explorer and search headings",
   };
   await page.addInitScript((spec) => { window.__E2E_FIXTURE__ = spec; }, fixture);
   await page.goto("/");
-  const rail = page.getByRole("navigation", { name: "活动栏" });
-  const files = rail.getByRole("button", { name: "文件" });
-  const search = rail.getByRole("button", { name: "搜索" });
-  const first = page.locator(".sidebar-section-header");
-  await expect(first).toBeVisible();
+  const quickSwitch = page.getByRole("navigation", { name: "活动栏" })
+    .getByRole("button", { name: "打开快速切换" });
+  const sidebar = page.getByRole("complementary", { name: "侧栏", exact: true });
+  const views = sidebar.getByRole("group", { name: "侧栏视图" });
+  const files = views.getByRole("button", { name: "文件列表" });
+  const search = views.getByRole("button", { name: "搜索" });
+  const bookmarks = views.getByRole("button", { name: "书签" });
+  await expect(files).toHaveAttribute("aria-pressed", "true");
+  await expect(search).toHaveAttribute("aria-pressed", "false");
+  await expect(bookmarks).toHaveAttribute("aria-pressed", "false");
+  await expect(sidebar.getByText("资源管理器", { exact: true })).toHaveCount(0);
   const center = (box: { y: number; height: number }) => box.y + box.height / 2;
-  const bounds = (await first.boundingBox())!;
+  const quickBox = (await quickSwitch.boundingBox())!;
   const fileBox = (await files.boundingBox())!;
-  expect(fileBox.x).toBe(4);
-  expect(center(fileBox)).toBe(center(bounds));
+  const searchBox = (await search.boundingBox())!;
+  const bookmarkBox = (await bookmarks.boundingBox())!;
+  expect(quickBox.x + quickBox.width / 2).toBe(22);
+  expect(Math.abs(center(quickBox) - center(fileBox))).toBeLessThanOrEqual(1);
+  expect(searchBox.x).toBe(fileBox.x);
+  expect(bookmarkBox.x).toBe(fileBox.x);
+  expect(searchBox.y).toBeGreaterThanOrEqual(fileBox.y + fileBox.height);
+  expect(bookmarkBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
   await expect(page.locator(".file-tree-row").first()).toHaveCSS("padding-left", "12px");
-  const selected = page.locator('.file-tree-row[aria-selected="true"]');
-  const grey = await selected.evaluate((el) => getComputedStyle(el).backgroundColor);
-  await expect(files).toHaveCSS("background-color", grey);
   await search.click();
-  await expect(search).toHaveCSS("background-color", grey);
-  const searchBox = page.getByRole("combobox", { name: "工作区全文搜索" });
-  await expect(searchBox).toBeFocused();
-  const heading = (await page.getByRole("heading", { name: "搜索" }).boundingBox())!;
-  expect(heading.x).toBe(bounds.x);
-  expect(center(heading)).toBe(center(bounds));
-  await searchBox.fill("tide");
+  const input = sidebar.getByRole("combobox", { name: "工作区全文搜索" });
+  await expect(input).toBeFocused();
+  await input.fill("tide");
   await expect(page.locator(".workspace-search-prefix")).toHaveCSS("white-space", "pre");
+  expect(await files.boundingBox()).toEqual(fileBox);
+  expect(await search.boundingBox()).toEqual(searchBox);
+  expect(await bookmarks.boundingBox()).toEqual(bookmarkBox);
   await page.getByRole("button", { name: "收起侧栏" }).click();
-  await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await expect(sidebar).toBeHidden();
+  await page.getByRole("button", { name: "展开侧栏" }).click();
+  await expect(files).toHaveAttribute("aria-pressed", "true");
+  await expect(input).toBeHidden();
   await search.click();
-  await expect(searchBox).toBeFocused();
-  await expect(searchBox).toHaveValue("tide");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("tide");
 });

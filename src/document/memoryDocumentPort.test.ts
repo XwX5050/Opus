@@ -13,11 +13,25 @@ it("only lists relative paths under the active workspace and clears access on cl
   expect(await port.readReference("/notes", "dir/two.markdown")).toBe("body:/notes/dir/two.markdown");
   for (const relative of ["../notes2/one.md", ".secret/a.md", "dir/../one.md", "file.txt", "/notes/one.md"]) {
     await expect(port.readReference("/notes", relative)).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(port.readReference("/notes", relative, { preview: true })).rejects.toMatchObject({ code: "permission_denied" });
   }
   await port.openWorkspacePath("/notes2");
   await expect(port.readReference("/notes", "one.md")).rejects.toMatchObject({ code: "permission_denied" });
   await port.closeWorkspace();
   await expect(port.readReference("/notes2", "one.md")).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(port.readReference("/notes2", "one.md", { preview: true })).rejects.toMatchObject({ code: "permission_denied" });
+});
+
+it("limits previews to 8 KiB including a BOM without splitting UTF-8 or shortening full references", async () => {
+  const prefix = "文".repeat(2729); // 8187 bytes, leaving two bytes after the BOM.
+  const full = prefix + "📘后续";
+  const path = "/notes/book.md";
+  const port = new MemoryDocumentPort(new Map([[path, {
+    path, text: full, hasUtf8Bom: true, newline: "lf", modifiedUnixMs: 0, version: "one",
+  }]]));
+  await port.openWorkspacePath("/notes");
+  expect(await port.readReference("/notes", "book.md", { preview: true })).toBe(prefix);
+  expect(await port.readReference("/notes", "book.md")).toBe(full);
 });
 
 describe("MemoryDocumentPort clipboard images and asset scopes", () => {
@@ -144,6 +158,15 @@ describe("MemoryDocumentPort session and close requests", () => {
       openPaths: ["/notes/a.md"],
       activePath: "/notes/a.md",
       workspacePath: null,
+      workspaceFolders: ["/drafts", "/notes"],
+      bookmarks: [
+        { id: "a", root: "/notes", kind: "group" as const, value: "Reading" },
+        { id: "b", root: "/notes", kind: "file" as const, value: "/notes/a.md", parentId: "a" },
+      ],
+      sidebar: {
+        collapsed: false, tabsSectionCollapsed: true, filesSectionCollapsed: false, width: 300,
+        sort: "createdAsc" as const, autoReveal: false,
+      },
       outline: { width: 336 },
       assistant: { width: 380, provider: "kimi" as const },
     };
@@ -153,6 +176,10 @@ describe("MemoryDocumentPort session and close requests", () => {
     expect(loaded).toEqual(session);
     expect(loaded).not.toBe(session);
     expect(loaded?.recent).not.toBe(session.recent);
+    expect(loaded?.workspaceFolders).not.toBe(session.workspaceFolders);
+    expect(loaded?.bookmarks).not.toBe(session.bookmarks);
+    expect(loaded?.bookmarks?.[0]).not.toBe(session.bookmarks[0]);
+    expect(loaded?.sidebar).not.toBe(session.sidebar);
     expect(loaded?.outline).not.toBe(session.outline);
     expect(loaded?.assistant).not.toBe(session.assistant);
   });
@@ -377,6 +404,114 @@ describe("MemoryDocumentPort workspace operations", () => {
     version: "v1",
   });
 
+  it("keeps empty descendants, saved files and timestamps across folder renames", async () => {
+    const port = new MemoryDocumentPort(new Map(), { directories: ["/notes", "/notes/submarine"] });
+    const sub = await port.createDirectory("/notes", "sub");
+    expect(sub).toEqual({
+      name: "sub", path: "/notes/sub", isDirectory: true,
+      createdUnixMs: expect.any(Number), modifiedUnixMs: expect.any(Number),
+    });
+    const empty = await port.createDirectory("/notes", "sub/empty");
+    const file = await port.createMarkdownFile("/notes", "sub/draft.md");
+    const opened = await port.openPath(file.path);
+    const saved = await port.write({
+      requestId: "save", documentId: "doc", targetPath: file.path, pathPlatform: "macos",
+      expectedVersion: opened.version, text: "saved", hasUtf8Bom: true, newline: "cr_lf",
+    });
+    const renamed = await port.renameEntry("/notes", "sub/draft.md", "final.md");
+    expect(renamed.createdUnixMs).toBe(file.createdUnixMs);
+    expect(renamed.modifiedUnixMs).toBe(saved.modifiedUnixMs);
+    expect(renamed.modifiedUnixMs).toBeGreaterThan(file.modifiedUnixMs!);
+    const [before] = await port.listDirectory("/notes", "");
+    expect(before.modifiedUnixMs).toBeGreaterThan(sub.modifiedUnixMs!);
+    const folder = await port.renameEntry("/notes", "sub", "Archive");
+    expect(folder).toEqual({ ...before, path: "/notes/Archive", name: "Archive" });
+    await expect(port.listDirectory("/notes", "Archive")).resolves.toEqual([
+      { ...empty, path: "/notes/Archive/empty" },
+      { ...renamed, path: "/notes/Archive/final.md" },
+    ]);
+    await expect(port.listDirectory("/notes", "Archive/empty")).resolves.toEqual([]);
+    await expect(port.openPath("/notes/Archive/final.md")).resolves.toMatchObject({
+      version: saved.version, text: "saved", hasUtf8Bom: true, newline: "cr_lf",
+    });
+    await expect(port.listDirectory("/notes", "sub")).rejects.toMatchObject({ code: "not_found" });
+    await port.trashEntry("/notes", "Archive");
+    await expect(port.openPath("/notes/Archive/final.md")).rejects.toMatchObject({ code: "not_found" });
+    await expect(port.listDirectory("/notes", "Archive/empty")).rejects.toMatchObject({ code: "not_found" });
+    await expect(port.listDirectory("/notes", "submarine")).resolves.toEqual([]);
+  });
+
+  it("requires a visible, unused child path under an existing workspace parent", async () => {
+    const port = new MemoryDocumentPort(
+      new Map([["/notes/sub/a.md", openedFile("/notes/sub/a.md")]]),
+      { directories: ["/notes/.hidden", "/outside"] },
+    );
+    for (const relative of ["", ".", " ", "/absolute", "C:/drive", "a:b", ".hidden/sub", "sub/.hidden", "sub//x", "sub/", "x\\y", "a\nb"]) {
+      await expect(port.createDirectory("/notes", relative)).rejects.toMatchObject({ code: "io" });
+    }
+    for (const relative of ["../outside/x", "sub/../../outside/x"]) {
+      await expect(port.createDirectory("/notes", relative)).rejects.toMatchObject({ code: "permission_denied" });
+      await expect(port.createMarkdownFile("/notes", relative + ".md")).rejects.toMatchObject({ code: "permission_denied" });
+    }
+    await expect(port.createDirectory("/notes", "sub/A.md")).rejects.toMatchObject({ code: "conflict" });
+    await expect(port.createDirectory("/notes", "SUB")).rejects.toMatchObject({ code: "conflict" });
+    await expect(port.createDirectory("/notes", "missing/x")).rejects.toMatchObject({ code: "not_found" });
+    await expect(port.createDirectory("/notes", "sub/a.md/x")).rejects.toMatchObject({ code: "not_found" });
+    await expect(port.createMarkdownFile("/notes", "sub/.hidden.md")).rejects.toMatchObject({ code: "io" });
+    await expect(port.renameEntry("/notes", ".", "other")).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(port.trashEntry("/notes", "sub/..")).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(port.openPath("/notes/sub/a.md")).resolves.toEqual(openedFile("/notes/sub/a.md"));
+    await expect(port.listDirectory("/outside", "")).resolves.toEqual([]);
+  });
+
+  it("refuses stale workspace mutations after switching or closing roots", async () => {
+    const port = new MemoryDocumentPort(new Map(), { directories: ["/notes", "/drafts"] });
+    await port.openWorkspacePath("/notes");
+    const folder = await port.createDirectory("/notes", "empty");
+    await port.openWorkspacePath("/drafts");
+    const denied = { code: "permission_denied" };
+    await expect(port.createDirectory("/notes", "other")).rejects.toMatchObject(denied);
+    await expect(port.renameEntry("/notes", "empty", "other")).rejects.toMatchObject(denied);
+    await expect(port.trashEntry("/notes", "empty")).rejects.toMatchObject(denied);
+    await port.closeWorkspace();
+    await expect(port.createDirectory("/drafts", "empty")).rejects.toMatchObject(denied);
+    await port.openWorkspacePath("/notes");
+    await expect(port.listDirectory("/notes", "")).resolves.toEqual([folder]);
+  });
+
+  it("resolves slash-separated Windows requests and preserves native paths during case-only renames", async () => {
+    const root = "C:\\Notes";
+    const port = new MemoryDocumentPort(new Map(), { directories: [root], pathPlatform: "windows" });
+    await port.createDirectory(root, "work");
+    await port.createDirectory(root, "work/sub");
+    const note = await port.createMarkdownFile(root, "work/sub/one.md");
+    expect(note.path).toBe("C:\\Notes\\work\\sub\\one.md");
+    await expect(port.renameEntry(root, "work", "WORK")).resolves.toMatchObject({ path: "C:\\Notes\\WORK" });
+    await expect(port.listDirectory(root, "WORK/sub")).resolves.toEqual([
+      { ...note, path: "C:\\Notes\\WORK\\sub\\one.md" },
+    ]);
+    await expect(port.renameEntry(root, "WORK/sub", "a\\b")).rejects.toMatchObject({ code: "io" });
+    await expect(port.createMarkdownFile(root, "D:bad.md")).rejects.toMatchObject({ code: "io" });
+    await expect(port.trashEntry(root, "..\\outside")).rejects.toMatchObject({ code: "permission_denied" });
+    await port.trashEntry(root, "WORK/sub/one.md");
+    await expect(port.listDirectory(root, "WORK/sub")).resolves.toEqual([]);
+  });
+
+  it("moves descendants by component when the stored parent has a different Unicode spelling", async () => {
+    const path = "/Cafe\u0301/草稿.md";
+    const port = new MemoryDocumentPort(
+      new Map([[path, { ...openedFile(path), createdUnixMs: 20 }]]),
+      { directories: ["/Café"], pathPlatform: "macos" },
+    );
+    await port.openWorkspacePath("/");
+    await port.renameEntry("/", "Café", "笔记");
+    await expect(port.listDirectory("/", "笔记")).resolves.toEqual([
+      { name: "草稿.md", path: "/笔记/草稿.md", isDirectory: false, createdUnixMs: 20, modifiedUnixMs: 100 },
+    ]);
+    await expect(port.openPath("/笔记/草稿.md")).resolves.toStrictEqual(openedFile("/笔记/草稿.md"));
+    await expect(port.listReferenceFiles("/")).resolves.toEqual({ paths: ["笔记/草稿.md"], truncated: false });
+  });
+
   it("refuses to rename a file onto an existing directory name", async () => {
     const port = new MemoryDocumentPort(
       new Map([["/notes/a.md", openedFile("/notes/a.md")]]),
@@ -406,6 +541,7 @@ describe("MemoryDocumentPort workspace operations", () => {
       name: "a.md",
       path: "/notes/a.md",
       isDirectory: false,
+      modifiedUnixMs: 100,
     });
     await expect(port.openPath("/notes/a.md")).resolves.toMatchObject({ text: "saved" });
   });
@@ -508,7 +644,7 @@ describe("MemoryDocumentPort workspace operations", () => {
     );
     await expect(port.listDirectory("/notes", "")).resolves.toEqual([
       { name: "sub", path: "/notes/sub", isDirectory: true },
-      { name: "visible.md", path: "/notes/visible.md", isDirectory: false },
+      { name: "visible.md", path: "/notes/visible.md", isDirectory: false, modifiedUnixMs: 100 },
     ]);
   });
 

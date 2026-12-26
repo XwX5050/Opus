@@ -1,0 +1,168 @@
+/* The narrow rail hosts actions. View selection belongs to the expanded
+ * sidebar and shares the tree's left edge. Only the lower pane scrolls. */
+.app-body .sidebar {
+  padding: var(--space-2) var(--space-2) 0;
+  container-type: inline-size;
+}
+
+.activity-rail .activity-rail-button {
+  width: 32px;
+  height: 32px;
+  border: none;
+}
+
+.activity-rail .activity-rail-top { gap: var(--space-2); }
+
+.activity-rail .quick-switch-button { position: relative; }
+.activity-rail .quick-switch-button[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--surface-active);
+}
+
+.quick-switch-button::after,
+.quick-switch-button::before {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  background: black;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--anim-fast) ease, visibility var(--anim-fast) ease;
+}
+
+.quick-switch-button::before {
+  content: "";
+  left: calc(100% + 3px);
+  width: 6px;
+  height: 10px;
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+}
+
+.quick-switch-button::after {
+  content: attr(aria-label);
+  left: calc(100% + var(--space-2));
+  color: var(--context-card-text);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-ui-size);
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+  padding: var(--space-2) var(--space-3);
+  box-shadow: var(--context-card-shadow);
+}
+
+.quick-switch-button[aria-expanded="false"]:is(:hover, :focus-visible)::after,
+.quick-switch-button[aria-expanded="false"]:is(:hover, :focus-visible)::before {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 480ms;
+}
+
+.workspace-nav {
+  flex: none;
+  display: grid;
+  gap: var(--space-0-5);
+}
+
+.workspace-nav .workspace-nav-item {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  height: 32px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  color: var(--text-muted);
+  line-height: 1.4;
+  font-size: var(--font-ui-size-large);
+  font-weight: 500;
+}
+
+.workspace-nav-item svg { flex: none; }
+.workspace-nav-item span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-nav .workspace-nav-item[aria-pressed="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.workspace-nav .workspace-nav-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.workspace-nav .workspace-nav-item:active:not(:disabled) {
+  background: var(--surface-active);
+}
+
+.workspace-pane {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.workspace-pane[hidden] { display: none; }
+.workspace-pane:not(.workspace-files) { padding-top: var(--space-3); }
+.workspace-pane .explorer-empty {
+  min-height: 0;
+  overflow: auto;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin-top: var(--space-2);
+  padding-inline: var(--space-3);
+}
+
+.workspace-search-pane .workspace-search-form {
+  gap: var(--space-1);
+}
+
+.workspace-search-pane .workspace-search-form .search-bookmark {
+  flex: none;
+  width: 28px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+}
+
+.workspace-search-pane .search-bookmark:is(:focus-visible, :hover):not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.workspace-search-pane .workspace-search:has(input:disabled) { flex: none; }
+.workspace-search-pane .sidebar-open-folder {
+  align-self: flex-start;
+  margin: var(--space-3) var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+@container (max-width: 155px) {
+  .workspace-nav .workspace-nav-item,
+  .workspace-pane .explorer-empty {
+    padding-inline: var(--space-1);
+  }
+  .workspace-nav .workspace-nav-item { gap: var(--space-1); }
+  .workspace-pane .explorer-empty button { padding-inline: var(--space-2); }
+  .workspace-search-pane .workspace-search-form { flex-wrap: wrap; }
+  .workspace-search-pane .workspace-search-form input[type="search"] { flex-basis: 100%; }
+}
+
+/* Align the macOS toggle and the footer gear, keeping a full button clear
+ * of the window controls and the first document tab even when collapsed. */
+.tauri .app-header {
+  grid-template-columns: max(var(--header-leading-width), calc(var(--header-safe-left) + 40px)) minmax(0, 1fr) auto;
+}
+.tauri .app-header-leading { padding-right: var(--space-2); }
+.tauri .app-header-leading .app-title { display: none; }
+.tauri .app-header-leading .sidebar-toggle { margin-left: auto; }
+
+.workspace-pane.workspace-search-pane { padding-top: var(--space-2); }
+.workspace-search-pane .workspace-search-dedicated { padding-top: var(--space-1); }

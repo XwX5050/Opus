@@ -1,12 +1,29 @@
 use std::path::{Path, PathBuf};
 
 use markdown_edit_lib::workspace::{
-    create_markdown_file, list_directory, open_workspace, rename_entry, search_markdown,
-    trash_entry, DirectoryEntry, WorkspaceError,
+    create_directory, create_markdown_file, list_directory, open_workspace, rename_entry,
+    search_markdown, trash_entry, DirectoryEntry, WorkspaceError,
 };
 
 fn entry_names(entries: &[DirectoryEntry]) -> Vec<&str> {
     entries.iter().map(|entry| entry.name.as_str()).collect()
+}
+
+fn assert_entry_times(entry: &DirectoryEntry) {
+    let metadata = std::fs::symlink_metadata(&entry.path).unwrap();
+    let json = serde_json::to_value(entry).unwrap();
+    for (key, time) in [
+        ("modified_unix_ms", metadata.modified()),
+        ("created_unix_ms", metadata.created()),
+    ] {
+        match time
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        {
+            Some(duration) => assert_eq!(json[key], duration.as_millis() as u64, "{key}"),
+            None => assert!(json.get(key).is_none(), "{key} must be omitted"),
+        }
+    }
 }
 
 fn is_outside_root(error: &WorkspaceError) -> bool {
@@ -64,6 +81,46 @@ fn list_directory_is_lazy_sorted_directories_first_and_filters_entries() {
 }
 
 #[test]
+fn directory_entry_times_match_disk_after_listing_creation_and_rename() {
+    let (_dir, root) = populated_root();
+    // Distinguish modification from birth time even on very fast filesystems.
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("b.md"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(946_684_800_123))
+        .unwrap();
+    for entry in list_directory(&root, Path::new("")).unwrap() {
+        assert_entry_times(&entry);
+    }
+    let created = create_markdown_file(&root, Path::new("notes/new.md")).unwrap();
+    assert_entry_times(&created);
+    let renamed = rename_entry(&root, Path::new("notes/new.md"), "draft.md").unwrap();
+    assert_entry_times(&renamed);
+    let folder = rename_entry(&root, Path::new("notes"), "renamed").unwrap();
+    assert_entry_times(&folder);
+}
+
+#[cfg(unix)]
+#[test]
+fn list_directory_omits_links_to_files_and_directories_outside_the_root() {
+    use std::os::unix::fs::symlink;
+    let (_dir, root) = populated_root();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.md"), b"secret").unwrap();
+    symlink(outside.path(), root.join("external")).unwrap();
+    symlink(outside.path().join("secret.md"), root.join("external.md")).unwrap();
+    symlink(root.join("b.md"), root.join("internal.md")).unwrap();
+
+    let entries = list_directory(&root, Path::new("")).unwrap();
+    assert_eq!(
+        entry_names(&entries),
+        ["archive", "notes", "a.markdown", "b.md", "internal.md"]
+    );
+    assert_entry_times(entries.last().unwrap());
+}
+
+#[test]
 fn list_directory_rejects_escapes_outside_the_root() {
     let (_dir, root) = populated_root();
     assert!(is_outside_root(
@@ -111,6 +168,97 @@ fn symlink_loops_are_followed_without_hanging_and_escape_links_are_rejected() {
     assert!(is_outside_root(
         &list_directory(&root, Path::new("escape")).unwrap_err()
     ));
+}
+
+#[test]
+fn create_directory_returns_a_listable_empty_folder_under_an_existing_parent() {
+    let (_dir, root) = populated_root();
+    let created = create_directory(&root, Path::new("notes/学习 计划")).unwrap();
+    assert!(created.is_directory);
+    assert_eq!(created.name, "学习 计划");
+    assert_eq!(
+        created.path,
+        root.canonicalize().unwrap().join("notes").join("学习 计划")
+    );
+    assert_entry_times(&created);
+    assert!(list_directory(&root, Path::new("notes"))
+        .unwrap()
+        .contains(&created));
+    assert!(list_directory(&root, Path::new("notes/学习 计划"))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn create_directory_rejects_existing_names_and_does_not_create_missing_parents() {
+    let (_dir, root) = populated_root();
+    for name in ["notes", "b.md", "draft.txt"] {
+        assert!(matches!(
+            create_directory(&root, Path::new(name)),
+            Err(WorkspaceError::AlreadyExists { .. })
+        ));
+    }
+    assert_eq!(std::fs::read(root.join("b.md")).unwrap(), b"b");
+    assert!(matches!(
+        create_directory(&root, Path::new("missing/child")),
+        Err(WorkspaceError::NotFound { .. })
+    ));
+    assert!(!root.join("missing").exists());
+    assert!(matches!(
+        create_directory(&root, Path::new("b.md/child")),
+        Err(WorkspaceError::NotADirectory { .. })
+    ));
+}
+
+#[test]
+fn create_directory_requires_a_visible_relative_path_without_traversal() {
+    let (_dir, root) = populated_root();
+    for name in [
+        "",
+        "  ",
+        ".",
+        ".hidden",
+        "notes/.draft",
+        ".hidden-dir/child",
+        "notes/./child",
+        "notes//child",
+        "notes/trailing/",
+        "bad\nname",
+        "C:\\other",
+    ] {
+        assert!(
+            create_directory(&root, Path::new(name)).is_err(),
+            "{name:?}"
+        );
+    }
+    assert!(create_directory(&root, &root.join("absolute")).is_err());
+    for name in ["../outside", "notes/../child"] {
+        assert!(is_outside_root(
+            &create_directory(&root, Path::new(name)).unwrap_err()
+        ));
+    }
+    assert!(!root.join("child").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_directory_rejects_escaping_or_hidden_parents_and_dangling_links() {
+    use std::os::unix::fs::symlink;
+    let (_dir, root) = populated_root();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    symlink(root.join(".hidden-dir"), root.join("hidden")).unwrap();
+    symlink(outside.path().join("child"), root.join("dangling")).unwrap();
+    assert!(is_outside_root(
+        &create_directory(&root, Path::new("escape/child")).unwrap_err()
+    ));
+    assert!(create_directory(&root, Path::new("hidden/child")).is_err());
+    assert!(matches!(
+        create_directory(&root, Path::new("dangling")),
+        Err(WorkspaceError::AlreadyExists { .. })
+    ));
+    assert!(!outside.path().join("child").exists());
+    assert!(!root.join(".hidden-dir/child").exists());
 }
 
 #[test]
@@ -253,6 +401,7 @@ fn rename_entry_on_an_in_root_symlink_renames_the_link_not_the_target() {
 
     let renamed = rename_entry(&root, Path::new("alias.md"), "renamed.md").unwrap();
 
+    assert_entry_times(&renamed);
     assert_eq!(renamed.name, "renamed.md");
     assert!(std::fs::symlink_metadata(root.join("alias.md")).is_err());
     assert_eq!(

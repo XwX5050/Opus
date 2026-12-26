@@ -229,3 +229,20 @@ describe("ContextMenu DOM-selection preservation", () => {
     host.remove();
   });
 });
+
+it("leaves focus on a control opened by a menu action when the menu unmounts", () => {
+  const opener = document.createElement("button");
+  const next = document.createElement("select");
+  document.body.append(opener, next);
+  try {
+    opener.focus();
+    const { unmount } = renderMenu([actionItem("move", "移至书签组", { onSelect: () => next.focus() })]);
+    fireEvent.click(screen.getByRole("menuitem"));
+    expect(next).toHaveFocus();
+    unmount();
+    expect(next).toHaveFocus();
+  } finally {
+    opener.remove();
+    next.remove();
+  }
+});

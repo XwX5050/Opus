@@ -1,42 +1,77 @@
-/* File tree selection and left-edge rhythm.
- *
- * The selected row is the document currently open in the editor: only that
- * file row gets the neutral elevated surface pill. Folders never carry
- * aria-selected, so expanding one cannot read as "the current document".
- * Keyboard focus remains the shared focus ring and never borrows this fill. */
-
-.file-sidebar .file-tree-row[aria-selected="true"] {
-  background: var(--surface-active);
-  color: var(--text-primary);
+/* The toolbar remains anchored above the independently scrolling tree. */
+.file-sidebar.sidebar-panel {
+  flex: 1;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
 }
 
-.file-sidebar .file-tree-row[aria-selected="true"]:hover {
-  background: var(--surface-active);
+.file-sidebar[hidden] {
+  display: none;
+}
+
+.file-sidebar .file-tree {
+  flex: 1;
+  min-height: 0;
+  padding-block: 0 var(--space-1);
+  overflow-x: hidden;
+}
+
+.file-sidebar .file-tree-row {
+  height: 35px;
+  padding-block: 0;
+  padding-left: min(
+    calc(var(--space-3) + var(--tree-depth, 0) * var(--space-5)),
+    max(var(--space-3), 100% - 80px)
+  );
+  border-radius: var(--radius-medium);
+}
+
+.file-sidebar .file-tree-chevron {
+  color: var(--text-muted);
+}
+
+/* Selection follows the active note. The leading dot and the independent
+ * keyboard focus ring remain visible even when another row is hovered. */
+.file-sidebar .file-tree-row[aria-selected="true"] {
+  background: transparent;
   color: var(--text-primary);
 }
 
 .file-sidebar .file-tree-row[aria-selected="true"] .file-tree-name {
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.file-sidebar .file-tree-row[aria-selected="true"] .file-tree-file-spacer::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.file-sidebar .file-tree-row:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .file-sidebar .file-tree-row:focus-visible {
   outline-offset: -2px;
 }
 
-/* Start each level one chevron farther in. Reserve room for the name and
- * inline editor even in a narrow sidebar with deeply nested folders. */
-.file-sidebar .file-tree-row {
-  padding-left: min(
-    calc(var(--space-3) + var(--tree-depth, 0) * var(--space-4)),
-    max(var(--space-3), 100% - 96px)
-  );
-}
-
 .file-sidebar .file-tree-row input {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  height: 24px;
+  padding: 0 var(--space-1);
+  font: inherit;
 }
 
-.file-sidebar .sidebar-title {
-  padding-left: var(--space-2);
+.file-sidebar [role="alert"],
+.file-sidebar .sidebar-failure {
+  padding: var(--space-1) var(--space-3);
+  color: var(--danger);
+  font-size: var(--font-ui-size-small);
+  overflow-wrap: anywhere;
 }

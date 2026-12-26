@@ -1,21 +1,46 @@
 # Document assistant
 
-Click the robot speech bubble below search on the left rail, press
+Click the robot speech bubble below **打开快速切换** on the left rail, or press
 **Cmd+K** on macOS or **Ctrl+K** on Windows/Linux. Chat fills the right
 pane. Click the bubble again to close it or **大纲** to return to the
 outline. Each panel has its own width. Right-click a selection for
 **询问选中内容**. On the welcome screen chat has no active note, so
 note edits and automatic attachments are unavailable.
 
-Wide tables in a reply scroll within the chat. Drag the table left or right
-to read more columns. Hold **Option** on macOS or **Alt** on Windows/Linux
-while dragging to select text. The slider under the table shows the visible
-fraction. Hold **Shift** when starting a slider drag for fine control.
+## Continue a conversation
+
+Each assistant keeps one active chat across all notes and the welcome
+screen. You can continue that chat after switching tabs, closing the
+last note, changing models or restarting Opus. If you switch assistants,
+each one remembers its own conversation.
+
+- Choose **新对话** to begin a separate chat. This clears the draft in the
+  active tab. Opus remembers that choice even if you quit before sending.
+- Open **最近对话** to return to a chat for the selected assistant. Long
+  chats open at the latest 30 turns. Scroll up and choose **查看更早的消息**
+  to reveal 30 more at a time. This only changes what the panel displays.
+- Check **发送范围** before sending. For example, ask about a selection in
+  one note, open a second note and choose **当前文档** to compare it with
+  the first.
+
+Unsent drafts stay with their original tabs. Switching assistants keeps
+the text and removes skill chips. Starting a chat, selecting another chat
+in **最近对话** or deleting the active chat clears draft references and
+skill chips across tabs. Check your draft before sending it to a new
+assistant.
+
+**A chat can now carry text from one document into a discussion of
+another.** The CLI may retain previous source text, reference pages and
+skill definitions. **不附正文** leaves the active note out of the new message.
+It cannot erase earlier context. Choose **新对话** before changing topics
+when you need a fresh session. See [data boundaries](#data-boundaries)
+for local storage, recovery and deletion.
 
 ## Composer and local skills
 
 The composer folds into one row when it loses focus. Click the field to
-resume the draft. Type `/` where you want a skill and filter by name or
+resume the draft. The field accepts up to 12,000 UTF-16 code units.
+Type `/` where you want a skill and filter by name or
 description. Click a choice or use the arrow keys and Enter or Tab. Repeat
 to combine skills. Confirmed chips show the skill name without the slash.
 Hover a draft chip or focus its remove button to reveal × over the right
@@ -43,12 +68,11 @@ an agent. The picker receives only metadata and content-bound IDs.
 
 **Sending includes the selected SKILL.md text in the request to the
 chosen agent.** Choose only skills you trust and are willing to share
-with that provider. Opus treats them as guidance for this turn, including
-its reference follow-ups. It does not run scripts, resolve companion files
-or add tools. A changed or missing definition requires reselection. The
-combined prompt still has a 768 KiB limit. History can show skill names
-but does not store their definitions. Changing agents clears the draft's
-skill selections and keeps the surrounding question.
+with that provider. Opus includes the definitions once in the initial
+message and asks the CLI to use them for that turn, including its reference
+follow-ups. Opus never runs scripts, resolves companion files or adds tools.
+A changed or missing definition requires reselection. A saved question may
+contain skill names. Select the skills again to use them on another turn.
 
 ## Choose an assistant
 
@@ -107,15 +131,17 @@ the speed in Opus leaves the CLI's own preferences alone.
 ### Native model selection
 
 - Codex uses `model/list` and the configured default. Selected IDs go to
-  `thread/start` and `turn/start`. The latter also receives `effort`.
+  `thread/start` or `thread/resume` and to `turn/start`. The turn also
+  receives `effort`.
   The native adapter reads Fast support from `serviceTiers` (legacy
   `additionalSpeedTiers`) and respects an explicit `features.fast_mode = false`.
-  It maps the switch to `serviceTier` on the ephemeral thread and turn,
-  using `priority` for Fast and `default` for Standard. If the thread
-  does not confirm Fast, Opus stops before sending the prompt. When
-  discovery is unavailable, an inherited Fast tier is reset on the turn.
+  It maps the switch to `serviceTier`, using `priority` for Fast and
+  `default` for Standard. Enabling Fast on an existing thread requires
+  confirmation of the model and tier before Opus sends the prompt. When
+  discovery is unavailable, the turn uses the standard tier.
 - Claude Code uses an initialization-only control message for the list.
-  The chat command uses validated `--model` and `--effort` arguments.
+  It starts with validated `--model` and `--effort` arguments and uses
+  control messages to change settings on a running process.
 - ACP uses the session's [configuration options](https://agentclientprotocol.com/protocol/session-config-options).
   The client changes the model first, rechecks the returned thinking
   levels, and sets an allowed level before submitting the prompt.
@@ -132,26 +158,30 @@ characters at each end with an ellipsis between them. The assistant
 receives the entire selection. The quote and any reference names stay
 below the question as they appeared when you sent it.
 
-The waiting indicator varies between short English phrases such as
-**Thinking…** and **Pondering…**. For longer waits, the wording changes after every two
-passes of the gray shimmer. With reduced motion, the phrase stays still
-for the entire wait. The first visible answer text replaces it in place.
+The waiting indicator cycles through short English phrases after every
+two passes of the gray shimmer. With reduced motion, the phrase stays
+still for the entire wait. The first visible answer replaces it in place.
 
 ## Context ring
 
-Hover over the ring beside Send, click it, or focus it with Tab. Details
+Hover over the ring beside **发送**, click it, or focus it with Tab. Details
 appear over the text field inside the composer. Escape closes them.
 The ring follows the reported fraction of the context window in use.
 The dark tooltip shows the percentages used and remaining, with compact
 token counts such as **已用 185k 标记，共 828k**. The accessible name includes
 the exact counts and whether they belong to the current or last request.
-When the provider omits capacity, the ring stays dashed and the tooltip
-shows any available token count without guessing percentages.
+Some assistants send counts before they send a window size. While the
+answer streams, the ring can keep the previous measured arc, labeled
+**圆环显示上次占比**. The tooltip shows the new count without calculating
+a percentage from the previous capacity. A final count with no capacity
+leaves the ring dashed.
 
-The numbers belong to the selected model in this document and conversation.
-Each reference follow-up starts a fresh request and replaces the counters.
-Draft edits do not trigger network calls. The ring does not estimate
-unsent text, sum earlier turns or report the remaining account quota.
+The numbers follow the selected model and chat across documents and
+restarts. A new request or reference follow-up keeps the latest sample
+until another report replaces it. The tooltip marks a retained sample as
+**最近统计（等待更新）** or **最近统计（本次未返回）**. Counts can decrease.
+Draft edits do not trigger network calls. The ring uses reported counts
+directly. Check the provider for account quota.
 
 - [Codex App Server](https://learn.chatgpt.com/docs/app-server) reports
   `thread/tokenUsage/updated`. Opus reads `last.totalTokens` and
@@ -169,28 +199,27 @@ unsent text, sum earlier turns or report the remaining account quota.
 1. Choose the quoted selection, **当前文档** or **不附正文**. The default follows
    the active selection. Once a draft targets a selection, clearing that
    selection cannot silently expand the draft to include the entire note.
-   **不附正文** leaves out the active note. Start **新对话** to omit earlier
-   turns as well.
+   **不附正文** leaves out the active note. Explicit references and selected
+   skills still apply.
 2. Open a folder. Its top level is the workspace root. Use `@` at the
    caret or the paperclip to select up to four other Markdown files in
    that folder or its subfolders. Unrelated tabs and unsaved untitled
    documents are excluded. A regular question with references defaults to
    **不附正文** unless you selected text or chose another scope. Follow-ups
-   in a detached chat keep that scope until you choose a new target. You can
-   still attach the current document explicitly or use it as an edit target.
+   keep that scope by default, even in another tab. You can still attach
+   the current document explicitly or use it as an edit target.
    Click an attachment to preview it locally. Use **Cmd/Ctrl+F** to search.
    **引用选区** limits the reference to the selected **片段**. Use **×** to remove it.
 3. Ask a question or describe the edit directly. For example, “这段怎么改更好？”
    asks for advice and “请把这段改得更自然” asks for a replacement.
    **润色选区** and **润色全文** prepare a draft without sending it.
-   **Enter** sends, **Shift+Enter** inserts a newline
-   and **Esc** in the field cancels generation. Opus checks the final UTF-8
-   prompt against a 768 KiB limit, including instructions, question, history,
-   chosen text, requested pages and JSON escaping. If the combined
-   material exceeds the budget, narrow the references in the preview
-   or choose **不附正文**. Opus checks each request and never silently
-   truncates the source.
-   The selected model can also impose its own token limit.
+   **Enter** sends, **Shift+Enter** inserts a newline and **Esc** in the
+   field stops generation. Each message has a 768 KiB UTF-8 limit. This
+   includes instructions, the question, any chosen text, skill definitions
+   and JSON escaping. Each reference follow-up gets the same limit. Narrow
+   the passage or choose **不附正文** if a message is too large. Opus rejects
+   oversized messages without truncating the text. The model may also
+   limit or compact its own context.
 4. Review the target and the proposed change, then choose **应用修改**.
    **取消** keeps the reply in chat. Ordinary replies can also be copied
    or manually previewed for insertion or replacement.
@@ -198,7 +227,24 @@ unsent text, sum earlier turns or report the remaining account quota.
    the usual save flow runs. Read-only views and translations support
    questions and copying. Return to editing to apply changes to the source.
 
+### Stop or retry a question
+
+Hiding chat, switching assistants or opening a different conversation
+leaves a pending reply in its original chat. Choose **停止生成** in that
+chat to interrupt it. Opus ignores late output and keeps earlier completed
+answers. The CLI may already have received the message.
+
+For a failed or stopped request, **重新编辑** puts the question back into
+an empty composer in the original tab at the original path. Check the
+scope and reselect any missing passage or references before sending.
+The button never sends a message on its own.
+
 ### Reply handling
+
+Wide tables in a reply scroll within the chat. Drag the table left or right
+to read more columns. Hold **Option** on macOS or **Alt** on Windows/Linux
+while dragging to select text. The slider under the table shows the visible
+fraction. Hold **Shift** when starting a slider drag for fine control.
 
 All six adapters use the same Markdown instructions. The agent can answer
 normally, ask a clarifying question, or propose a change. The editor fixes
@@ -211,7 +257,13 @@ Opus accepts a single complete `<opus-replace>…</opus-replace>` or
 frames until completion, removes the envelope before review and history,
 and rejects empty, malformed and out-of-scope proposals. Plain answers
 still stream. The agent cannot name a path or choose an arbitrary range.
-If the note has changed, generate the edit again before applying it.
+
+Only the latest turn in a chat can propose an edit. Return to the original
+tab to review it. Opus checks the tab, path, original text and editing
+state again before applying. Closing that tab lets a pending answer finish
+and removes its edit target. A different tab with identical text cannot
+receive the edit. After a restart, saved answers are available to read or
+copy. Request a new edit against the current text.
 
 ## How workspace references work
 
@@ -234,50 +286,125 @@ Long sources are divided into pages of up to 32,768 UTF-16 code units.
 The assistant can request more notes, continue with the next page or
 jump to a page using `OPUS_READ [{"id":1,"page":3}]`. Each request must add
 information. A repeated request with no new material stops the loop.
-The same model, effort and speed apply across rounds. Each CLI call is
-independent, so follow-ups include previously requested pages within that
-turn and can cost additional quota. Only the final answer enters chat
-history and edit review. Reference requests share the same waiting
-indicator and never add a read status to the answer. Closing or
-switching the workspace clears draft references
-and stops outstanding reference requests.
+
+Opus allows up to **128 automatic follow-ups per question**. Each one
+adds only newly requested pages and a list of what remains available.
+The original question, active note, skills and earlier pages stay in the
+same native session. Model, effort and speed stay fixed through these
+requests. Each follow-up can use additional quota.
+
+Only the final answer enters Opus history and edit review. Closing or
+switching the workspace clears draft references and stops requests that
+depend on the old folder. If the original native session cannot resume
+during a read, Opus stops before sending pages to an unrelated session.
 
 ## Data boundaries
 
-Only sending starts a chat turn. The prompt includes the current question, chosen
-text and file names, explicit references and up to eight prior completed
-question/answer pairs from this note and provider, within a 24 Ki UTF-16
-history budget. Earlier raw attachments are not resent. Prior answers
-may themselves quote those attachments. The selected CLI may send data to
-its configured service and retain its own records. Its installed plugins,
-settings, policies and local OS permissions are outside Opus's control.
+### What stays on this device
 
-Switching providers keeps the current unsent draft. Conversations are
-separate by document tab and provider. **最近对话** can revisit or remove
-them for the chosen provider. Opus stores the chosen provider, width and
-each provider's explicit model and effort IDs in session metadata.
-Closing a tab releases its in-memory conversations and cancels its work.
-This does not delete records the CLI or provider may have retained.
+Opus stores the provider, panel width and explicit model and effort choices
+in editor session settings. A separate local file, `assistant/history.json`
+under the app's local data directory, stores the chat order, completed
+questions and answers, model labels and IDs, scope, short selection quotes,
+attachment names, applied status and available usage samples. Treat this
+JSON file as private. A question or answer can quote an entire passage.
 
-The main window supplies an allowlisted provider ID, model and effort
-identifiers, an optional Codex Fast boolean, and text for a message turn.
-Rust owns the executable, arguments and a fresh empty working directory.
-Text goes through stdin. No webview-supplied shell command, executable
-path, folder, credentials or HTTP listener is needed. Opus advertises no
-filesystem or terminal tools,
-declines permission requests and requests plan mode from ACP servers that
-offer it. These controls do not constitute a system sandbox for third-party
-executables. Run only trusted CLI installations. The audience window cannot
-invoke any assistant command.
+The archive excludes unsent drafts, stopped or failed turns, raw attachments,
+skill definitions, editor state and edit targets. The archive limit is
+64 MiB across chats. If a save fails, Opus keeps the current chats in
+memory and pauses sending until the save succeeds. Free space or remove
+unneeded chats and use **重试**. If loading fails, sending pauses until
+**重试** can read the history.
 
-Each assistant CLI call stops after 180 seconds and a model lookup after 18 seconds.
-Incoming frames, total incoming traffic and completed answers are bounded
-at 1 MiB, 16 MiB and 256 KiB respectively. The Codex adapter can read and
-discard an oversized `userMessage` echo when its sole text item matches
-the prompt exactly. It allows up to twice the prompt size plus 4 KiB for
+Rust stores the native session ID for each chat in a separate local
+`link-*.json` file. For ACP it can also save the last confirmed model
+and effort there. The webview identifies a chat by its local Opus ID.
+The CLI manages its own login. Opus never uses translation keys to
+authenticate a chat.
+
+**Opus groups chats by assistant.** Changing accounts or service endpoints
+in the same CLI can leave the previous conversation selected. Start
+**新对话** before sending under a different account if that history
+should stay private.
+
+### What the CLI receives
+
+Sending a question shares your message, the chosen source and its name,
+selected skills and explicit reference details with the selected CLI.
+It can send this material to its configured service. Earlier versions
+limited follow-ups to a short history from one tab. The current CLI session
+can retain earlier source text, skills, read requests and proposed edits
+even after you close that tab, change folders or restart Opus.
+
+**删除对话** in **最近对话** stops that chat and removes its local Opus
+history and session link. Starting **新对话** keeps older chats available.
+Neither action deletes records held by the CLI or its service. Check the
+provider's own settings and retention policy for those records.
+
+### How a chat resumes
+
+Opus reuses the running CLI process for each chat. A normal follow-up sends
+the new message without rebuilding a prompt from previous exchanges.
+After a restart or an idle process exit, opening chat displays saved
+answers locally. On the next send, Opus tries to resume the same session.
+
+| Assistant | Live messages | Native resume |
+| --- | --- | --- |
+| Codex | App Server `turn/start` on a persistent thread | `thread/resume` with the saved thread ID |
+| Claude Code | Multiple `stream-json` messages over stdin | `--resume` with the saved session UUID |
+| Antigravity, Kimi Code, Gemini CLI, OpenCode | ACP `session/prompt` on one session | `session/resume` or `session/load` when advertised by the installed CLI |
+
+If the link is missing, the CLI lacks resume support or it reports a
+missing session before Opus sends the new prompt, Opus can start another
+session. It sends the new request and **all saved question and answer pairs**
+for this chat in one message. Opus shows the notice
+**已用本机问答恢复上下文，先前的附件原文需重新引用。**
+Attach any original sources you need again. This recovery cannot restore
+raw attachments or skill definitions from the Opus archive.
+
+The complete recovery message must fit in 768 KiB. If it exceeds this
+limit, Opus reports the failure and preserves the saved history. Check
+that the installed CLI can resume the session or choose **新对话**.
+Opus never drops older exchanges to make recovery fit. Login errors and
+temporary service failures do not trigger transcript recovery. Opus never
+automatically repeats a prompt after an uncertain delivery.
+
+### Process isolation and limits
+
+Rust selects the executable and arguments and gives each chat a stable
+empty working directory in the app cache, separate from notes and chat
+records. The main window supplies a supported provider, local chat and
+request IDs, optional model, effort, speed and skill choices, and message
+text. Messages go through stdin. The audience window has no access to
+assistant commands.
+
+Opus advertises no filesystem or terminal tools, declines permission
+requests and requests plan mode from ACP servers that offer it. Third-party
+executables still run with their own settings, plugins and OS permissions.
+Use only trusted CLI installations.
+
+One request can run per chat at a time. Opus allows six concurrent requests
+including model lookups and keeps up to eight chat processes available.
+Opus prioritizes the most recent live chat for each assistant when
+reclaiming idle workers. Chat requests time out after 180 seconds and model
+lookups after 18 seconds. Opus asks the CLI to interrupt a stopped request and discards
+the process if it cannot safely accept another message.
+
+Incoming frames, total incoming traffic per request and completed answers
+are bounded at 1 MiB, 16 MiB and 256 KiB respectively. The Codex adapter
+can read and discard an oversized `userMessage` echo when its sole text item
+matches the prompt exactly. It allows up to twice the prompt size plus 4 KiB for
 JSON escaping and metadata. Echoes count toward the total traffic limit.
+
+During ACP `session/load`, the CLI can replay old messages. Opus discards
+recognized text for the requested session before it reaches the UI.
+Those historical frames have a separate 64 MiB total allowance. Each
+decoded user message can contain up to 768 KiB and each historical reply
+up to 256 KiB. The encoded frame allowance covers JSON escaping and 4 KiB
+of metadata. Other traffic retains the standard limits.
+
 Codex commentary and reasoning stay out of the streaming channel. If an
 older client supplies no message phase, text can appear only at item or
-turn completion. The validated
-final result takes precedence over queued updates. Partial output from an
-aborted or failed response cannot become a proposed edit.
+turn completion. The validated final result takes precedence over queued
+updates. Partial output from an aborted or failed response cannot become
+a proposed edit.

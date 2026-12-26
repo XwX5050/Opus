@@ -7,7 +7,7 @@ import type { AssistantRequest } from "./types";
 const context = captureContext(EditorState.create({ doc: "无关的当前文档" }), "none", "a.md", false);
 const links = [{ path: "计划/一.md" }, { path: "计划/二.md" }];
 
-function setup(replies: string[]) {
+function setup(replies: string[], source = context) {
   const abort = new AbortController();
   const read = vi.fn(async (path: string) => "正文 " + path);
   const onDelta = vi.fn();
@@ -18,8 +18,9 @@ function setup(replies: string[]) {
     return text;
   });
   const ask = (files = links) => runReferenceTurn(
-    prepareTurn({ question: "比较两篇", context, history: [], files }),
-    { signal: abort.signal, provider: "codex", model: "Alpha", fast: true, effort: "high", onDelta },
+    prepareTurn({ question: "比较两篇", context: source, files }),
+    { signal: abort.signal, provider: "codex", conversationId: "chat-a", model: "Alpha", fast: true,
+      skillIds: ["outline"], effort: "high", onDelta },
     run, read, () => {},
   );
   return { abort, read, run, ask, onDelta };
@@ -81,14 +82,31 @@ it("never reads the underlying file when only an excerpt was authorized", async 
   expect(read).not.toHaveBeenCalled();
 });
 
-it("allows successive reads of other authorized notes and reuses content already provided", async () => {
-  const { ask, run, read, onDelta } = setup(["OPUS_READ [1]", "OPUS_READ [1,2]", "比较结果"]);
+it("continues the same conversation with only newly requested pages and the remaining offers", async () => {
+  const source = captureContext(EditorState.create({ doc: "本轮原文" }), "document", "笔记.md", false);
+  const { ask, run, read, onDelta } = setup(["OPUS_READ [1]", "OPUS_READ [1,2]", "比较结果"], source);
   await expect(ask()).resolves.toBe("比较结果");
   expect(run).toHaveBeenCalledTimes(3);
   expect(read.mock.calls).toEqual([["计划/一.md"], ["计划/二.md"]]);
-  expect(run.mock.calls[1][0].prompt).not.toContain("正文 计划/二.md");
-  expect(run.mock.calls[2][0].prompt).toContain("正文 计划/一.md");
-  expect(run.mock.calls[2][0].prompt).toContain("正文 计划/二.md");
+  const [first, next, last] = run.mock.calls.map(([request]) => request);
+  expect(first.prompt).toContain("本轮原文");
+  expect(first.skillIds).toEqual(["outline"]);
+  expect(first.referenceFollowup).toBeUndefined();
+  for (const followUp of [next, last]) {
+    expect(followUp).toMatchObject({
+      conversationId: first.conversationId, referenceFollowup: true, model: "Alpha", fast: true, effort: "high",
+    });
+    expect(followUp.skillIds).toBeUndefined();
+    expect(followUp.prompt).not.toMatch(/本轮原文|比较两篇|笔记\.md/);
+  }
+  expect(JSON.parse(next.prompt.split("\n").at(-1)!)).toEqual({
+    引用: [{ id: 1, path: "计划/一.md", name: "一.md", text: "正文 计划/一.md" }],
+    可继续读取: [{ id: 2, path: "计划/二.md" }],
+  });
+  expect(JSON.parse(last.prompt.split("\n").at(-1)!)).toEqual({
+    引用: [{ id: 2, path: "计划/二.md", name: "二.md", text: "正文 计划/二.md" }],
+    可继续读取: [],
+  });
   expect(onDelta.mock.calls.flat().join("")).toBe("比较结果");
 });
 
@@ -109,9 +127,37 @@ it("follows pages of a long note without rereading the disk or splitting a surro
   const body = (i: number) => JSON.parse(run.mock.calls[i][0].prompt.split("\n").at(-1)!);
   expect(body(1).引用[0]).toMatchObject({ id: 1, page: 1, pages: 3 });
   expect(body(1).引用[0].text).not.toContain("最后一行");
-  const parts = body(3).引用.map((x: { text: string }) => x.text);
+  const parts = [1, 2, 3].map(i => {
+    expect(body(i).引用).toHaveLength(1);
+    expect(body(i).引用[0].page).toBe(i);
+    return body(i).引用[0].text;
+  });
   expect(parts.every((part: string) => !/[\ud800-\udfff]/u.test(part))).toBe(true);
   expect(parts.join("") === text).toBe(true);
+});
+
+it("applies the byte budget per batch even with a large initial document", async () => {
+  const large = captureContext(EditorState.create({ doc: "x".repeat(720000) }), "document", "大文件.md", false);
+  const { ask, run, read } = setup(["OPUS_READ [1]", "OPUS_READ [1]", "已读"], large);
+  read.mockResolvedValue("中".repeat(65536));
+  await expect(ask()).resolves.toBe("已读");
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(run.mock.calls[1][0].prompt).not.toContain("xx");
+});
+
+it("rejects a follow-up batch whose JSON escapes exceed the per-request budget", async () => {
+  const { ask, run, read } = setup(["OPUS_READ [1,2,3,4]"]);
+  read.mockResolvedValue("\u0001".repeat(32768));
+  await expect(ask([1, 2, 3, 4].map(id => ({ path: id + ".md" })))).rejects.toThrow(/引用/);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("bounds automatic page requests even when every page adds information", async () => {
+  const { ask, run, read } = setup(Array(129).fill("OPUS_READ [1]"));
+  read.mockResolvedValue("a".repeat(129 * 32768));
+  await expect(ask()).rejects.toThrow(/引用.*次数/);
+  expect(run).toHaveBeenCalledTimes(129);
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("can jump straight to the last page of an oversized file without sharing its middle", async () => {

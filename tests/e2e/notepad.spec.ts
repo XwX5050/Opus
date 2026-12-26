@@ -994,9 +994,9 @@ test("opens the folder drawer and opens a file from the tree", async ({
     workspace: { path: "/docs", title: "docs" },
   });
 
-  await page.getByRole("button", { name: "打开文件夹", exact: true }).click();
   const sidebar = page.locator('aside[aria-label="侧栏"]');
   await expect(sidebar).toBeVisible();
+  await sidebar.getByRole("button", { name: "打开文件夹（文件列表）" }).click();
   await expect(sidebar.locator(".file-tree")).toHaveAttribute(
     "data-motion-list",
     "files",
@@ -1006,10 +1006,11 @@ test("opens the folder drawer and opens a file from the tree", async ({
     .getByRole("treeitem", { name: "notes" })
     .locator(".file-tree-name")
     .click();
-  await sidebar
-    .getByRole("treeitem", { name: /a\.md/ })
-    .locator(".file-tree-name")
-    .click();
+  const fileRow = sidebar.getByRole("treeitem", { name: "a.md", exact: true });
+  const fileName = fileRow.locator(".file-tree-name");
+  await expect(fileName).toHaveText("a");
+  await expect(fileName).toHaveAttribute("title", "a.md");
+  await fileName.click();
   await expect(page.getByRole("tab", { name: "a.md" })).toHaveCount(1);
   await expect(page.getByRole("tab", { name: "a.md" })).toHaveAttribute(
     "data-motion-item",
@@ -1017,7 +1018,6 @@ test("opens the folder drawer and opens a file from the tree", async ({
   );
   await expect(editorContent(page)).toContainText("笔记 A");
 
-  const fileRow = sidebar.getByRole("treeitem", { name: "a.md" });
   await fileRow.hover();
   await expect(fileRow.getByRole("button", { name: "重命名" })).toHaveCount(0);
   await expect(fileRow.getByRole("button", { name: "移到废纸篓" })).toHaveCount(0);
@@ -1029,9 +1029,9 @@ test("opens the folder drawer and opens a file from the tree", async ({
 
   await expect(sidebar.getByRole("button", { name: "筛选文件" })).toHaveCount(0);
   await expect(fileRow.locator(".file-tree-file-icon")).toHaveCount(0);
-  await expect(fileRow).toHaveCSS("padding-left", "28px");
-  await expect(fileRow).toHaveCSS("padding-top", "6px");
-  await expect(fileRow).toHaveCSS("padding-bottom", "6px");
+  await expect(fileRow).toHaveCSS("padding-left", "36px");
+  await expect(fileRow).toHaveCSS("height", "35px");
+  await expect(fileRow).toHaveCSS("padding-block", "0px");
   await expect(page.locator(".sidebar-rail")).toHaveCSS("width", "260px");
   await expect(page.locator(".app-header-leading")).toHaveCSS("width", "304px");
   await expect(page.locator(".app-header")).toHaveCSS("transform", "none");
@@ -1084,11 +1084,11 @@ test("opens the folder drawer and opens a file from the tree", async ({
   expect(layout.panelTopCurve).toContain("radial-gradient");
   expect(layout.panelBottomCurve).toBe("none");
 
-  const fileAction = page
+  const quickSwitch = page
     .getByRole("navigation", { name: "活动栏" })
-    .getByRole("button", { name: "文件" });
-  await fileAction.hover();
-  await expect(fileAction).toHaveCSS("transform", "none");
+    .getByRole("button", { name: "打开快速切换" });
+  await quickSwitch.hover();
+  await expect(quickSwitch).toHaveCSS("transform", "none");
 
   // The drawer stays manually collapsible.
   const sidebarRail = sidebar.locator("..");
@@ -1101,6 +1101,57 @@ test("opens the folder drawer and opens a file from the tree", async ({
   await expect(page.locator('aside[aria-label="侧栏"]')).toBeVisible();
   await expect(sidebarRail).toHaveAttribute("data-collapsed", "false");
   await expect(sidebarRail).toHaveCSS("width", "260px");
+});
+
+test("previews folder counts and unsaved notes on hover without switching tabs", async ({ page }) => {
+  const notePath = "/docs/drafts/one.markdown";
+  const activePath = "/docs/current.md";
+  await seed(page, {
+    files: [
+      { path: activePath, text: "Current note" },
+      { path: notePath, text: "Saved version" },
+      { path: "/docs/drafts/sub/two.md", text: "Nested note" },
+    ],
+    workspace: { path: "/docs", title: "docs" },
+    session: {
+      workspacePath: "/docs",
+      activePath: notePath,
+      recent: [],
+      openPaths: [activePath, notePath],
+    },
+  });
+  const editor = editorContent(page);
+  await expect(editor).toContainText("Saved version");
+  await editor.click();
+  await page.keyboard.press(modShortcut("a"));
+  await page.keyboard.insertText("Unsaved version");
+  const active = page.getByRole("tab", { name: "current.md", exact: true });
+  await active.click();
+  await expect(editor).toContainText("Current note");
+
+  const folder = page.getByRole("treeitem", { name: "drafts", exact: true });
+  const tooltip = page.getByRole("tooltip");
+  await folder.hover();
+  await expect(tooltip).toContainText("1 个文件，1 个文件夹");
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await folder.click();
+  const note = page.getByRole("treeitem", { name: "one.markdown", exact: true });
+  await expect(note.locator(".file-tree-name")).toHaveText("one");
+  await note.hover();
+  await expect(tooltip).toBeHidden();
+  await page.keyboard.down(modKey);
+  try {
+    await expect(tooltip).toContainText("Unsaved version");
+    await expect(tooltip).not.toContainText("Saved version");
+    await expect(tooltip).toBeInViewport({ ratio: 1 });
+  } finally {
+    await page.keyboard.up(modKey);
+  }
+  await expect(tooltip).toBeHidden();
+  await expect(active).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toContainText("Current note");
+  await expect(page.locator(".tab-dirty")).toHaveCount(1);
 });
 
 test("surfaces an external conflict and keeps local edits", async ({

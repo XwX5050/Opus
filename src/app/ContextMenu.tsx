@@ -148,9 +148,9 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     const firstEnabled = enabledIndices[0];
     if (firstEnabled !== undefined) focusItem(firstEnabled);
     return () => {
-      const { element, range } = savedFocusRef.current;
-      if (element?.isConnected) element.focus();
-      if (range && !activatedRef.current) restoreSelectionRange(range);
+      // Activation already restored the opener before running its action.
+      // Refocusing it now would blur a new rename field or group selector.
+      if (!activatedRef.current) restoreFocusAndSelection();
     };
   }, []);
 

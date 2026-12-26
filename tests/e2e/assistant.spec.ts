@@ -15,7 +15,10 @@ declare global {
   interface Window {
     modelCalls: string[];
     skillLookups: string[];
-    chatCalls: { skillIds?: readonly string[]; provider: string; prompt: string; stopped: boolean; model?: string; effort?: string; fast?: boolean }[];
+    chatCalls: {
+      conversationId: string; referenceFollowup?: boolean; skillIds?: readonly string[]; provider: string; prompt: string;
+      stopped: boolean; model?: string; effort?: string; fast?: boolean;
+    }[];
     completeChat: ((text: string) => void)[];
     streamChat: ((text: string) => void)[];
     usageChat: ((value: { usedTokens: number; contextWindow?: number }) => void)[];
@@ -64,8 +67,10 @@ async function seed(page: Page, theme: "dark" | "light" = "light", extra: E2eFix
       // Even an unexpected capability flag must never expose Fast on another provider.
       return { currentModel:"abc", models:[{id:"abc",name:"Gamma", efforts:[], supportsFast:true}] };
     };
-    window.__E2E_PORT__!.runAssistant = ({ provider, prompt, signal, onDelta, onUsage, model, effort, fast, skillIds }) => new Promise((resolve, reject) => {
-      const record = { provider, prompt, stopped: false, model, effort, fast, skillIds };
+    window.__E2E_PORT__!.runAssistant = ({
+      conversationId, referenceFollowup, provider, prompt, signal, onDelta, onUsage, model, effort, fast, skillIds,
+    }) => new Promise((resolve, reject) => {
+      const record = { conversationId, referenceFollowup, provider, prompt, stopped: false, model, effort, fast, skillIds };
       window.chatCalls.push(record);
       window.streamChat.push(onDelta);
       window.usageChat.push(value => onUsage?.(value));
@@ -95,8 +100,14 @@ async function send(page: Page, question: string) {
 }
 const railButton = (page: Page) => page.getByRole("navigation", { name: "活动栏" })
   .getByRole("button", { name: "AI 助手", exact: true });
+async function closeWorkspace(page: Page) {
+  await page.locator(".sidebar-settings-row").hover();
+  await button(page, "切换文件夹").click();
+  await page.getByRole("menuitem", { name: "关闭文件夹" }).click();
+}
 const modelPicker = (page: Page) => panel(page).getByRole("button", { name: /^选择模型/ });
 const meter = (page: Page) => panel(page).getByRole("button", { name: /^上下文用量/ });
+const enabledApply = (page: Page) => button(page, "应用修改").and(page.locator(":enabled"));
 async function narrowPanel(page: Page) {
   const resize = page.getByRole("slider", { name: "调整助手宽度" });
   for (let i = 0; i < 5; i++) await resize.press("ArrowRight");
@@ -108,12 +119,13 @@ const openModels = async (page: Page) => {
   if (!await modelLink(page).isVisible()) await modelPicker(page).click();
   await modelLink(page).click();
 };
+const agents = ["Codex", "Claude Code", "Antigravity", "Kimi Code", "Gemini CLI", "OpenCode"];
 async function choose(page: Page, name: string) {
   await button(page, "设置").click();
   const dialog = page.getByRole("dialog", { name: "设置" });
   await dialog.getByRole("tab", { name: "侧边聊天" }).click();
   await expect(dialog.getByRole("radio")).toHaveCount(6);
-  for (const entry of ["Codex", "Claude Code", "Antigravity", "Kimi Code", "Gemini CLI", "OpenCode"]) {
+  for (const entry of agents) {
     await expect(dialog.getByRole("radio", { name: entry, exact: true })).toBeVisible();
   }
   await dialog.getByRole("radio", { name, exact: true }).click();
@@ -435,7 +447,7 @@ test("shows a dark, centered context summary and keeps the exact sample accessib
   expect(await page.evaluate(() => window.chatCalls.length)).toBe(1);
 });
 
-test("isolates context by model, document, agent and conversation", async ({ page }) => {
+test("shares context between documents while separating models, agents and conversations", async ({ page }) => {
   await seed(page);
   await shortcut(page);
   await send(page, "已有记录");
@@ -451,7 +463,7 @@ test("isolates context by model, document, agent and conversation", async ({ pag
   await page.keyboard.press("Escape");
   await expect(ring).toHaveAccessibleName(/25%/);
   await page.getByRole("tab", { name: /日记/ }).click();
-  await expect(ring).not.toHaveAccessibleName(/%/);
+  await expect(ring).toHaveAccessibleName(/25%/);
   await page.getByRole("tab", { name: /海岸/ }).click();
   await expect(ring).toHaveAccessibleName(/25%/);
   await choose(page, "Kimi Code");
@@ -466,7 +478,39 @@ test("isolates context by model, document, agent and conversation", async ({ pag
   expect(await page.evaluate(() => JSON.stringify(window.__E2E_PORT__!.session))).not.toContain("usedTokens");
 });
 
-test("a reference follow-up replaces prior counters and a late event cannot change them", async ({ page }) => {
+test("keeps the last reported sample across turns until the next report replaces it", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await narrowPanel(page);
+  await send(page, "统计");
+  await page.evaluate(() => window.usageChat[0]({ usedTokens: 250000, contextWindow: 1000000 }));
+  await finish(page, "收到");
+  const ring = meter(page);
+  await input(page).fill("没有统计");
+  await ring.click();
+  await input(page).hover();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText("已用 250k 标记，共 1M");
+  await input(page).press("Enter");
+  await expect(waiting(page)).toBeVisible();
+  await expect(tip).toBeVisible();
+  await expect(ring).toHaveAccessibleName(/25%.*250,000.*1,000,000.*最近统计.*等待更新/);
+  await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "75");
+  await expect(tip).toContainText("等待更新");
+  await expectUsageInsideInput(page);
+  await finish(page, "同样收到", 1);
+  await expect(tip).toContainText("本次未返回");
+  await expect(tip).toContainText("已用 250k 标记，共 1M");
+  await expectUsageInsideInput(page);
+  await send(page, "模型已压缩");
+  await expect(ring).toHaveAccessibleName(/25%.*等待更新/);
+  await page.evaluate(() => window.usageChat[2]({ usedTokens: 50000, contextWindow: 1000000 }));
+  await expect(ring).toHaveAccessibleName(/5%.*50,000.*1,000,000.*本次请求/);
+  await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "95");
+  await finish(page, "完成", 2);
+});
+
+test("a reference follow-up retains the last sample until fresh counters arrive and ignores late events", async ({ page }) => {
   await seed(page, "dark");
   await shortcut(page);
   await input(page).fill("读一下 @日记");
@@ -477,7 +521,7 @@ test("a reference follow-up replaces prior counters and a late event cannot chan
   await page.evaluate(() => window.usageChat[0]({ usedTokens: 8100, contextWindow: 10000 }));
   await expect(ring).toHaveAccessibleName(/81%/);
   await requestReferences(page, [1]);
-  await expect(ring).not.toHaveAccessibleName(/%/);
+  await expect(ring).toHaveAccessibleName(/81%.*最近统计.*等待更新/);
   await page.evaluate(() => {
     window.usageChat[1]({ usedTokens: 970 });
     window.usageChat[0]({ usedTokens: 9999, contextWindow: 10000 });
@@ -485,6 +529,8 @@ test("a reference follow-up replaces prior counters and a late event cannot chan
   await ring.click();
   const tip = page.getByRole("tooltip");
   await expect(tip).toContainText("已用 970 标记");
+  await expect(tip).toContainText("圆环显示上次占比");
+  await expect(ring.locator(".assistant-context-fill")).toHaveAttribute("stroke-dashoffset", "19");
   await expect(tip).toContainText("总容量未知");
   await expect(tip).toHaveCSS("background-color", "rgb(27, 28, 30)");
   await expectUsageInsideInput(page);
@@ -568,6 +614,61 @@ test("keeps one static thinking label with reduced motion, clearing it on failur
   await expect(waiting(page)).toHaveCount(0);
 });
 
+test("uses one conversation per assistant and resumes it after switching back", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  const ids = new Map<string, string>();
+  for (let i = 0; i < agents.length * 2; i++) {
+    const agent = agents[i % agents.length];
+    if (i) await choose(page, agent);
+    await send(page, agent + " 问题 " + i);
+    const call = await page.evaluate(index => window.chatCalls[index], i);
+    expect(call.conversationId).toBeTruthy();
+    if (i < agents.length) ids.set(agent, call.conversationId);
+    else expect(call.conversationId).toBe(ids.get(agent));
+    expect(call.prompt).not.toContain("专属答复");
+    await finish(page, agent + " 专属答复 " + i, i);
+    await expect(waiting(page)).toHaveCount(0);
+  }
+  expect(new Set(ids.values()).size).toBe(agents.length);
+});
+
+test("uses a stable conversation past eight turns and 24,576 characters without replaying old text", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await panel(page).getByRole("combobox", { name: "发送范围" }).selectOption("none");
+  for (let i = 0; i < 10; i++) {
+    await send(page, "第" + i + "条问题");
+    await finish(page, "答复编号" + i + (i ? "" : "A".repeat(25000)), i);
+    await expect(waiting(page)).toHaveCount(0);
+  }
+  const calls = await page.evaluate(() => window.chatCalls);
+  const id = calls[0].conversationId;
+  expect(id).toBeTruthy();
+  expect(calls).toHaveLength(10);
+  calls.forEach((call, i) => {
+    expect(call.conversationId).toBe(id);
+    expect(call.prompt).not.toMatch(/答复编号|内部备注/);
+    expect(JSON.parse(call.prompt.split("\n").at(-1)!)).toEqual({ 用户请求: "第" + i + "条问题", 引用: [] });
+  });
+  await expect(panel(page).locator(".assistant-turn")).toHaveCount(10);
+  await expect(panel(page)).toContainText("答复编号0");
+  await button(page, "新对话").click();
+  await expect(panel(page).locator(".assistant-turn")).toHaveCount(0);
+  await send(page, "新问题");
+  const next = await page.evaluate(() => window.chatCalls[10]);
+  expect(next.conversationId).toBeTruthy();
+  expect(next.conversationId).not.toBe(id);
+  expect(next.prompt).not.toMatch(/条问题|答复编号/);
+  await finish(page, "新回复", 10);
+  await button(page, "最近对话").click();
+  await panel(page).getByText("第0条问题", { exact: true }).click();
+  await send(page, "继续原对话");
+  expect(await page.evaluate(() => window.chatCalls[11].conversationId)).toBe(id);
+  expect(await page.evaluate(() => JSON.stringify(window.__E2E_PORT__!.session))).not.toMatch(/条问题|答复编号|conversationId/);
+  await finish(page, "继续", 11);
+});
+
 test("streams independent chats, keeps provider context private, and can stop an obsolete reply", async ({ page }) => {
   await seed(page);
   await shortcut(page);
@@ -583,8 +684,10 @@ test("streams independent chats, keeps provider context private, and can stop an
   await expect(panel(page)).not.toContainText("Codex 专属答案");
   await send(page, "继续");
   const prompts = await page.evaluate(() => window.chatCalls);
-  expect(prompts[2].prompt).toContain("月球");
-  expect(prompts[2].prompt).not.toContain("Codex 专属");
+  expect(prompts[1].conversationId).toBeTruthy();
+  expect(prompts[1].conversationId).not.toBe(prompts[0].conversationId);
+  expect(prompts[2].conversationId).toBe(prompts[1].conversationId);
+  expect(prompts[2].prompt).not.toMatch(/月球|Codex 专属/);
   await button(page, "停止生成").click();
   await finish(page, "陈旧的回复", 2);
   await expect(panel(page)).not.toContainText("陈旧的回复");
@@ -596,9 +699,98 @@ test("streams independent chats, keeps provider context private, and can stop an
   await button(page, "最近对话").click();
   await panel(page).getByText("Codex 专属问题", { exact: true }).click();
   await expect(panel(page)).toContainText("Codex 专属答案");
+  await send(page, "接着说");
+  expect(await page.evaluate(() => window.chatCalls[3].conversationId)).toBe(prompts[0].conversationId);
+  await finish(page, "继续", 3);
 });
 
-test("rejects stale replacements after edits and releases runs when tabs close", async ({ page }) => {
+test("shares the conversation across documents and welcome while keeping drafts and sources local", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await send(page, "概括海岸");
+  await finish(page, "海水涨潮。");
+  await input(page).fill("海岸草稿");
+  await page.getByRole("tab", { name: /日记/ }).click();
+  await expect(panel(page)).toContainText("海水涨潮。");
+  await expect(input(page)).toHaveValue("");
+  await send(page, "再说说日记");
+  await finish(page, "日记内容。", 1);
+  await page.getByRole("tab", { name: /海岸/ }).click();
+  await expect(input(page)).toHaveValue("海岸草稿");
+  await expect(panel(page)).toContainText("日记内容。");
+  await button(page, "关闭 日记.md").click();
+  await button(page, "关闭 海岸.md").click();
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  if (!await panel(page).isVisible()) await railButton(page).click();
+  await expect(panel(page)).toContainText("日记内容。");
+  await expect(input(page)).toHaveValue("");
+  await send(page, "继续比较");
+  const [coast, diary, welcome] = await page.evaluate(() => window.chatCalls);
+  expect(coast.conversationId).toBeTruthy();
+  expect(diary.conversationId).toBe(coast.conversationId);
+  expect(welcome.conversationId).toBe(coast.conversationId);
+  expect(coast.prompt).toContain("内部备注");
+  expect(diary.prompt).toContain("另一篇打开的笔记");
+  expect(diary.prompt).not.toMatch(/内部备注|海岸草稿|海水涨潮/);
+  expect(welcome.prompt).not.toMatch(/内部备注|另一篇打开的笔记|海岸草稿|海水涨潮|日记内容|<opus-/);
+  await finish(page, "比较完成。", 2);
+});
+
+test("never sends the previous editor when a tab's draft first reappears", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await input(page).fill("概括海岸");
+  await page.getByRole("tab", { name: /日记/ }).click();
+  await expect(editor(page)).toContainText("另一篇打开的笔记");
+  await expect(input(page)).toHaveValue("");
+
+  // Try to submit at the first DOM update, before the new editor's passive
+  // mount effect necessarily has time to publish its view to the shell.
+  const submitted = await page.getByRole("tab", { name: /海岸/ }).evaluate(tab => new Promise<boolean>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector<HTMLTextAreaElement>(".assistant-entry textarea")?.value !== "概括海岸") return;
+      observer.disconnect();
+      const send = document.querySelector<HTMLButtonElement>(".assistant-send")!;
+      const enabled = !send.disabled;
+      send.click();
+      resolve(enabled);
+    });
+    observer.observe(document.querySelector(".assistant-panel")!, { childList: true, subtree: true });
+    (tab as HTMLElement).click();
+  }));
+  if (!submitted) await button(page, "发送").click();
+  await expect(waiting(page)).toBeVisible();
+  const [call] = await page.evaluate(() => window.chatCalls);
+  expect(call.prompt).not.toContain("另一篇打开的笔记");
+  expect(call.prompt).toContain("内部备注");
+  await finish(page, "收到。");
+});
+
+test("keeps a running chat when the last tab closes with the outline open", async ({ page }) => {
+  await seed(page);
+  await button(page, "关闭 日记.md").click();
+  await shortcut(page);
+  await send(page, "概括海岸");
+  await button(page, "大纲").click();
+  await expect(page.getByRole("tree", { name: "文档大纲" })).toBeVisible();
+  await button(page, "关闭 海岸.md").click();
+  await expect(page.getByRole("region", { name: "空白状态" })).toBeVisible();
+  await expect(page.locator(".outline-rail")).toBeHidden();
+  await expect(page.locator(".outline-resizer")).toHaveCount(0);
+  expect(await page.evaluate(() => window.chatCalls[0].stopped)).toBe(false);
+
+  await finish(page, "海水涨潮。");
+  await railButton(page).click();
+  await expect(panel(page)).toContainText("海水涨潮。");
+  expect(await page.evaluate(() => window.modelCalls)).toEqual(["codex/"]);
+  await send(page, "继续");
+  const [coast, welcome] = await page.evaluate(() => window.chatCalls);
+  expect(welcome.conversationId).toBe(coast.conversationId);
+  expect(welcome.prompt).not.toContain("内部备注");
+  await finish(page, "继续完成。", 1);
+});
+
+test("rejects stale replacements and preserves a running chat without retargeting it on tab close", async ({ page }) => {
   await seed(page);
   await shortcut(page);
   await expect(button(page, "改写")).toHaveCount(0);
@@ -613,13 +805,35 @@ test("rejects stale replacements after edits and releases runs when tabs close",
   await button(page, "大纲").click();
   await page.getByRole("tab", { name: /日记/ }).click();
   await shortcut(page);
-  await expect(panel(page)).not.toContainText("过时的全文");
+  await expect(panel(page)).toContainText("缩短一些");
+  await expect(enabledApply(page)).toHaveCount(0);
   await send(page, "只在日记");
   await page.getByRole("button", { name: /关闭 日记/ }).click();
-  await expect.poll(() => page.evaluate(() => window.chatCalls[1].stopped)).toBe(true);
-  await finish(page, "不能出现的文字", 1);
+  await expect(waiting(page)).toBeVisible();
+  expect(await page.evaluate(() => window.chatCalls[1].stopped)).toBe(false);
+  await finish(page, "<opus-replace>日记的新内容</opus-replace>", 1);
+  await expect(panel(page)).toContainText("日记的新内容");
+  await expect(enabledApply(page)).toHaveCount(0);
   await expect(editor(page)).toContainText("NEW");
-  await expect(panel(page)).not.toContainText("不能出现的文字");
+  await expect(editor(page)).not.toContainText("日记的新内容");
+});
+
+test("only approves a cross-tab proposal in the source tab even for identical documents", async ({ page }) => {
+  const twin = "/notes/副本.md";
+  await seed(page, "light", [{ path: twin, text: initial }], [twin]);
+  await shortcut(page);
+  await send(page, "改写正文");
+  await page.getByRole("tab", { name: /副本/ }).click();
+  await finish(page, "<opus-replace>只更新海岸</opus-replace>");
+  await expect(panel(page)).toContainText("只更新海岸");
+  await expect(enabledApply(page)).toHaveCount(0);
+  await expect(editor(page)).toContainText("内部备注");
+  await page.getByRole("tab", { name: /海岸/ }).click();
+  await button(page, "应用修改").click();
+  await expect(editor(page)).toContainText("只更新海岸");
+  await page.getByRole("tab", { name: /副本/ }).click();
+  await expect(editor(page)).toContainText("内部备注");
+  await expect(editor(page)).not.toContainText("只更新海岸");
 });
 
 test("only searches the open root, even when tabs from other folders are open", async ({ page }) => {
@@ -634,8 +848,7 @@ test("only searches the open root, even when tabs from other folders are open", 
   await page.getByRole("option", { name: /观测.md/ }).click();
   await expect(button(page, "移除引用 观测.md")).toBeVisible();
   await input(page).fill("不丢失问题");
-  await page.locator(".sidebar-title").filter({ hasText: "notes" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "关闭文件夹" }).click();
+  await closeWorkspace(page);
   await expect(button(page, "移除引用 观测.md")).toHaveCount(0);
   await expect(input(page)).toHaveValue("不丢失问题");
   await input(page).fill("@");
@@ -709,7 +922,9 @@ test("a turn starts with relative paths only and the agent can request just one 
   await expect.poll(() => page.evaluate(() => window.chatCalls.length)).toBe(2);
   const second = await page.evaluate(() => window.chatCalls[1].prompt);
   expect(second).toContain("日出时间是六点");
-  expect(second).not.toMatch(/内部备注|另一篇打开|\/notes\//);
+  expect(second).not.toMatch(/日出在几点|内部备注|另一篇打开|\/notes\//);
+  expect(await page.evaluate(() => window.chatCalls[0].conversationId)).toBeTruthy();
+  expect(await page.evaluate(() => window.chatCalls[0].conversationId === window.chatCalls[1].conversationId)).toBe(true);
   await finish(page, "早上六点。", 1);
   await expect(panel(page).locator(".assistant-turn")).toHaveCount(1);
   await expect(panel(page)).toContainText("早上六点。");
@@ -761,8 +976,7 @@ test("closing the workspace during an agent read cancels the follow-up and prese
   await expect(panel(page)).not.toContainText("正在读取");
   await expect.poll(() => page.evaluate(() => window.completeChat.length)).toBe(2);
   await input(page).fill("下一条草稿");
-  await page.locator(".sidebar-title").filter({ hasText: "notes" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "关闭文件夹" }).click();
+  await closeWorkspace(page);
   await expect(panel(page)).toContainText("已停止");
   await finish(page, "resume", 1);
   await expect(input(page)).toHaveValue("下一条草稿");
@@ -789,7 +1003,7 @@ test("keeps one quiet waiting label across reads, with no read counters or contr
   const second = await requestReferences(page, [2], 1);
   expect(await status!.evaluate(el => el.isConnected)).toBe(true);
   expect(second).toContain("日出时间是六点");
-  expect(second).not.toContain("无关内容");
+  expect(second).not.toMatch(/另一篇打开|无关内容/);
   await finish(page, "答复结束。", 2);
   await expect(panel(page).locator(".assistant-question")).toHaveText("分别说了什么");
   const note = panel(page).locator(".assistant-question + .assistant-question-caption");
@@ -797,9 +1011,10 @@ test("keeps one quiet waiting label across reads, with no read counters or contr
   await expect(panel(page).locator(".assistant-question-caption + .assistant-markdown")).toHaveText("答复结束。");
   await expect(panel(page).locator(".assistant-turn")).not.toContainText(/OPUS_READ|正在读取|已读|Alpha|Thinking…/);
   await send(page, "第二个问题");
-  const next = await page.evaluate(() => window.chatCalls[3].prompt);
-  expect(next).toContain("答复结束");
-  expect(next).not.toMatch(/OPUS_READ|日出时间是六点|另一篇打开|无关内容|内部备注/);
+  const calls = await page.evaluate(() => window.chatCalls);
+  expect(new Set(calls.map(call => call.conversationId)).size).toBe(1);
+  expect(calls.map(call => !!call.referenceFollowup)).toEqual([false, true, true, false]);
+  expect(calls[3].prompt).not.toMatch(/答复结束|OPUS_READ|日出时间是六点|另一篇打开|无关内容|内部备注/);
   await finish(page, "完成", 3);
   await button(page, "新对话").click();
   await expect(panel(page).getByRole("combobox", { name: "发送范围" })).toHaveValue("document");
@@ -830,10 +1045,14 @@ test("previews on demand and reads a long note in successive pages without leaki
   expect(body.引用[0].pages).toBeGreaterThan(1);
   expect(body.引用[0].text).not.toContain("最后一行");
   const pages = body.引用[0].pages;
+  const parts = [body.引用[0].text];
   for (let i = 1; i < pages; i++) {
     body = JSON.parse((await requestReferences(page, [1], i)).split("\n").at(-1)!);
+    expect(body.引用).toHaveLength(1);
+    expect(body.引用[0].page).toBe(i + 1);
+    parts.push(body.引用[0].text);
   }
-  expect(body.引用.map((r: { text: string }) => r.text).join("") === text).toBe(true);
+  expect(parts.join("") === text).toBe(true);
   expect(body.引用[0].path).toBe("参考/长篇.md");
   await finish(page, "长篇读完", pages);
   await expect(panel(page)).toContainText("长篇读完");
@@ -885,11 +1104,13 @@ test("lets the user select the end of an oversized reference instead of truncati
   await expect(button(page, "预览引用 年鉴.md")).toContainText("片段");
   await input(page).press("Enter");
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
-  expect(await page.evaluate(() => window.chatCalls[0].prompt)).not.toContain("应当引用");
+  const initialPrompt = await page.evaluate(() => window.chatCalls[0].prompt);
+  expect(initialPrompt).not.toContain("应当引用");
+  expect(JSON.parse(initialPrompt.split("\n").at(-1)!).用户请求).toBe("解释");
   const prompt = await requestReferences(page, [1]);
   expect(prompt).toContain("应当引用的尾段 🌊");
   expect(prompt).not.toMatch(/未授权|不发送|\/notes\//);
-  expect(JSON.parse(prompt.split("\n").at(-1)!).用户请求).toBe("解释");
+  expect(JSON.parse(prompt.split("\n").at(-1)!)).not.toHaveProperty("用户请求");
 });
 
 test("opens oversized references locally, finds a passage and sends only that excerpt on request", async ({ page }) => {
@@ -922,10 +1143,13 @@ test("opens oversized references locally, finds a passage and sends only that ex
   await expect(button(page, "预览引用 " + filename)).toContainText("片段");
   await input(page).press("Enter");
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
+  const initialPrompt = await page.evaluate(() => window.chatCalls[0].prompt);
+  expect(JSON.parse(initialPrompt.split("\n").at(-1)!).用户请求).toBe("对比");
+  expect(initialPrompt).not.toContain("Wave");
   const data = JSON.parse((await requestReferences(page, [1, 2])).split("\n").at(-1)!);
   expect(data.引用[0].text === first).toBe(true);
   expect(data.引用[1]).toEqual({ id: 2, path: "参考/" + filename, name: filename, text: "Wave", 范围: "片段" });
-  expect(data.用户请求).toBe("对比");
+  expect(data).not.toHaveProperty("用户请求");
 });
 
 test("a slow preview cannot replace a newer query or reattach a removed file", async ({ page }) => {
@@ -1136,6 +1360,7 @@ test("keeps models in the picker and history, stores per-agent choices and resol
   const calls = await page.evaluate(() => window.chatCalls);
   expect(calls[0]).toMatchObject({ provider:"codex", model:"alpha", effort:"high" });
   expect(calls[1]).toMatchObject({ provider:"codex", model:"beta", effort:"low" });
+  expect(calls[1].conversationId).toBe(calls[0].conversationId);
   await choose(page, "Kimi Code");
   await expect(modelPicker(page)).toContainText("K2");
   await openModels(page);
@@ -1737,7 +1962,7 @@ test("inserts slash skills at the caret, removes one and sends only confirmed ID
   expect(await page.evaluate(() => window.chatCalls[1].skillIds)).toBeUndefined();
 });
 
-test("combines multiple skills with @ and preserves them through reference follow-ups", async ({ page }) => {
+test("sends multiple skills once and continues on the same conversation for reference follow-ups", async ({ page }) => {
   await skillFixture(page);
   await narrowPanel(page);
   await input(page).fill("/");
@@ -1751,7 +1976,10 @@ test("combines multiple skills with @ and preserves them through reference follo
   await input(page).press("Enter");
   await requestReferences(page, [1]);
   const calls = await page.evaluate(() => window.chatCalls);
-  for (const call of calls) expect(call.skillIds).toEqual(["codex-review", "outline"]);
+  expect(calls[0].skillIds).toEqual(["codex-review", "outline"]);
+  expect(calls[1].skillIds).toBeUndefined();
+  expect(calls[1].conversationId).toBe(calls[0].conversationId);
+  expect(calls[1].prompt).not.toMatch(/\/review|\/outline/);
   expect(calls[1].prompt).toContain("另一篇打开的笔记");
   await finish(page, "好的", 1);
   await expect(input(page)).toHaveValue("");
@@ -1857,8 +2085,12 @@ test("proposes an insertion only after a complete answer and keeps control text 
   await page.keyboard.press("ControlOrMeta+z");
   await expect(editor(page)).not.toContainText("留意潮汐变化");
   await send(page, "为什么这样写？");
-  const history = await page.evaluate(() => JSON.parse(window.chatCalls[1].prompt.split("\n").at(-1)!).历史);
-  expect(history).toEqual([{ question: "在文末加一段总结", answer: "总结：留意潮汐变化。" }]);
+  const next = await page.evaluate(() => window.chatCalls[1]);
+  expect(next.conversationId).toBe(call.conversationId);
+  expect(next.prompt).not.toMatch(/在文末加一段总结|留意潮汐变化/);
+  const payload = JSON.parse(next.prompt.split("\n").at(-1)!);
+  expect(payload).not.toHaveProperty("历史");
+  expect(payload.正文.内容).toBe(initial);
   await finish(page, "这样可以概括潮水的影响。", 1);
   await expect(button(page, "应用修改")).toHaveCount(0);
   await button(page, "替换全文").click();

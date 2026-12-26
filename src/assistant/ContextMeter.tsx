@@ -16,7 +16,7 @@ function windowShare(ratio: number) {
 
 interface Props {
   host: RefObject<HTMLDivElement | null>;
-  turn?: Pick<Turn, "usage" | "status">;
+  turn?: Pick<Turn, "usage" | "previousUsage" | "status">;
   blocked: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -30,16 +30,25 @@ export default function ContextMeter({ host, turn, blocked, onOpenChange }: Prop
   }, [open, blocked, onOpenChange]);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const usage = turn?.usage;
+  const usage = turn?.usage ?? turn?.previousUsage;
+  const retained = !!usage && !turn?.usage;
   const active = turn?.status === "streaming";
   const limit = usage?.contextWindow;
   const ratio = usage && limit ? Math.min(1, usage.usedTokens / limit) : undefined;
+  // A CLI can publish token counts at message_start and capacity only
+  // at completion. Never divide a new count by an old capacity.
+  const prior = turn?.previousUsage;
+  const arc = ratio ?? (active && prior?.contextWindow
+    ? Math.min(1, prior.usedTokens / prior.contextWindow) : undefined);
+  const pendingLimit = ratio === undefined && arc !== undefined;
   const fraction = ratio === undefined ? "" : ratio > 0 && ratio < .001 ? "<0.1%"
     : ratio < 1 && ratio > .999 ? ">99.9%" : percent.format(ratio);
   const exact = usage ? "已用 " + count.format(usage.usedTokens) + " 标记，"
     + (limit ? "共 " + count.format(limit) : "总容量未知") : "";
   const note = !turn ? "发送消息后可查看接口返回的用量"
     : !usage ? (active ? "等待本次请求的统计" : "接口未返回上下文用量")
+    : retained ? (active ? "最近统计（等待更新）" : "最近统计（本次未返回）")
+    : pendingLimit ? "本次请求，圆环显示上次占比"
     : active ? "本次请求" : "上次请求";
   const peek = () => {
     if (blocked || host.current?.querySelector('.assistant-model-button[aria-expanded="true"]')) return;
@@ -77,15 +86,15 @@ export default function ContextMeter({ host, turn, blocked, onOpenChange }: Prop
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
         strokeWidth="2.4" aria-hidden="true">
         <circle className="assistant-context-track" cx="10" cy="10" r="7.5"
-          strokeDasharray={ratio === undefined ? "3.9 2" : undefined} />
-        {ratio !== undefined && <circle className="assistant-context-fill" cx="10" cy="10" r="7.5"
-          pathLength="100" strokeDasharray="100" strokeDashoffset={100 - ratio * 100}
+          strokeDasharray={arc === undefined ? "3.9 2" : undefined} />
+        {arc !== undefined && <circle className="assistant-context-fill" cx="10" cy="10" r="7.5"
+          pathLength="100" strokeDasharray="100" strokeDashoffset={100 - arc * 100}
           transform="rotate(-90 10 10)" />}
       </svg>
     </button>
     {open && !blocked && (
       <div role="tooltip" className="assistant-context-info" id={id}>
-        <div>背景信息窗口：</div>
+        <div>{retained ? note : pendingLimit ? "圆环显示上次占比" : "背景信息窗口："}</div>
         {usage ? <>
           <p>{ratio === undefined ? "总容量未知" : windowShare(ratio)}</p>
           <p>已用 {tokens(usage.usedTokens)} 标记{limit ? "，共 " + tokens(limit) : ""}</p>

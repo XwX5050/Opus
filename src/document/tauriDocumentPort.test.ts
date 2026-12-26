@@ -387,21 +387,44 @@ describe("tauri document port workspace commands", () => {
     expect(invoke).toHaveBeenCalledWith("list_reference_files", { root: "/ws" });
     expect(await port.readReference("/ws", "folder/one.md")).toBe("text");
     expect(invoke).toHaveBeenLastCalledWith("read_reference", { root: "/ws", relative: "folder/one.md" });
+    invoke.mockResolvedValueOnce("excerpt");
+    expect(await port.readReference("/ws", "folder/one.md", { preview: true })).toBe("excerpt");
+    expect(invoke).toHaveBeenLastCalledWith("read_reference", {
+      root: "/ws", relative: "folder/one.md", preview: true,
+    });
   });
 
   it("maps list_directory DTOs to camelCase entries", async () => {
     invoke.mockResolvedValue([
-      { name: "notes", path: "/ws/notes", is_directory: true },
-      { name: "a.md", path: "/ws/a.md", is_directory: false },
+      { name: "notes", path: "/ws/notes", is_directory: true, created_unix_ms: 0, modified_unix_ms: 9 },
+      { name: "a.md", path: "/ws/a.md", is_directory: false, created_unix_ms: null, modified_unix_ms: 5 },
+      { name: "b.md", path: "/ws/b.md", is_directory: false },
     ]);
 
     const entries = await createTauriDocumentPort().listDirectory("/ws", "");
 
     expect(invoke).toHaveBeenCalledWith("list_directory", { root: "/ws", relative: "" });
-    expect(entries).toEqual([
-      { name: "notes", path: "/ws/notes", isDirectory: true },
-      { name: "a.md", path: "/ws/a.md", isDirectory: false },
+    expect(entries).toStrictEqual([
+      { name: "notes", path: "/ws/notes", isDirectory: true, createdUnixMs: 0, modifiedUnixMs: 9 },
+      { name: "a.md", path: "/ws/a.md", isDirectory: false, modifiedUnixMs: 5 },
+      { name: "b.md", path: "/ws/b.md", isDirectory: false },
     ]);
+  });
+
+  it("creates a directory under the requested parent and maps conflicts", async () => {
+    invoke.mockResolvedValueOnce({
+      name: "empty", path: "/ws/notes/empty", is_directory: true,
+      created_unix_ms: 100, modified_unix_ms: 101,
+    }).mockRejectedValueOnce({ code: "conflict", message: "already exists" });
+    const port = createTauriDocumentPort();
+    await expect(port.createDirectory("/ws", "notes/empty")).resolves.toEqual({
+      name: "empty", path: "/ws/notes/empty", isDirectory: true,
+      createdUnixMs: 100, modifiedUnixMs: 101,
+    });
+    expect(invoke).toHaveBeenCalledWith("create_directory", { root: "/ws", relative: "notes/empty" });
+    await expect(port.createDirectory("/ws", "notes/empty")).rejects.toMatchObject({
+      code: "conflict", message: "already exists",
+    });
   });
 
   it("maps workspace search DTOs and forwards the query", async () => {
@@ -899,7 +922,10 @@ describe("tauri document port session, window geometry, and close requests", () 
         openPaths: [],
         activePath: null,
         workspacePath: null,
-        sidebar: { collapsed: true, tabsSectionCollapsed: false, filesSectionCollapsed: true, width: 320 },
+        sidebar: {
+          collapsed: true, tabsSectionCollapsed: false, filesSectionCollapsed: true, width: 320,
+          sort: "modifiedDesc" as const, autoReveal: false,
+        },
       };
       await port.saveSession(session);
       await vi.advanceTimersByTimeAsync(500);
@@ -921,6 +947,35 @@ describe("tauri document port session, window geometry, and close requests", () 
       });
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps workspace folders and bookmarks separate from recent items across restarts", async () => {
+    const port = createTauriDocumentPort();
+    const base = { recent: [], openPaths: [], activePath: null, workspacePath: "/notes" };
+    const session = {
+      ...base,
+      workspaceFolders: ["/drafts", "/notes"],
+      bookmarks: [
+        { id: "a", root: "/notes", kind: "group" as const, value: "Reading" },
+        { id: "b", root: "/notes", kind: "file" as const, value: "/notes/tasks.md", parentId: "a" },
+      ],
+    };
+    const submitted = structuredClone(session);
+    await port.saveSession(submitted);
+    submitted.workspaceFolders.pop();
+    submitted.bookmarks[0].value = "changed";
+    await port.flushSession();
+    await expect(createTauriDocumentPort().loadSession()).resolves.toEqual(session);
+    storeMocks.values.set("session", {
+      ...base,
+      workspaceFolders: [false, "/drafts", null, "/notes"],
+      bookmarks: [null, ...session.bookmarks, { kind: "invalid" }],
+    });
+    await expect(port.loadSession()).resolves.toEqual(session);
+    for (const saved of [base, { ...base, workspaceFolders: [], bookmarks: [] }]) {
+      storeMocks.values.set("session", saved);
+      await expect(port.loadSession()).resolves.toStrictEqual(saved);
     }
   });
 
@@ -1522,6 +1577,77 @@ describe("tauri document port translation", () => {
 
 describe("assistant transport", () => {
   beforeEach(() => vi.resetAllMocks());
+  it("serializes private chat snapshots, flushes on exit and never exposes native resume IDs", async () => {
+    const port = createTauriDocumentPort();
+    let finish!: () => void;
+    invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; })).mockResolvedValue(undefined);
+    const chats = [{ id: "c1", provider: "kimi" as const, turns: [] }];
+    const first = port.saveAssistantHistory(chats);
+    const second = port.saveAssistantHistory([]);
+    const flushed = vi.fn();
+    const end = port.flushSession().then(flushed);
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("save_assistant_history", { chats });
+    expect(flushed).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([first, second, end]);
+    expect(invoke).toHaveBeenLastCalledWith("save_assistant_history", { chats: [] });
+    invoke.mockResolvedValueOnce(chats);
+    expect(await port.loadAssistantHistory()).toEqual(chats);
+    expect(invoke).toHaveBeenLastCalledWith("load_assistant_history");
+    await port.releaseAssistant("c1");
+    expect(invoke).toHaveBeenLastCalledWith("release_assistant", { conversationId: "c1" });
+  });
+
+  it("waits for the last durable transcript before a possible recovery, and never sends after cancellation", async () => {
+    const port = createTauriDocumentPort();
+    let finish!: () => void;
+    invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; })).mockResolvedValue("answer");
+    const writing = port.saveAssistantHistory([]);
+    await Promise.resolve();
+    const abort = new AbortController();
+    const request = { conversationId: "old", provider: "codex" as const, prompt: "go", signal: abort.signal, onDelta() {} };
+    const running = port.runAssistant(request);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    abort.abort();
+    finish();
+    await writing;
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockRejectedValueOnce("storage");
+    await expect(port.saveAssistantHistory([])).rejects.toBe("storage");
+    const next = { ...request, signal: new AbortController().signal };
+    await expect(port.runAssistant(next)).rejects.toBe("storage");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await port.saveAssistantHistory([]);
+    await expect(port.runAssistant(next)).resolves.toBe("answer");
+  });
+
+  it("waits for a pending conversation deletion before relaunch", async () => {
+    const port = createTauriDocumentPort();
+    let finish!: () => void;
+    invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const removing = port.releaseAssistant("old");
+    expect(invoke).toHaveBeenCalledWith("release_assistant", { conversationId: "old" });
+    const flushed = vi.fn();
+    const end = port.flushSession().then(flushed);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(flushed).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([removing, end]);
+    expect(flushed).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the recovery notice even if the final reply beats IPC events", async () => {
+    invoke.mockResolvedValueOnce({ text: "answer", restored: true });
+    const onRestored = vi.fn();
+    const request = { conversationId: "old", provider: "codex" as const, prompt: "go",
+      signal: new AbortController().signal, onDelta() {}, onRestored };
+    await expect(createTauriDocumentPort().runAssistant(request)).resolves.toBe("answer");
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
   it("lists skill metadata for one provider and passes only selected IDs to a turn", async () => {
     const port = createTauriDocumentPort();
     const list = [{ id: "id-a", name: "review", description: "Review", global: false }];
@@ -1529,10 +1655,10 @@ describe("assistant transport", () => {
     await expect(port.listAssistantSkills("kimi")).resolves.toEqual(list);
     expect(invoke).toHaveBeenCalledWith("assistant_skills", { provider: "kimi" });
     await port.runAssistant({
-      provider: "kimi", skillIds: ["id-a"], prompt: "hello", signal: new AbortController().signal, onDelta() {},
+      conversationId: "opus-42", provider: "kimi", skillIds: ["id-a"], prompt: "hello", signal: new AbortController().signal, onDelta() {},
     });
     expect(invoke).toHaveBeenLastCalledWith("run_assistant", {
-      provider: "kimi", skillIds: ["id-a"], prompt: "hello", runId: expect.any(String), onDelta: expect.anything(),
+      conversationId: "opus-42", provider: "kimi", skillIds: ["id-a"], prompt: "hello", runId: expect.any(String), onDelta: expect.anything(),
     });
   });
   it("keeps context out of text, reconciles the final counts, and ignores stale packets", async () => {
@@ -1541,7 +1667,7 @@ describe("assistant transport", () => {
     const onUsage = vi.fn();
     const onDelta = vi.fn();
     const result = createTauriDocumentPort().runAssistant({
-      provider: "codex", prompt: "question", signal: new AbortController().signal, onDelta, onUsage,
+      conversationId: "opus-42", provider: "codex", prompt: "question", signal: new AbortController().signal, onDelta, onUsage,
     });
     const { onDelta: channel } = invoke.mock.calls[0][1];
     channel.onmessage({ usedTokens: -1, contextWindow: 500 });
@@ -1560,10 +1686,10 @@ describe("assistant transport", () => {
     const onDelta = vi.fn();
     let finish!: (answer: string) => void;
     invoke.mockReturnValueOnce(new Promise<string>(res => { finish = res; })).mockResolvedValue(undefined);
-    const result = port.runAssistant({ provider: "kimi", prompt: "hi", onDelta, signal: abort.signal });
+    const result = port.runAssistant({ conversationId: "opus-42", provider: "kimi", prompt: "hi", onDelta, signal: abort.signal });
     const [command, payload] = invoke.mock.calls[0];
     expect(command).toBe("run_assistant");
-    expect(Object.keys(payload).sort()).toEqual(["onDelta", "prompt", "provider", "runId"]);
+    expect(Object.keys(payload).sort()).toEqual(["conversationId", "onDelta", "prompt", "provider", "runId"]);
     payload.onDelta.onmessage("first");
     abort.abort();
     payload.onDelta.onmessage("late");
@@ -1577,7 +1703,7 @@ describe("assistant transport", () => {
     const stop = new AbortController();
     stop.abort();
     await expect(createTauriDocumentPort().runAssistant({
-      provider: "claude", prompt: "test", signal: stop.signal, onDelta() {},
+      conversationId: "opus-42", provider: "claude", prompt: "test", signal: stop.signal, onDelta() {},
     })).rejects.toMatchObject({ name: "AbortError" });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -1589,7 +1715,7 @@ describe("side chat model transport", () => {
     const port = createTauriDocumentPort();
     invoke.mockResolvedValue("answer");
     const request = {
-      model: "gpt-one", effort: "medium", prompt: "hello",
+      conversationId: "opus-42", model: "gpt-one", effort: "medium", prompt: "hello",
       signal: new AbortController().signal, onDelta() {},
     };
     for (const fast of [true, false]) {
@@ -1608,7 +1734,7 @@ describe("side chat model transport", () => {
     const signal = new AbortController().signal;
     await port.listAssistantModels({ provider: "kimi", model:"pro", signal });
     expect(invoke).toHaveBeenCalledWith("assistant_models", { provider:"kimi", model:"pro", runId: expect.any(String) });
-    await port.runAssistant({ provider: "kimi", model:"pro", effort:"high", prompt:"hello", signal, onDelta() {} });
+    await port.runAssistant({ conversationId: "opus-42", provider: "kimi", model:"pro", effort:"high", prompt:"hello", signal, onDelta() {} });
     expect(invoke.mock.calls[1][1]).toMatchObject({ provider:"kimi", selection:{model:"pro",effort:"high"}, prompt:"hello" });
   });
 

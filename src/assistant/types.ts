@@ -58,7 +58,29 @@ export function contextUsage(value: unknown): ContextUsage | undefined {
     ? { usedTokens, contextWindow } : { usedTokens };
 }
 
+/** Local chat identity only. The CLI's own session identifier stays in Rust. */
+export interface SavedChat {
+  id: string;
+  provider: Provider;
+  turns: SavedTurn[];
+}
+
+export interface SavedTurn {
+  question: string;
+  answer: string;
+  modelName: string;
+  modelId?: string;
+  caption?: string;
+  status: "done" | "applied";
+  scope: "none" | "selection" | "document";
+  usage?: ContextUsage;
+  previousUsage?: ContextUsage;
+}
+
 export interface AssistantRequest extends ModelQuery {
+  conversationId: string;
+  referenceFollowup?: boolean;
+  onRestored?: () => void;
   skillIds?: readonly string[];
   effort?: string;
   fast?: boolean;
@@ -134,6 +156,9 @@ export function assistantError(error: unknown) {
     case "timeout": return "等待回复超时，请重试。";
     case "empty": return "没有收到正文，请换个问法重试。";
     case "tooLarge": case "truncated": return "回复过长或不完整，请选一小段再试。";
+    case "storage": return "无法读写本机对话记录，请检查磁盘空间和访问权限后重试。";
+    case "resumeUnavailable": return "暂时无法恢复原会话。请检查助手的登录状态和版本后重试，或点击「新对话」。";
+    case "recoveryTooLong": return "助手无法恢复原会话，完整历史也超过了单次恢复上限。请检查助手版本或点击「新对话」。";
     case "protocol": return "连接意外中断，请检查本机命令行工具的版本。";
     case "cancelled": return "本次请求已停止。";
     default: return "请求未完成，请检查本机命令行工具的配置后重试。";

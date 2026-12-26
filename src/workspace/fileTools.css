@@ -1,0 +1,127 @@
+/* Each dot is its button. Keep the top edge fixed so the pointer can follow
+ * the expanding row, and reverse in place if it leaves halfway through. */
+.file-tools {
+  --tool-motion: 260ms cubic-bezier(.2, .74, .26, 1);
+  position: relative;
+  flex: none;
+  min-width: 0;
+  height: var(--tools-height, 48px);
+  overflow: hidden;
+  transition: height var(--tool-motion);
+}
+
+/* Touch users need direct targets. Only fold away the tools on a desktop. */
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  .file-tools:not(:hover, :has(:focus-visible), [data-menu-open="true"]) {
+    --tools-height: 20px;
+    /* The buttons converge before the row settles back into the five dots. */
+    --tool-motion: 230ms cubic-bezier(.25, .1, .28, 1);
+    --tool-spread: 230ms cubic-bezier(.07, .82, .23, 1);
+    --tool-size: 2.5px;
+    --tool-gap: 5.5px;
+    --tool-dot: color-mix(in srgb, var(--text-muted) 36%, transparent);
+    --tool-icon: 0;
+    --tool-fade: 50ms;
+    --tool-events: none;
+  }
+}
+
+.file-tools-actions {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tool-gap, var(--space-0-5));
+  transition: gap var(--tool-spread, var(--tool-motion));
+  pointer-events: var(--tool-events, auto);
+}
+
+.file-tools-actions .icon-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  width: var(--tool-size, 32px);
+  height: var(--tool-size, 32px);
+  border: 0;
+  outline-offset: -2px;
+  background-color: var(--tool-dot, transparent);
+  transition:
+    width var(--tool-spread, var(--tool-motion)), height var(--tool-motion),
+    background-color var(--anim-fast) ease,
+    color var(--anim-fast) ease,
+    transform var(--transition-fast);
+}
+
+.file-tools-actions svg {
+  flex: none;
+  opacity: var(--tool-icon, 1);
+  transform: scale(var(--tool-icon, 1));
+  transition: opacity var(--tool-fade, 130ms) ease, transform var(--tool-motion);
+}
+
+.file-tools-actions svg[data-expand] path {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--tool-motion);
+}
+
+.file-tools-actions svg[data-expand="true"] path {
+  transform: scaleY(-1);
+}
+
+.file-tools-actions .icon-button:hover:not(:disabled) {
+  color: var(--text-secondary);
+}
+
+.file-tools-actions .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background-color: var(--tool-dot, var(--surface-active));
+  color: var(--text-primary);
+}
+
+.file-tool-tip {
+  position: fixed;
+  z-index: 121;
+  pointer-events: none;
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--space-2));
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--context-card-text);
+  background: black;
+  box-shadow: var(--context-card-shadow);
+  font-size: var(--font-ui-size);
+  line-height: 17px;
+  font-weight: 500;
+}
+
+.file-tool-tip::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: clamp(10px, var(--file-tip-arrow), 100% - 10px);
+  transform: translateX(-50%);
+  width: 10px;
+  height: 5px;
+  background: inherit;
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+.file-tool-tip[data-above="true"]::before {
+  top: 100%;
+  transform: translateX(-50%) rotate(180deg);
+}
+
+.file-tools-sort.context-menu {
+  position: fixed;
+  min-width: min(180px, 100vw - 2 * var(--space-2));
+  max-width: calc(100vw - 2 * var(--space-2));
+  max-height: calc(100vh - 2 * var(--space-2));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.file-tools-sort .context-menu-item {
+  justify-content: space-between;
+  outline-offset: -2px;
+  white-space: normal;
+}

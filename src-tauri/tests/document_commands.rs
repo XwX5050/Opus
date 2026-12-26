@@ -1,9 +1,9 @@
 use markdown_edit_lib::asset_scope::AssetScopeRegistry;
 use markdown_edit_lib::document_commands::{
-    acquire_scoped, close_workspace_impl, create_markdown_file_impl, list_directory_impl,
-    open_document_impl, open_workspace_impl, rename_entry_impl, save_document_impl,
-    search_workspace_impl, trash_entry_impl, CommandError, SaveDocumentRequest, SharedAssetScopes,
-    SharedWorkspaceAnchor,
+    acquire_scoped, close_workspace_impl, create_directory_impl, create_markdown_file_impl,
+    list_directory_impl, open_document_impl, open_workspace_impl, read_reference_preview_impl,
+    rename_entry_impl, save_document_impl, search_workspace_impl, trash_entry_impl, CommandError,
+    SaveDocumentRequest, SharedAssetScopes, SharedWorkspaceAnchor,
 };
 use markdown_edit_lib::document_io::Newline;
 
@@ -286,8 +286,10 @@ fn references_are_relative_visible_markdown_in_the_current_workspace_only() {
     let anchor = SharedWorkspaceAnchor::default();
     let list = || list_reference_files_impl(&anchor, &root);
     let read = |name: &str| read_reference_impl(&anchor, &root, name);
+    let preview = |name: &str| read_reference_preview_impl(&anchor, &root, name);
     assert!(is_permission_denied(&list().unwrap_err()));
     assert!(is_permission_denied(&read("a.md").unwrap_err()));
+    assert!(is_permission_denied(&preview("a.md").unwrap_err()));
     std::fs::create_dir_all(root.join("folder/.private")).unwrap();
     std::fs::write(root.join("folder/.private/no.md"), "hidden").unwrap();
     std::fs::write(root.join("folder/.hidden.md"), "hidden").unwrap();
@@ -302,7 +304,9 @@ fn references_are_relative_visible_markdown_in_the_current_workspace_only() {
         ["a.md", "binary.md", "folder/中文 file.MARKDOWN"]
     );
     assert_eq!(read("folder/中文 file.MARKDOWN").unwrap(), "hello\r\n");
+    assert_eq!(preview("folder/中文 file.MARKDOWN").unwrap(), "hello\r\n");
     assert_eq!(read("binary.md").unwrap_err().code, "invalid_utf8");
+    assert_eq!(preview("binary.md").unwrap_err().code, "invalid_utf8");
     for path in [
         "",
         ".hidden.md",
@@ -315,13 +319,52 @@ fn references_are_relative_visible_markdown_in_the_current_workspace_only() {
         "/a.md",
     ] {
         assert!(read(path).is_err(), "{path}");
+        assert!(preview(path).is_err(), "{path}");
     }
     assert!(read(root.join("a.md").to_str().unwrap()).is_err());
     open_workspace_impl(&anchor, other).unwrap();
     assert!(is_permission_denied(&list().unwrap_err()));
     assert!(is_permission_denied(&read("a.md").unwrap_err()));
+    assert!(is_permission_denied(&preview("a.md").unwrap_err()));
     close_workspace_impl(&anchor);
     assert!(is_permission_denied(&read("a.md").unwrap_err()));
+    assert!(is_permission_denied(&preview("a.md").unwrap_err()));
+}
+
+#[test]
+fn reference_previews_read_only_complete_utf8_in_the_first_eight_kib() {
+    use markdown_edit_lib::document_commands::read_reference_impl;
+    let (_dir, root, _other) = anchored_fixture();
+    let anchor = SharedWorkspaceAnchor::default();
+    open_workspace_impl(&anchor, root.clone()).unwrap();
+    let path = root.join("a.md");
+    let preview = || read_reference_preview_impl(&anchor, &root, "a.md");
+
+    // The BOM and text together leave just two bytes for the next character.
+    let prefix = "文".repeat(2729);
+    let full = format!("{prefix}📘后续");
+    std::fs::write(&path, format!("\u{feff}{full}")).unwrap();
+    assert_eq!(preview().unwrap(), prefix);
+    assert_eq!(read_reference_impl(&anchor, &root, "a.md").unwrap(), full);
+
+    // A malformed byte beyond the cap is never part of the preview.
+    let exact = format!("{}📘", "x".repeat(8192 - 4));
+    let mut bytes = exact.clone().into_bytes();
+    bytes.push(0xff);
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(preview().unwrap(), exact);
+    assert_eq!(
+        read_reference_impl(&anchor, &root, "a.md")
+            .unwrap_err()
+            .code,
+        "invalid_utf8"
+    );
+
+    // An incomplete character at an actual EOF is still malformed UTF-8.
+    let mut broken = vec![b'a'; 8191];
+    broken.push(0xe4);
+    std::fs::write(&path, broken).unwrap();
+    assert_eq!(preview().unwrap_err().code, "invalid_utf8");
 }
 
 #[cfg(unix)]
@@ -345,7 +388,25 @@ fn reference_index_and_reads_reject_links_even_after_a_file_is_replaced() {
         assert!(is_permission_denied(
             &read_reference_impl(&anchor, &root, path).unwrap_err()
         ));
+        assert!(is_permission_denied(
+            &read_reference_preview_impl(&anchor, &root, path).unwrap_err()
+        ));
     }
+}
+
+#[test]
+fn create_directory_only_accepts_the_open_workspace_and_reports_conflicts() {
+    let (_dir, root, other) = anchored_fixture();
+    let anchor = SharedWorkspaceAnchor::default();
+    let create = |path| create_directory_impl(&anchor, path, "Notes".into());
+    assert!(is_permission_denied(&create(root.clone()).unwrap_err()));
+    open_workspace_impl(&anchor, root.clone()).unwrap();
+    assert!(is_permission_denied(&create(other.clone()).unwrap_err()));
+    assert!(!other.join("Notes").exists());
+    assert_eq!(create(root.clone()).unwrap().path, root.join("Notes"));
+    assert_eq!(create(root.clone()).unwrap_err().code, "conflict");
+    close_workspace_impl(&anchor);
+    assert!(is_permission_denied(&create(root).unwrap_err()));
 }
 
 #[test]
@@ -430,6 +491,24 @@ fn open_workspace_replaces_the_previous_anchor() {
         &list_directory_impl(&anchor, first, std::path::PathBuf::new()).unwrap_err()
     ));
     assert!(list_directory_impl(&anchor, second, std::path::PathBuf::new()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_commands_reject_a_root_replaced_with_an_external_link() {
+    let (_dir, root, other) = anchored_fixture();
+    let anchor = SharedWorkspaceAnchor::default();
+    open_workspace_impl(&anchor, root.clone()).unwrap();
+    std::fs::rename(&root, root.with_file_name("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &root).unwrap();
+
+    assert!(is_permission_denied(
+        &create_directory_impl(&anchor, root.clone(), "new".into()).unwrap_err()
+    ));
+    assert!(!other.join("new").exists());
+    assert!(is_permission_denied(
+        &list_directory_impl(&anchor, root, std::path::PathBuf::new()).unwrap_err()
+    ));
 }
 
 #[cfg(unix)]

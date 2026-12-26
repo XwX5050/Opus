@@ -29,6 +29,7 @@ import type { useAppController } from "./useAppController";
 
 export type NativeE2eScenario =
   | "assistant"
+  | "sidebar"
   | "presentation"
   | "smoke"
   | "edit-save"
@@ -37,6 +38,7 @@ export type NativeE2eScenario =
 
 export const NATIVE_E2E_SCENARIOS: ReadonlyArray<NativeE2eScenario> = [
   "assistant",
+  "sidebar",
   "presentation",
   "smoke",
   "edit-save",
@@ -268,9 +270,129 @@ const runSmoke = async (
   });
 };
 
+const runSidebar = async (host: NativeE2eHost, transport: NativeE2eTransport) => {
+  const { tab } = await waitForOpenedDocument(host);
+  const path = requirePath(tab);
+  if (!/[\\/]sidebar-workspace[\\/]sidebar\.md$/.test(path)) throw new Error("Unexpected sidebar fixture");
+  await mark(transport, "opened");
+  const restored = !!(await host.port.loadSession())?.workspacePath;
+  const root = path.replace(/[\\/][^\\/]+$/, "");
+  if (!restored) await host.controller().openWorkspacePath(root);
+  const workspace = await waitFor(() => host.controller().workspace);
+  if (normalizePathKey(workspace.path, PATH_PLATFORM) !== normalizePathKey(root, PATH_PLATFORM)) {
+    throw new Error("Restored the wrong sidebar workspace");
+  }
+
+  const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+  const click = async (selector: string, label?: string) => {
+    const item = await waitFor(() => [...document.querySelectorAll<HTMLElement>(selector)]
+      .find(element => !label || element.textContent === label));
+    item.click();
+  };
+  const activePath = () => {
+    const { tabs, activeId } = host.controller().state;
+    return tabs.find(candidate => candidate.id === activeId)?.path;
+  };
+  const create = async (label: string, name: string) => {
+    await click('.file-tools button[aria-label="' + label + '"]:enabled');
+    const input = await waitFor(() => document.querySelector<HTMLInputElement>(".file-tree input"));
+    input.value = name;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => {
+      const error = find('.file-sidebar [role="alert"]');
+      if (error) throw new Error(error.textContent ?? "Sidebar creation failed");
+      return !input.isConnected;
+    });
+  };
+  await waitFor(() => find('.file-tree [aria-label="sidebar.md"][aria-selected="true"]'));
+  if (!restored) {
+    await create("新建文件夹", "Notes");
+    await create("新建笔记", "Alpha");
+    await waitFor(() => find('.file-tree [aria-label="Alpha.md"][aria-selected="true"]'));
+    await click('.file-tools [aria-label="排序"]');
+    await click('.file-tools-sort [role="menuitemradio"]', "文件名降序");
+  }
+  // Check actual row order on both launches before touching the bookmarks.
+  await waitFor(() => [...document.querySelectorAll(".file-tree [data-entry-path]")]
+    .map(row => row.getAttribute("aria-label")).join(",") === "Notes,sidebar.md,Alpha.md");
+  await click(".workspace-nav button", "书签");
+  if (!restored) await click('.bookmark-panel [aria-label="将当前文件加入书签"]:enabled');
+  const link = await waitFor(() => find('.bookmark-link[aria-label="Alpha.md"]'));
+  if (restored) {
+    link.click();
+    await waitFor(() => activePath() === link.title && link.getAttribute("aria-current") === "page");
+  } else {
+    await click('.activity-rail [aria-label="打开快速切换"]');
+    await click('.file-switcher-dialog[open] [role="option"][aria-label$="/sidebar.md"]');
+    await waitFor(() => activePath() === path && !find(".file-switcher-dialog"));
+    await host.port.flushSession();
+  }
+  await passedReport(transport, {
+    path, text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline,
+    restored, bookmark: link.title,
+  });
+};
+
 const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) => {
   const { tab, view } = await waitForOpenedDocument(host);
   await mark(transport, "opened");
+  const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
+  const typeQuestion = async (text: string) => {
+    const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".assistant-compose textarea"));
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const ask = async (question: string, expected: string, selector = ".assistant-markdown") => {
+    await typeQuestion(question);
+    (await waitFor(() => find('.assistant-send[aria-label="发送"]:enabled'))).click();
+    await waitFor(() => {
+      if (find(".assistant-problem")) throw new Error(`Assistant failed on ${question}`);
+      if (find(".assistant-turn:last-child .assistant-question")?.textContent !== question) return false;
+      const answer = find(`.assistant-turn:last-child ${selector}`);
+      if (!answer) return false;
+      if (answer.textContent !== expected) throw new Error(`Wrong session on ${question}`);
+      return true;
+    });
+  };
+  const openAssistant = async () => {
+    (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
+    return waitFor(() => find(".assistant-model-button:enabled"));
+  };
+  const waitForArchive = async (turns: number) => {
+    await waitForAsync(async () => {
+      if (find(".assistant-problem")) throw new Error("Could not persist the assistant conversation");
+      const [active, fresh] = await host.port.loadAssistantHistory();
+      return active?.turns.length === turns && fresh?.turns[0]?.answer === "OPUS-EMPTY" ? true : null;
+    }, 10_000);
+  };
+  const source = { path: requirePath(tab), text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline };
+  if ((await host.port.loadAssistantHistory()).length) {
+    // No clicks on history or the model picker. The previously selected
+    // conversation and model must already be active after a real relaunch.
+    await waitFor(() => host.controller().assistantPreferences?.selections?.codex?.model === "second");
+    await openAssistant();
+    await waitFor(() => find('.assistant-toolbar [aria-label="新对话"]:enabled'));
+    const turns = [...document.querySelectorAll(".assistant-turn")];
+    if (turns.length !== 3 ||
+        !turns[0].querySelector(".assistant-question")?.textContent?.includes("OPUS-QUESTION") ||
+        turns[0].querySelector(".assistant-markdown")?.textContent !== "新段落" ||
+        turns[0].querySelector('[role="status"]')?.textContent !== "已应用" ||
+        turns.slice(1).some(turn => turn.querySelector(".assistant-question")?.textContent !== "OPUS-RECALL" ||
+          turn.querySelector(".assistant-markdown")?.textContent !== "OPUS-CONTINUED") ||
+        find(".assistant-partial, .assistant-review, .assistant-apply") ||
+        find(".assistant-feed")?.textContent?.includes("OPUS-WAIT")) {
+      throw new Error("The selected conversation did not restore only its completed turns");
+    }
+    await mark(transport, "chat-restored");
+    await ask("OPUS-AFTER-RESTART", "OPUS-RESUMED");
+    if (find('.assistant-turn:last-child .assistant-question-caption[role="status"]')) {
+      throw new Error("The native thread was replaced by a transcript replay");
+    }
+    await waitForArchive(turns.length + 1);
+    await passedReport(transport, { ...source, restoredTurns: turns.length, resumedAfterRestart: true });
+    return;
+  }
   await host.controller().openWorkspacePath(requirePath(tab).replace(/[\\/][^\\/]+$/, ""));
   await waitFor(() => host.controller().workspace);
   const start = view.state.doc.length;
@@ -279,10 +401,7 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
     changes: { from: start, insert: token },
     selection: { anchor: start, head: start + token.length },
   });
-  const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
-  (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
-  const input = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".assistant-compose textarea"));
-  (await waitFor(() => find(".assistant-model-button:enabled"))).click();
+  (await openAssistant()).click();
   const quote = "“OPUS-…CTION”";
   if (find(".assistant-choice span")?.textContent !== quote) throw new Error("Missing live selection quote");
   (await waitFor(() => find(".effort-model-link"))).click();
@@ -302,15 +421,11 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   slider.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await waitFor(() => !slider.isConnected);
   if (find(".assistant-edit-toggle")) throw new Error("Unexpected manual edit mode");
-  input.focus();
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION @long-reference");
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await typeQuestion("OPUS-QUESTION @long-reference");
   (await waitFor(() => find(".assistant-references [role=option]"))).click();
   (await waitFor(() => find('[aria-label="预览引用 long-reference.md"]'))).click();
   (await waitFor(() => find('.reference-preview[open] [aria-label="关闭预览"]'))).click();
-  input.focus();
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "OPUS-QUESTION /fixture");
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await typeQuestion("OPUS-QUESTION /fixture");
   (await waitFor(() => find('.assistant-skills [aria-label="fixture-style"]'))).click();
   await waitFor(() => find('[aria-label="移除技能 fixture-style"]'));
   const send = await waitFor(() => find(".assistant-send:enabled"));
@@ -351,10 +466,51 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   const { undo } = await import("@codemirror/commands");
   if (!undo(view)) throw new Error("Undo was unavailable");
   await waitForTabText(host, tab.id, doc => doc.text === prefix + token);
+
+  // The same question must yield different answers before and after New Chat.
+  // Only the original CLI has seen the selection and all three reference pages.
+  host.controller().newDocument();
+  const newTab = await waitFor(() => {
+    const id = host.controller().state.activeId;
+    const editor = host.editorView();
+    return id && id !== tab.id && editor?.state.doc.length === 0 ? { id, editor } : null;
+  });
+  appendThroughEditor(newTab.editor, "OPUS-OTHER-DOCUMENT");
+  await waitForTabText(host, newTab.id, doc => doc.text === "OPUS-OTHER-DOCUMENT");
+  await waitFor(() => find(".assistant-turn .assistant-question"));
+  await ask("OPUS-RECALL", "OPUS-CONTINUED");
+  await ask("OPUS-WAIT", "OPUS-PARTIAL", ".assistant-partial");
+  (await waitFor(() => find('.assistant-send[aria-label="停止生成"]'))).click();
+  await waitFor(() => find('.assistant-turn:last-child [role="status"]')?.textContent === "已停止");
+  await ask("OPUS-RECALL", "OPUS-CONTINUED");
+  (await waitFor(() => find('.assistant-toolbar [aria-label="新对话"]'))).click();
+  await waitFor(() => !find(".assistant-turn") && find(".assistant-start"));
+  await ask("OPUS-RECALL", "OPUS-EMPTY");
+
+  // Reselect the older chat. The restart must follow the user's selection
+  // even though the most recently answered chat was the fresh one.
+  (await waitFor(() => find('.assistant-toolbar [aria-label="最近对话"]'))).click();
+  const original = await waitFor(() => [...document.querySelectorAll<HTMLButtonElement>(".assistant-history button")]
+    .find(button => button.textContent?.includes("OPUS-QUESTION")));
+  original.click();
+  await waitFor(() => find(".assistant-partial")?.textContent === "OPUS-PARTIAL");
+  await waitForArchive(3);
+
+  // Close only the two dirty fixture tabs so that document recovery cannot
+  // obscure the chat UI on the next launch. The archive must outlive both.
+  for (const id of [newTab.id, tab.id]) {
+    host.controller().close(id);
+    await waitFor(() => host.controller().closeDocumentId === id);
+    await host.controller().confirmClose("discard");
+    await waitFor(() => !findTabById(host, id));
+  }
+  await waitForAsync(async () => (await host.port.listDrafts()).length ? null : true, 10_000);
+  await host.port.flushSession();
   await passedReport(transport, {
-    path: requirePath(tab), text: tab.text, hasUtf8Bom: tab.hasUtf8Bom, newline: tab.newline,
+    ...source,
     selectionOnly: true, longReference: true, reviewed: true, undo: true, model: label,
     effort: "high", fast: true, contextPercent: 25,
+    continuedAcrossTabs: true, continuedAfterStop: true, freshChat: true,
   });
 };
 
@@ -721,6 +877,8 @@ export const runNativeE2e = async (
     switch (context.scenario) {
       case "assistant":
         return await runAssistant(host, transport);
+      case "sidebar":
+        return await runSidebar(host, transport);
       case "smoke":
         return await runSmoke(host, transport);
       case "presentation":

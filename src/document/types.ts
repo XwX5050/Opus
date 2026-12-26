@@ -3,6 +3,7 @@ import type {
   ThemePreference,
 } from "../theme/preferences";
 import type { TranslationSettings } from "../translate/types";
+import { bookmarkPathKey, isBookmarkPath, type Bookmark } from "../workspace/bookmarks";
 
 export type Newline = "lf" | "cr_lf";
 export type PathPlatform = "linux" | "macos" | "windows";
@@ -107,6 +108,30 @@ export interface RecentItem {
 }
 
 /**
+ * Roots come from successful workspace opens or legacy folder recents. Keep
+ * the first spelling of each absolute path. A directory can itself end in
+ * ".md", so only the port can establish whether a path is a directory.
+ */
+export const normalizeWorkspaceFolders = (value: unknown): readonly string[] => {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const folders: string[] = [];
+  for (const path of value) {
+    if (!isBookmarkPath(path)) continue;
+    const key = bookmarkPathKey(path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    folders.push(path);
+  }
+  return folders;
+};
+
+const WORKSPACE_SORTS = [
+  "nameAsc", "nameDesc", "modifiedDesc", "modifiedAsc", "createdDesc", "createdAsc",
+] as const;
+export type WorkspaceSort = typeof WORKSPACE_SORTS[number];
+
+/**
  * Drag-resize bounds for the sidebar, in pixels: 120 (min) to 1200 (max).
  * The window-aware clamp may shrink the max further on narrow windows.
  */
@@ -153,6 +178,8 @@ export interface SidebarPreferences {
   readonly tabsSectionCollapsed: boolean;
   readonly filesSectionCollapsed: boolean;
   readonly width: number;
+  readonly sort?: WorkspaceSort;
+  readonly autoReveal?: boolean;
 }
 
 export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
@@ -168,6 +195,7 @@ export const normalizeSidebarPreferences = (value: unknown): SidebarPreferences 
     return { ...DEFAULT_SIDEBAR_PREFERENCES };
   }
   const record = value as Record<string, unknown>;
+  const sort = WORKSPACE_SORTS.find((candidate) => candidate === record.sort);
   return {
     collapsed:
       typeof record.collapsed === "boolean"
@@ -185,6 +213,8 @@ export const normalizeSidebarPreferences = (value: unknown): SidebarPreferences 
       typeof record.width === "number" && Number.isFinite(record.width)
         ? clampSidebarWidth(record.width)
         : DEFAULT_SIDEBAR_PREFERENCES.width,
+    ...(sort && { sort }),
+    ...(typeof record.autoReveal === "boolean" && { autoReveal: record.autoReveal }),
   };
 };
 
@@ -221,6 +251,8 @@ export const normalizeOutlinePreferences = (
  */
 export interface PersistedSession {
   readonly recent: ReadonlyArray<RecentItem>;
+  readonly workspaceFolders?: readonly string[];
+  readonly bookmarks?: readonly Bookmark[];
   readonly openPaths: ReadonlyArray<string>;
   readonly activePath: string | null;
   readonly workspacePath: string | null;

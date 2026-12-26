@@ -1,12 +1,20 @@
-use super::{protocol, AssistantEvent, Failure, Provider, Reply, Task};
+use super::{archive::Store, protocol, AssistantEvent, Choice, Failure, Provider, Reply, Task};
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+
+#[cfg(test)]
+mod tests;
+
+const CHAT_TIMEOUT: Duration = Duration::from_secs(180);
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 // Finder launches generally lack npm, Homebrew and ~/.local/bin. Do not
 // evaluate shell profiles or resolve executables relative to an open note.
@@ -102,6 +110,125 @@ fn resolve(provider: Provider, paths: &[PathBuf]) -> Option<Command> {
     None
 }
 
+// Registration and shutdown share a synchronous lock. A final application
+// exit can stop even an in-flight spawn without polling any Tokio tasks.
+#[derive(Default)]
+pub(super) struct Families(Arc<Mutex<Groups>>);
+
+#[derive(Default)]
+struct Groups {
+    stopped: bool,
+    active: HashMap<u32, Family>,
+}
+
+struct Registration {
+    groups: Arc<Mutex<Groups>>,
+    pid: u32,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups.active.remove(&self.pid);
+    }
+}
+
+// Field order matters. Terminate the whole group and forget its PID before
+// Child's destructor can reap the leader and make that PID available again.
+struct Worker {
+    registration: Registration,
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    errors: Errors,
+}
+
+// Drain stderr throughout discovery and across idle periods between turns.
+// Retain only an error category, never the CLI's raw diagnostic messages.
+struct Errors {
+    task: tokio::task::JoinHandle<()>,
+    hint: Arc<Mutex<Option<Failure>>>,
+}
+
+impl Errors {
+    fn drain(mut errors: ChildStderr) -> Self {
+        let hint = Arc::new(Mutex::new(None));
+        let latest = hint.clone();
+        let task = tokio::spawn(async move {
+            let mut data = [0; 4096];
+            while let Ok(n) = errors.read(&mut data).await {
+                if n == 0 {
+                    break;
+                }
+                let kind = protocol::classify(&String::from_utf8_lossy(&data[..n]));
+                if matches!(
+                    kind,
+                    Failure::Auth | Failure::Limit | Failure::ContextTooLong
+                ) {
+                    *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(kind);
+                }
+            }
+        });
+        Self { task, hint }
+    }
+
+    fn classify<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {
+        let hint = self.hint.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match result {
+            Err(Failure::Protocol) => Err(hint.unwrap_or(Failure::Protocol)),
+            other => other,
+        }
+    }
+}
+
+impl Drop for Errors {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Families {
+    pub(super) fn stop_all(&self) {
+        let mut groups = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        groups.stopped = true;
+        groups.active.clear();
+    }
+
+    fn spawn(&self, mut command: Command) -> Result<Worker, Failure> {
+        let mut groups = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if groups.stopped {
+            return Err(Failure::Cancelled);
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        windows::prepare(&mut command);
+        let mut child = command.spawn().map_err(|_| Failure::Unavailable)?;
+        let pid = child.id().ok_or(Failure::Unavailable)?;
+        groups.active.insert(pid, Family::own(&child)?);
+        drop(groups);
+        let registration = Registration {
+            groups: self.0.clone(),
+            pid,
+        };
+        let input = child.stdin.take().ok_or(Failure::Protocol)?;
+        let output = BufReader::new(child.stdout.take().ok_or(Failure::Protocol)?);
+        let errors = Errors::drain(child.stderr.take().ok_or(Failure::Protocol)?);
+        Ok(Worker {
+            registration,
+            child,
+            input,
+            output,
+            errors,
+        })
+    }
+}
+
 #[cfg(unix)]
 struct Family(libc::pid_t);
 #[cfg(unix)]
@@ -126,40 +253,78 @@ impl Drop for Family {
 }
 
 #[cfg(windows)]
-struct Family {
-    _job: std::os::windows::io::OwnedHandle,
-}
+mod windows;
 #[cfg(windows)]
-impl Family {
-    fn own(child: &Child) -> Result<Self, Failure> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::System::JobObjects::*;
-        let process = child.raw_handle().ok_or(Failure::Unavailable)?;
-        // SAFETY: the child stays alive throughout configuration. OwnedHandle
-        // closes the unnamed job exactly once, terminating remaining workers.
-        unsafe {
-            let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if raw.is_null() {
-                return Err(Failure::Unavailable);
+use windows::Family;
+
+fn launch(
+    provider: Provider,
+    paths: &[PathBuf],
+    cwd: &Path,
+    choice: Option<&Choice>,
+    continuous: bool,
+    resume: Option<&str>,
+) -> Result<Command, Failure> {
+    let mut command = resolve(provider, paths).ok_or(Failure::Unavailable)?;
+    command
+        .args(
+            provider
+                .args()
+                .iter()
+                .filter(|arg| !continuous || **arg != "--no-session-persistence"),
+        )
+        .env(
+            "PATH",
+            env::join_paths(paths).map_err(|_| Failure::Unavailable)?,
+        )
+        .env("PWD", cwd)
+        .env_remove("OLDPWD")
+        .env_remove("CLAUDECODE")
+        .env_remove("CODEX_THREAD_ID")
+        .env("NO_COLOR", "1")
+        .env("CI", "1")
+        .current_dir(cwd);
+    if provider == Provider::Claude {
+        if continuous {
+            command
+                .env("CLAUDE_CODE_STARTUP_FAILURE_RESULTS", "1")
+                .env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
+        }
+        if continuous || choice.is_none() {
+            command.args(["--input-format", "stream-json"]);
+        }
+        if let Some(id) = resume {
+            // --resume can also parse a transcript path. Accept only an
+            // actual session UUID returned by this installed Claude CLI.
+            if !claude_uuid(id) {
+                return Err(Failure::ResumeUnavailable);
             }
-            let job = OwnedHandle::from_raw_handle(raw);
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                std::ptr::addr_of!(info).cast(),
-                std::mem::size_of_val(&info) as u32,
-            ) == 0
-                || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
-            {
-                return Err(Failure::Unavailable);
+            command.arg("--resume").arg(id);
+        }
+        if let Some(choice) = choice {
+            if !choice.model.is_empty() && choice.model != "default" {
+                command.arg("--model").arg(&choice.model);
             }
-            Ok(Self { _job: job })
+            if let Some(level) = &choice.effort {
+                command.arg("--effort").arg(level);
+            }
         }
     }
+    Ok(command)
 }
 
+pub(super) fn claude_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(test)]
 pub(super) async fn execute(
     provider: Provider,
     paths: &[PathBuf],
@@ -167,119 +332,209 @@ pub(super) async fn execute(
     cancel: &mut oneshot::Receiver<()>,
     emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
 ) -> Result<Reply, Failure> {
-    task.validate(provider)?;
-    let mut command = resolve(provider, paths).ok_or(Failure::Unavailable)?;
-    let dir = tempfile::Builder::new()
-        .prefix("opus-chat-")
-        .tempdir()
-        .map_err(|_| Failure::Unavailable)?;
-    let cwd = dir
-        .path()
-        .canonicalize()
-        .map_err(|_| Failure::Unavailable)?;
-    command
-        .args(provider.args())
-        .env(
-            "PATH",
-            env::join_paths(paths).map_err(|_| Failure::Unavailable)?,
-        )
-        .env("PWD", &cwd)
-        .env_remove("OLDPWD")
-        .env_remove("CLAUDECODE")
-        .env_remove("CODEX_THREAD_ID")
-        .env("NO_COLOR", "1")
-        .env("CI", "1")
-        .current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if provider == Provider::Claude {
-        match &task {
-            Task::Models(_) => {
-                command.args(["--input-format", "stream-json"]);
-            }
-            Task::Chat(_, choice) => {
-                if !choice.model.is_empty() && choice.model != "default" {
-                    command.arg("--model").arg(&choice.model);
-                }
-                if let Some(level) = &choice.effort {
-                    command.arg("--effort").arg(level);
-                }
-            }
-        }
-    }
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    Families::default()
+        .execute(provider, paths, task, cancel, emit)
+        .await
+}
 
-    if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-        return Err(Failure::Cancelled);
-    }
-    let mut child = command.spawn().map_err(|_| Failure::Unavailable)?;
-    let family = Family::own(&child)?;
-    let input = child.stdin.take().ok_or(Failure::Protocol)?;
-    let output = child.stdout.take().ok_or(Failure::Protocol)?;
-    let mut errors = child.stderr.take().ok_or(Failure::Protocol)?;
-    // Drain continuously even when a CLI is very verbose. Retain no stderr,
-    // only a coarse failure classification for launch/authentication errors.
-    let mut hint = Failure::Protocol;
-    let result = {
-        let timeout_secs = if matches!(task, Task::Models(_)) {
-            18
-        } else {
-            180
+impl Families {
+    pub(super) async fn execute(
+        &self,
+        provider: Provider,
+        paths: &[PathBuf],
+        task: Task<'_>,
+        cancel: &mut oneshot::Receiver<()>,
+        emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
+    ) -> Result<Reply, Failure> {
+        task.validate(provider)?;
+        let directory = Directory::temporary()?;
+        let (choice, limit) = match &task {
+            Task::Models(_) => (None, Duration::from_secs(18)),
+            Task::Chat(_, choice) => (Some(choice), CHAT_TIMEOUT),
         };
-        let request = protocol::run(provider, &cwd, task, BufReader::new(output), input, emit);
-        let mut buf = [0u8; 4096];
-        let mut errors_open = true;
-        let deadline = tokio::time::sleep(Duration::from_secs(timeout_secs));
-        tokio::pin!(request, deadline);
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut *cancel => break Err(Failure::Cancelled),
-                _ = &mut deadline => break Err(Failure::Timeout),
-                result = &mut request => break result,
-                n = errors.read(&mut buf), if errors_open => match n {
-                    Ok(n) if n > 0 => {
-                        let kind = protocol::classify(&String::from_utf8_lossy(&buf[..n]));
-                        if matches!(kind, Failure::Auth | Failure::Limit | Failure::ContextTooLong) { hint = kind; }
-                    },
-                    _ => errors_open = false,
-                }
+        let command = launch(provider, paths, &directory.path, choice, false, None)?;
+        if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Err(Failure::Cancelled);
+        }
+        let mut worker = self.spawn(command)?;
+        let result = tokio::select! {
+            biased;
+            _ = cancel => Err(Failure::Cancelled),
+            _ = tokio::time::sleep(limit) => Err(Failure::Timeout),
+            result = protocol::run(provider, &directory.path, task, worker.output, worker.input, emit) => result,
+        };
+        // Let a finished CLI flush after stdin EOF, but never wait for the
+        // leader (and free its PID) until its registration has been removed.
+        if !matches!(
+            result,
+            Err(Failure::Cancelled | Failure::Timeout | Failure::TooLarge)
+        ) {
+            let _ = timeout(Duration::from_millis(350), &mut worker.errors.task).await;
+        }
+        drop(worker.registration);
+        let _ = timeout(Duration::from_secs(2), worker.child.wait()).await;
+        worker.errors.classify(result)
+    }
+}
+
+// The same child, buffered reader and empty working directory live across
+// user turns. Dropping a session always kills the process family before the
+// leader can be reaped, including when a window closes during a request.
+pub(super) struct Live {
+    worker: Worker,
+    directory: Directory,
+    session: protocol::Session,
+}
+
+struct Directory {
+    path: PathBuf,
+    _temporary: Option<tempfile::TempDir>,
+}
+
+impl Directory {
+    fn open(store: Option<&Store>, id: &str) -> Result<Self, Failure> {
+        if let Some(store) = store {
+            return Ok(Self {
+                path: store.directory(id)?,
+                _temporary: None,
+            });
+        }
+        Self::temporary()
+    }
+
+    fn temporary() -> Result<Self, Failure> {
+        let dir = tempfile::Builder::new()
+            .prefix("opus-chat-")
+            .tempdir()
+            .map_err(|_| Failure::Unavailable)?;
+        let path = dir
+            .path()
+            .canonicalize()
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            path,
+            _temporary: Some(dir),
+        })
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // A resumed process gets the same path. Never recursively delete
+        // files written into a persistent path by a third-party program.
+        if self._temporary.is_none() {
+            let _ = std::fs::remove_dir(&self.path);
+        }
+    }
+}
+
+impl Families {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open(
+        &self,
+        provider: Provider,
+        paths: &[PathBuf],
+        store: Option<&Store>,
+        id: &str,
+        choice: &Choice,
+        resume: Option<&str>,
+        saved: Option<Choice>,
+    ) -> Result<Live, Failure> {
+        choice.validate(provider)?;
+        let directory = Directory::open(store, id)?;
+        let command = launch(provider, paths, &directory.path, Some(choice), true, resume)?;
+        Ok(Live {
+            worker: self.spawn(command)?,
+            directory,
+            session: protocol::Session::live(resume, saved),
+        })
+    }
+}
+
+impl Live {
+    pub(super) fn native_id(&self) -> Option<&str> {
+        self.session.native_id()
+    }
+
+    pub(super) fn confirmed_acp_choice(&self, requested: &Choice) -> Option<Choice> {
+        self.session.confirmed_acp_choice(requested)
+    }
+
+    pub(super) fn reusable(&self) -> bool {
+        self.session.reusable()
+    }
+
+    pub(super) async fn closed(&mut self) -> bool {
+        // A queued notification can hide EOF in the Tokio reader. Check
+        // the underlying pipe without consuming frames or reaping the PID.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd {
+                fd: self.worker.output.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: fd is borrowed from the live child pipe for this call.
+            if unsafe { libc::poll(&mut fd, 1, 0) } > 0
+                && fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+            {
+                return true;
             }
         }
-    };
-    // A server normally exits on stdin EOF. Give it a bounded opportunity
-    // to flush its own state before terminating any remaining workers. Read
-    // stderr to EOF first so the group leader's PID cannot be reused yet.
-    if !matches!(
-        result,
-        Err(Failure::Cancelled | Failure::Timeout | Failure::TooLarge)
-    ) {
-        let drain = async {
-            let mut buf = [0; 4096];
-            while let Ok(n) = errors.read(&mut buf).await {
-                if n == 0 {
-                    break;
+        #[cfg(windows)]
+        if windows::exited(&self.worker.child) {
+            return true;
+        }
+        tokio::select! {
+            biased;
+            value = self.worker.output.fill_buf() => !matches!(value, Ok(data) if !data.is_empty()),
+            _ = std::future::ready(()) => false,
+        }
+    }
+
+    pub(super) async fn chat(
+        &mut self,
+        provider: Provider,
+        prompt: &str,
+        choice: Choice,
+        cancel: &mut oneshot::Receiver<()>,
+        mut emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
+    ) -> Result<String, Failure> {
+        let (interrupt, mut signal) = oneshot::channel();
+        let (disconnect, mut lost) = oneshot::channel();
+        let mut disconnect = Some(disconnect);
+        let request = self.session.chat(
+            provider,
+            &self.directory.path,
+            prompt,
+            choice,
+            &mut self.worker.output,
+            &mut self.worker.input,
+            |event| {
+                let result = emit(event);
+                if result == Err(Failure::Cancelled) {
+                    if let Some(sender) = disconnect.take() {
+                        let _ = sender.send(());
+                    }
                 }
-                let kind = protocol::classify(&String::from_utf8_lossy(&buf[..n]));
-                if matches!(
-                    kind,
-                    Failure::Auth | Failure::Limit | Failure::ContextTooLong
-                ) {
-                    hint = kind;
-                }
-            }
+                result
+            },
+            &mut signal,
+        );
+        tokio::pin!(request);
+        let (result, interrupted) = tokio::select! {
+            biased;
+            _ = cancel => (Err(Failure::Cancelled), true),
+            _ = &mut lost => (Err(Failure::Cancelled), true),
+            result = &mut request => (result, false),
+            _ = tokio::time::sleep(CHAT_TIMEOUT) => (Err(Failure::Timeout), true),
         };
-        let _ = timeout(Duration::from_millis(350), drain).await;
+        // Never poll a completed request a second time, including when
+        // cancellation was initiated by the provider.
+        if interrupted && interrupt.send(()).is_ok() {
+            let _ = timeout(INTERRUPT_TIMEOUT, &mut request).await;
+        }
+        self.worker.errors.classify(result)
     }
-    drop(family);
-    let _ = timeout(Duration::from_secs(2), child.wait()).await;
-    if result == Err(Failure::Protocol) {
-        return Err(hint);
-    }
-    result
 }

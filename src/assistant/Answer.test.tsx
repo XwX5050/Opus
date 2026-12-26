@@ -22,6 +22,14 @@ it("only shows the question in the bubble and puts an optional caption underneat
   expect(bubble.nextElementSibling).toHaveTextContent("“开头…结尾” · 资料.md");
 });
 
+it("keeps recovery notices separate from the attachment caption and the answer", () => {
+  render(reply({ caption: "资料.md", restored: true, status: "done", answer: "恢复后的回答" }));
+  expect(screen.getByText("资料.md")).toHaveAttribute("title", "资料.md");
+  expect(screen.getByRole("status")).toHaveTextContent("先前的附件原文需重新引用");
+  expect(screen.getByText("恢复后的回答")).toBeVisible();
+  expect(screen.getByRole("button", { name: "复制" })).toBeEnabled();
+});
+
 it("varies the waiting text on a slow question without remounting or repeating live announcements", () => {
   const { rerender } = render(reply());
   const indicator = screen.getByRole("status", { name: "Thinking" });
@@ -77,4 +85,13 @@ it("clears the waiting state on cancel, failure or apply and keeps feedback with
   rerender(reply({ status: "applied", answer: "新段落" }));
   expect(container.querySelector(".assistant-answer-actions")).toHaveTextContent("已应用");
   expect(container.querySelector(".assistant-question + .assistant-markdown")).toHaveTextContent("新段落");
+});
+
+it("reports recovery only after the local transcript was successfully used", () => {
+  const { rerender } = render(reply({ restored: true, status: "streaming" }));
+  expect(screen.queryByText(/已用本机问答/)).toBeNull();
+  rerender(reply({ restored: true, status: "failed", error: "无法恢复" }));
+  expect(screen.queryByText(/已用本机问答/)).toBeNull();
+  rerender(reply({ restored: true, status: "done", answer: "已继续" }));
+  expect(screen.getByRole("status")).toHaveTextContent(/已用本机问答.*重新引用/);
 });

@@ -1,16 +1,146 @@
-//! Minimal stdio clients. No server sockets, session files or credential APIs.
+//! Minimal stdio clients. Native session IDs never cross IPC. Only the CLI
+//! itself can read its session files or access its credentials.
 //! Ignore unrecognized notifications. Never render reasoning or raw tool output.
 use super::{
-    models, usage::ClaudeUsage, AssistantEvent, Catalog, ContextUsage, Failure, Provider, Reply,
-    Task,
+    models, usage::ClaudeUsage, AssistantEvent, Catalog, Choice, ContextUsage, Failure, Provider,
+    Reply, Task, MAX_PROMPT_BYTES,
 };
 use serde_json::{json, Value};
 use std::path::Path;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::oneshot;
+
+mod acp;
+mod claude;
+mod codex;
+#[cfg(test)]
+mod tests;
 
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_WIRE: usize = 16 * MAX_FRAME;
-const MAX_ANSWER: usize = 256 * 1024;
+pub(super) const MAX_ANSWER: usize = 256 * 1024;
+const MAX_REPLAY: usize = 64 * MAX_FRAME;
+
+// An ASCII control byte can occupy six bytes as a JSON Unicode escape.
+fn replay_frame_limit(text_bytes: usize) -> usize {
+    6 * text_bytes + 4096
+}
+
+// Bound to a single child. Restoring a stored ID is a fresh handshake, while
+// successive calls on a live process skip the handshake and use its context.
+#[derive(Default)]
+pub(super) struct Session {
+    provider: Option<Provider>,
+    id: Option<String>,
+    // Only a continuous pipe can have bytes queued before the next turn.
+    idle_frame: Option<Vec<u8>>,
+    rpc: u64,
+    fast_model: Option<String>,
+    acp: Value,
+    acp_choice: Option<Choice>,
+    claude: Option<Choice>,
+    desynchronized: bool,
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 512 && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+impl Session {
+    pub(super) fn live(resume: Option<&str>, saved: Option<Choice>) -> Self {
+        let mut session = resume
+            .map(|id| Self::restore(id.to_owned()))
+            .unwrap_or_default();
+        session.idle_frame = Some(Vec::new());
+        session.acp_choice = saved;
+        session
+    }
+
+    pub(super) fn restore(id: String) -> Self {
+        Self {
+            id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn native_id(&self) -> Option<&str> {
+        self.id.as_deref().filter(|id| valid_id(id))
+    }
+
+    fn remember(&mut self, id: &Value) -> Result<(), Failure> {
+        let id = id
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or(Failure::Protocol)?;
+        if let Some(existing) = self.id.as_deref() {
+            if existing != id {
+                return Err(Failure::Protocol);
+            }
+        } else {
+            self.id = Some(id.to_owned());
+        }
+        Ok(())
+    }
+
+    // The handshake reserves IDs 1 and 2. Never reuse a live request ID,
+    // including after an interrupt whose response may arrive late.
+    fn next_request(&mut self) -> u64 {
+        self.rpc += 1;
+        self.rpc + 2
+    }
+
+    pub(super) fn reusable(&self) -> bool {
+        !self.desynchronized
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn chat(
+        &mut self,
+        provider: Provider,
+        cwd: &Path,
+        prompt: &str,
+        choice: Choice,
+        read: impl AsyncBufRead + Unpin,
+        write: impl AsyncWrite + Unpin,
+        emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> Result<String, Failure> {
+        choice.validate(provider)?;
+        if self.desynchronized || self.provider.is_some_and(|p| p != provider) {
+            return Err(Failure::Protocol);
+        }
+        if self.id.is_some() && self.native_id().is_none() {
+            self.desynchronized = true;
+            return Err(Failure::ResumeUnavailable);
+        }
+        if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            // An uninitialized child may already have launch-time model
+            // arguments. A later request can choose a different model.
+            self.desynchronized = self.provider.is_none();
+            return Err(Failure::Cancelled);
+        }
+        // Dropping this future on a hard timeout must invalidate the pipes.
+        self.desynchronized = true;
+        let mut wire = Wire::new(provider, read, write, emit, Some(cancel));
+        let result = wire
+            .dispatch(self, cwd, Task::Chat(prompt, choice))
+            .await
+            .and_then(Reply::text);
+        if let Some(frame) = &mut self.idle_frame {
+            *frame = std::mem::take(&mut wire.idle_frame);
+        }
+        self.desynchronized = !wire.synchronized
+            || matches!(
+                result,
+                Err(Failure::Protocol | Failure::TooLarge | Failure::Timeout)
+            );
+        if wire.is_cancelled() {
+            Err(Failure::Cancelled)
+        } else {
+            result
+        }
+    }
+}
 
 pub(super) fn classify(raw: &str) -> Failure {
     let lower = raw.to_ascii_lowercase();
@@ -81,7 +211,7 @@ fn checked(answer: String) -> Result<String, Failure> {
 
 // Codex echoes the prompt inside JSON. A heavily escaped prompt can fit
 // run_assistant but produce a userMessage larger than an answer frame.
-// The only over-limit packets we discard are exact copies of our own input.
+// Only exact copies of our input get this exception on an active turn.
 fn prompt_echo(data: &[u8], prompt: &str) -> bool {
     let Ok(packet) = serde_json::from_slice::<Value>(data) else {
         return false;
@@ -98,26 +228,187 @@ fn prompt_echo(data: &[u8], prompt: &str) -> bool {
         })
 }
 
+// A load can replay an entire escaped prompt in one update. Project only
+// the fields needed to discard it, without materializing arbitrary metadata.
+fn replay_text(data: &[u8], id: &str) -> bool {
+    use serde::Deserialize;
+    use std::borrow::Cow;
+
+    // A notification has no ID field, including an explicit null ID.
+    fn reject_id<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+        Err(serde::de::Error::custom("expected a notification"))
+    }
+
+    #[derive(Deserialize)]
+    struct Notification<'a> {
+        #[serde(rename = "id", default, deserialize_with = "reject_id")]
+        _id: (),
+        method: &'a str,
+        #[serde(borrow)]
+        params: Params<'a>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params<'a> {
+        #[serde(borrow)]
+        session_id: Cow<'a, str>,
+        #[serde(borrow)]
+        update: Update<'a>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Update<'a> {
+        session_update: &'a str,
+        #[serde(borrow)]
+        content: Content<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Content<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        text: Cow<'a, str>,
+    }
+
+    let Ok(packet) = serde_json::from_slice::<Notification>(data) else {
+        return false;
+    };
+    let update = packet.params.update;
+    let len = update.content.text.len();
+    packet.method == "session/update"
+        && packet.params.session_id == id
+        && update.content.kind == "text"
+        && data.len() <= replay_frame_limit(len)
+        && match update.session_update {
+            "user_message_chunk" => len <= MAX_PROMPT_BYTES,
+            "agent_message_chunk" => len <= MAX_ANSWER,
+            _ => false,
+        }
+}
+
 struct Wire<'a, R, W, F> {
+    provider: Provider,
     read: R,
     write: Option<W>,
     emit: F,
     received: usize,
+    replayed: usize,
+    emitted: usize,
+    idle_frame: Vec<u8>,
     streamed: String,
     last_usage: Option<ContextUsage>,
     codex_prompt: Option<&'a str>,
+    cancel: Option<&'a mut oneshot::Receiver<()>>,
+    cancelled: bool,
+    interrupt: Option<Value>,
+    synchronized: bool,
 }
 
 impl<
+        'a,
         R: AsyncBufRead + Unpin,
         W: AsyncWrite + Unpin,
         F: FnMut(AssistantEvent) -> Result<(), Failure>,
-    > Wire<'_, R, W, F>
+    > Wire<'a, R, W, F>
 {
+    fn new(
+        provider: Provider,
+        read: R,
+        write: W,
+        emit: F,
+        cancel: Option<&'a mut oneshot::Receiver<()>>,
+    ) -> Self {
+        Self {
+            provider,
+            read,
+            write: Some(write),
+            emit,
+            received: 0,
+            replayed: 0,
+            emitted: 0,
+            idle_frame: Vec::new(),
+            streamed: String::new(),
+            last_usage: None,
+            codex_prompt: None,
+            cancel,
+            cancelled: false,
+            interrupt: None,
+            synchronized: false,
+        }
+    }
+
+    async fn dispatch(
+        &mut self,
+        session: &mut Session,
+        cwd: &Path,
+        task: Task<'a>,
+    ) -> Result<Reply, Failure> {
+        if session.provider.is_some() {
+            if let Some(frame) = &mut session.idle_frame {
+                let pending = std::mem::take(frame);
+                self.drain_idle(session, pending).await?;
+            }
+        }
+        match self.provider {
+            Provider::Codex => self.codex(session, cwd, task).await,
+            Provider::Claude => match task {
+                Task::Models(_) => self.claude_models().await.map(Reply::Models),
+                Task::Chat(prompt, choice) => {
+                    self.claude(session, prompt, choice).await.map(Reply::Text)
+                }
+            },
+            _ => self.acp(session, self.provider, cwd, task).await,
+        }
+    }
+
+    fn persistent(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    fn is_cancelled(&mut self) -> bool {
+        if !self.cancelled {
+            self.cancelled = self
+                .cancel
+                .as_deref_mut()
+                .is_some_and(|rx| rx.try_recv() != Err(oneshot::error::TryRecvError::Empty));
+        }
+        self.cancelled
+    }
+
+    // Preserve one-shot request numbers for standalone discovery clients.
+    fn rpc_id(&self, session: &mut Session, once: u64) -> u64 {
+        if self.persistent() {
+            session.next_request()
+        } else {
+            once
+        }
+    }
+
+    fn event(&mut self, event: AssistantEvent) -> Result<(), Failure> {
+        if self.is_cancelled() {
+            return Ok(());
+        }
+        // Some providers split a turn across several message items.
+        // Clearing an item buffer must not reset the webview output bound.
+        if let AssistantEvent::Text(text) = &event {
+            self.emitted += text.len();
+            if self.emitted > MAX_ANSWER {
+                return Err(Failure::TooLarge);
+            }
+        }
+        match (self.emit)(event) {
+            Err(Failure::Cancelled) if self.cancel.is_some() => {
+                self.cancelled = true;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     fn usage(&mut self, sample: Option<ContextUsage>) -> Result<(), Failure> {
         if let Some(usage) = sample.filter(|s| Some(*s) != self.last_usage) {
             self.last_usage = Some(usage);
-            (self.emit)(AssistantEvent::Usage(usage))?;
+            self.event(AssistantEvent::Usage(usage))?;
         }
         Ok(())
     }
@@ -131,9 +422,10 @@ impl<
     }
 
     fn delta(&mut self, value: &Value) -> Result<(), Failure> {
-        if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
+        let s = value.as_str().ok_or(Failure::Protocol)?;
+        if !s.is_empty() && !self.is_cancelled() {
             self.append(s)?;
-            (self.emit)(AssistantEvent::Text(s.to_owned()))?;
+            self.event(AssistantEvent::Text(s.to_owned()))?;
         }
         Ok(())
     }
@@ -149,398 +441,205 @@ impl<
         write.flush().await.map_err(|_| Failure::Protocol)
     }
 
+    // A cancellation received during startup or reconfiguration must not
+    // accidentally submit a prompt after the control reply arrives.
+    async fn submit(&mut self, packet: Value) -> Result<(), Failure> {
+        if self.is_cancelled() {
+            self.synchronized = true;
+            return Err(Failure::Cancelled);
+        }
+        self.synchronized = false;
+        self.send(packet).await
+    }
+
+    async fn read_frame(&mut self, data: &mut Vec<u8>, limit: usize) -> Result<(), Failure> {
+        loop {
+            if data.len() >= limit {
+                return Err(Failure::TooLarge);
+            }
+            if self.cancelled {
+                if let Some(packet) = self.interrupt.take() {
+                    self.send(packet).await?;
+                }
+            }
+            // read_until is cancel-safe: retain bytes from a partially read
+            // line, and count those bytes toward the same frame limit.
+            let mut read = (&mut self.read).take((limit + 1 - data.len()) as u64);
+            let bytes =
+                if let Some(cancel) = self.cancel.as_deref_mut().filter(|_| !self.cancelled) {
+                    tokio::select! {
+                        biased;
+                        _ = cancel => {
+                            self.cancelled = true;
+                            continue;
+                        }
+                        result = read.read_until(b'\n', data) => result,
+                    }
+                } else {
+                    read.read_until(b'\n', data).await
+                }
+                .map_err(|_| Failure::Protocol)?;
+            if data.len() > limit {
+                return Err(Failure::TooLarge);
+            }
+            if bytes == 0 || data.last() != Some(&b'\n') {
+                return Err(Failure::Protocol);
+            }
+            return Ok(());
+        }
+    }
+
+    // ACP and Claude notifications need not carry a turn ID. Deny pending
+    // server requests, but never attribute bytes already on the pipe to a
+    // prompt that has not been sent yet. Do not wait for the peer to write.
+    async fn drain_idle(
+        &mut self,
+        session: &mut Session,
+        mut data: Vec<u8>,
+    ) -> Result<(), Failure> {
+        loop {
+            let complete = !self.is_cancelled()
+                && tokio::select! {
+                    biased;
+                    frame = self.read_frame(&mut data, MAX_FRAME) => { frame?; true },
+                    _ = std::future::ready(()) => false,
+                };
+            if !complete {
+                // read_until may have consumed part of a frame. Keep it
+                // even when a rejected selection delays the next read.
+                if !data.is_empty() {
+                    // A fragmented settings update cannot confirm Fast.
+                    session.fast_model = None;
+                    self.idle_frame = data;
+                }
+                if self.is_cancelled() {
+                    self.synchronized = true;
+                    return Err(Failure::Cancelled);
+                }
+                return Ok(());
+            }
+            if let Some(msg) = self.decode(&data).await? {
+                if self.provider == Provider::Codex {
+                    session.observe_codex_settings(&msg);
+                } else if self.provider != Provider::Claude {
+                    if let Some(update) = session.acp_update(&msg) {
+                        session.acp_state_update(update);
+                    }
+                }
+            }
+            data.clear();
+        }
+    }
+
     async fn next(&mut self) -> Result<Value, Failure> {
         // Quotes and backslashes can each double in size, plus the envelope.
         let limit = self
             .codex_prompt
             .map_or(MAX_FRAME, |prompt| MAX_FRAME.max(2 * prompt.len() + 4096));
+        let mut data = std::mem::take(&mut self.idle_frame);
+        loop {
+            let stale = !data.is_empty();
+            self.read_frame(&mut data, if stale { MAX_FRAME } else { limit })
+                .await?;
+            if let Some(msg) = self.decode(&data).await? {
+                if !stale {
+                    return Ok(msg);
+                }
+            }
+            data.clear();
+        }
+    }
+
+    // Only session/load may replay history. All other packets, including
+    // server requests and the response, retain the ordinary wire budget.
+    async fn next_acp_load(&mut self, id: &str) -> Result<Value, Failure> {
         let mut data = Vec::new();
         loop {
             data.clear();
-            let n = (&mut self.read)
-                .take(limit as u64 + 1)
-                .read_until(b'\n', &mut data)
-                .await
-                .map_err(|_| Failure::Protocol)?;
-            if n == 0 {
+            self.read_frame(&mut data, replay_frame_limit(MAX_PROMPT_BYTES))
+                .await?;
+            if replay_text(&data, id) {
+                self.replayed += data.len();
+                if self.replayed > MAX_REPLAY {
+                    return Err(Failure::TooLarge);
+                }
+            } else if let Some(msg) = self.decode(&data).await? {
+                return Ok(msg);
+            }
+        }
+    }
+
+    async fn decode(&mut self, data: &[u8]) -> Result<Option<Value>, Failure> {
+        self.received += data.len();
+        if self.received > MAX_WIRE {
+            return Err(Failure::TooLarge);
+        }
+        if data.len() > MAX_FRAME {
+            if self
+                .codex_prompt
+                .is_some_and(|text| prompt_echo(data, text))
+            {
+                return Ok(None);
+            }
+            return Err(Failure::TooLarge);
+        }
+        // A launcher may print a banner. Ignore it, but fail closed on
+        // malformed JSON rather than lose part of a proposed edit.
+        if data.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Ok(None);
+        }
+        let msg: Value = serde_json::from_slice(data).map_err(|_| Failure::Protocol)?;
+        if msg["type"] == "control_request" {
+            self.deny_claude_control(&msg).await?;
+            return Ok(None);
+        }
+        if let (Some(id), Some(method)) = (msg.get("id"), msg.get("method")) {
+            if !id.is_i64() && !id.is_u64() && !id.as_str().is_some_and(valid_id) {
                 return Err(Failure::Protocol);
             }
-            self.received += n;
-            if n > limit || self.received > MAX_WIRE {
-                return Err(Failure::TooLarge);
-            }
-            if n > MAX_FRAME {
-                if self
-                    .codex_prompt
-                    .is_some_and(|text| prompt_echo(&data, text))
-                {
-                    continue;
+            // Opus grants no editor filesystem, terminal, network or
+            // tool permissions. Edits must pass through preview.
+            let response = match method.as_str().ok_or(Failure::Protocol)? {
+                "session/request_permission" => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
                 }
-                return Err(Failure::TooLarge);
-            }
-            // A launcher may print a banner. Ignore it, but fail closed on
-            // malformed JSON rather than lose part of a proposed edit.
-            if data.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-                continue;
-            }
-            let msg: Value = serde_json::from_slice(&data).map_err(|_| Failure::Protocol)?;
-            if msg.get("id").is_some() {
-                if let Some(method) = msg["method"].as_str() {
-                    // Opus grants no editor filesystem, terminal, network or
-                    // tool permissions. Edits must pass through preview.
-                    let id = &msg["id"];
-                    let response = match method {
-                        "session/request_permission" => {
-                            json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
-                        }
-                        "item/commandExecution/requestApproval"
-                        | "item/fileChange/requestApproval" => {
-                            json!({"id":id,"result":{"decision":"decline"}})
-                        }
-                        "item/permissions/requestApproval" => {
-                            json!({"id":id,"result":{"permissions":{},"scope":"turn"}})
-                        }
-                        _ => {
-                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported client method"}})
-                        }
-                    };
-                    self.send(response).await?;
-                    continue;
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    json!({"id":id,"result":{"decision":"decline"}})
                 }
-                if let Some(error) = msg.get("error").filter(|e| !e.is_null()) {
-                    if error["code"] == -32000 {
-                        return Err(Failure::Auth);
-                    }
-                    return Err(classify(&error.to_string()));
+                "item/permissions/requestApproval" => {
+                    json!({"id":id,"result":{"permissions":{},"scope":"turn"}})
                 }
-            }
-            return Ok(msg);
+                _ => {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported client method"}})
+                }
+            };
+            self.send(response).await?;
+            return Ok(None);
         }
+        Ok(Some(msg))
     }
 
-    async fn expect(&mut self, id: u32) -> Result<Value, Failure> {
-        loop {
-            let mut msg = self.next().await?;
-            if msg["id"] == id {
-                return Ok(msg["result"].take());
-            }
-        }
-    }
-
-    async fn set_acp_option(
-        &mut self,
-        rpc_id: u32,
-        session: &mut Value,
-        kind: &str,
-        value: &str,
-    ) -> Result<(), Failure> {
-        let id = session["sessionId"].as_str().ok_or(Failure::Protocol)?;
-        let Some(control) = models::option(session, kind) else {
-            if kind != "model" {
-                return Err(Failure::Selection);
-            }
-            // Older ACP servers expose only the model extension.
-            self.send(
-                json!({"jsonrpc":"2.0","id":rpc_id,"method":"session/set_model",
-                "params":{"sessionId":id,"modelId":value}}),
-            )
-            .await?;
-            self.expect(rpc_id).await?;
-            session["models"]["currentModelId"] = json!(value);
-            return Ok(());
-        };
-        self.send(
-            json!({"jsonrpc":"2.0","id":rpc_id,"method":"session/set_config_option",
-            "params":{"sessionId":id,"configId":control["id"],"value":value}}),
-        )
-        .await?;
-        let mut result = self.expect(rpc_id).await?;
-        // Model changes can invalidate every other option. Use the new
-        // control set, never the previous model's thinking levels.
-        if !result["configOptions"].is_array() {
-            return Err(Failure::Protocol);
-        }
-        session["configOptions"] = result["configOptions"].take();
-        if !models::option(session, kind).is_some_and(|v| v["currentValue"] == value) {
-            return Err(Failure::Selection);
-        }
-        Ok(())
-    }
-
-    async fn acp(&mut self, cwd: &Path, task: Task<'_>) -> Result<Reply, Failure> {
-        self.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "protocolVersion":1,"clientInfo":{"name":"opus","version":env!("CARGO_PKG_VERSION")},
-            "clientCapabilities":{}
-        }})).await?;
-        if self.expect(1).await?["protocolVersion"] != 1 {
-            return Err(Failure::Protocol);
-        }
-        self.send(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":cwd,"mcpServers":[]}})).await?;
-        let mut session = self.expect(2).await?;
-        let id = session["sessionId"]
-            .as_str()
-            .ok_or(Failure::Protocol)?
-            .to_owned();
-        let mut catalog = Catalog::acp(&session);
-        if let Some(model) = task.model() {
-            if catalog.model(model).is_none() {
-                return Err(Failure::Selection);
-            }
-            if catalog.current_model != model {
-                self.set_acp_option(5, &mut session, "model", model).await?;
-                catalog = Catalog::acp(&session);
-            }
-        }
-        let Task::Chat(prompt, choice) = task else {
-            return Ok(Reply::Models(catalog));
-        };
-        if let Some(effort) = choice.effort {
-            let model = catalog.model(&choice.model).ok_or(Failure::Selection)?;
-            if !model.efforts.iter().any(|e| e.id == effort) {
-                return Err(Failure::Selection);
-            }
-            if model.default_effort.as_ref() != Some(&effort) {
-                self.set_acp_option(6, &mut session, "thought_level", &effort)
-                    .await?;
-            }
-        }
-        let modes = &session["modes"];
-        // When available, prefer plan mode even if the user's last interactive
-        // conversation had automatic approval enabled.
-        if let Some(mode) = modes["availableModes"].as_array().and_then(|ms| {
-            ms.iter()
-                .filter_map(|m| m["id"].as_str())
-                .find(|s| s.eq_ignore_ascii_case("plan"))
-        }) {
-            if modes["currentModeId"] != mode {
-                self.send(json!({"jsonrpc":"2.0","id":4,"method":"session/set_mode","params":{"sessionId":id,"modeId":mode}})).await?;
-                self.expect(4).await?;
-            }
-        }
-        self.send(
-            json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
-                "sessionId":id,"prompt":[{"type":"text","text":prompt}]
-            }}),
-        )
-        .await?;
-        loop {
-            let msg = self.next().await?;
-            if msg["id"] == 3 {
-                return match msg["result"]["stopReason"].as_str() {
-                    Some("end_turn") => {
-                        checked(std::mem::take(&mut self.streamed)).map(Reply::Text)
-                    }
-                    Some("cancelled") => Err(Failure::Cancelled),
-                    Some("max_tokens" | "max_turn_requests") => Err(Failure::Truncated),
-                    _ => Err(Failure::Provider),
-                };
-            }
-            let params = &msg["params"];
-            let update = &params["update"];
-            if msg["method"] != "session/update" || params["sessionId"] != id {
-                continue;
-            }
-            match update["sessionUpdate"].as_str() {
-                Some("usage_update") => self.usage(ContextUsage::acp(update))?,
-                Some("agent_message_chunk") if update["content"]["type"] == "text" => {
-                    self.delta(&update["content"]["text"])?;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    async fn codex_models(&mut self) -> Result<Catalog, Failure> {
-        let mut models = Vec::new();
-        let mut cursor = Value::Null;
-        for _ in 0..8 {
-            self.send(json!({"id":10,"method":"model/list","params":{
-                "cursor":cursor,"includeHidden":false,"limit":100
-            }}))
-            .await?;
-            let mut page = self.expect(10).await?;
-            let items = page["data"].as_array_mut().ok_or(Failure::Protocol)?;
-            models.append(items);
-            cursor = page["nextCursor"].take();
-            if !cursor.is_string() || cursor == "" || models.len() >= 512 {
-                break;
-            }
-        }
-        self.send(json!({"id":11,"method":"config/read","params":{"includeLayers":false}}))
-            .await?;
-        let config = self.expect(11).await?;
-        Ok(Catalog::codex(&models, &config["config"]))
-    }
-
-    async fn codex(&mut self, cwd: &Path, task: Task<'_>) -> Result<Reply, Failure> {
-        self.send(json!({"id":1,"method":"initialize","params":{
-            "clientInfo":{"name":"opus","title":"Opus","version":env!("CARGO_PKG_VERSION")}
-        }}))
-        .await?;
-        self.expect(1).await?;
-        self.send(json!({"method":"initialized","params":{}}))
-            .await?;
-        let Task::Chat(prompt, choice) = task else {
-            return self.codex_models().await.map(Reply::Models);
-        };
-        let mut start = json!({
-            "cwd":cwd,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never",
-            "developerInstructions":"You are a Markdown writing assistant in Opus. Use only the text in the request. Do not use tools or access files. Return your answer directly to the user."
-        });
-        if !choice.model.is_empty() {
-            start["model"] = json!(choice.model);
-        }
-        // Each Opus reply owns an ephemeral thread. An explicit "default"
-        // overrides a CLI-wide Fast preference without writing the config.
-        let tier = choice
-            .fast
-            .map(|on| if on { "priority" } else { "default" });
-        if let Some(tier) = tier {
-            start["serviceTier"] = json!(tier);
-        }
-        self.send(json!({"id":2,"method":"thread/start","params":start}))
-            .await?;
-        let thread = self.expect(2).await?;
-        let id = thread["thread"]["id"].as_str().ok_or(Failure::Protocol)?;
-        let priority = models::is_fast_tier(&thread["serviceTier"]);
-        if choice.fast == Some(true) && !priority {
-            return Err(Failure::FastUnavailable);
-        }
-        let mut params =
-            json!({"threadId":id,"input":[{"type":"text","text":prompt,"text_elements":[]}]});
-        if !choice.model.is_empty() {
-            params["model"] = json!(choice.model);
-        }
-        if let Some(level) = choice.effort {
-            params["effort"] = json!(level);
-        }
-        // If discovery failed, don't invisibly inherit a paid speed tier.
-        if let Some(tier) = tier.or(priority.then_some("default")) {
-            params["serviceTier"] = json!(tier);
-        }
-        self.send(json!({"id":3,"method":"turn/start","params":params}))
-            .await?;
-        let turn = self.expect(3).await?;
-        let turn_id = turn["turn"]["id"].as_str().ok_or(Failure::Protocol)?;
-        let mut final_text = None;
-        // Deltas have an item ID but no phase. Only stream a positively
-        // identified answer. Older CLIs may only classify the completed item.
-        let mut message_id = None;
-        let mut phase = None;
-        loop {
-            let msg = self.next().await?;
-            let p = &msg["params"];
-            if p["threadId"] != id || (!p["turnId"].is_null() && p["turnId"] != turn_id) {
-                continue;
-            }
-            let item = &p["item"];
-            match msg["method"].as_str().unwrap_or("") {
-                "thread/tokenUsage/updated" if p["turnId"] == turn_id => {
-                    self.usage(ContextUsage::codex(&p["tokenUsage"]))?;
-                }
-                "item/started" if item["type"] == "agentMessage" => {
-                    message_id = item["id"].as_str().map(str::to_owned);
-                    phase = item["phase"].as_str().map(str::to_owned);
-                    self.streamed.clear();
-                }
-                "item/agentMessage/delta" => {
-                    if message_id.as_deref().is_some_and(|id| p["itemId"] != id) {
-                        continue;
-                    }
-                    match phase.as_deref() {
-                        Some("commentary") => continue,
-                        Some("final_answer" | "partial_answer") => self.delta(&p["delta"])?,
-                        _ => {
-                            if let Some(text) = p["delta"].as_str() {
-                                self.append(text)?;
-                            }
-                        }
-                    }
-                }
-                "item/completed" if item["type"] == "agentMessage" => {
-                    if message_id.as_deref().is_some_and(|id| item["id"] != id) {
-                        continue;
-                    }
-                    if phase.as_deref() != Some("commentary") && item["phase"] != "commentary" {
-                        let text = item["text"].as_str().unwrap_or(&self.streamed);
-                        if text.len() > MAX_ANSWER {
-                            return Err(Failure::TooLarge);
-                        }
-                        if !matches!(phase.as_deref(), Some("final_answer" | "partial_answer"))
-                            && !text.is_empty()
-                        {
-                            (self.emit)(AssistantEvent::Text(text.to_owned()))?;
-                        }
-                        final_text = Some(text.to_owned());
-                    }
-                    self.streamed.clear();
-                    message_id = None;
-                    phase = None;
-                }
-                "turn/completed" if p["turn"]["id"] == turn_id => {
-                    return match p["turn"]["status"].as_str() {
-                        Some("completed") => checked(
-                            final_text.unwrap_or_else(|| std::mem::take(&mut self.streamed)),
-                        )
-                        .map(Reply::Text),
-                        Some("interrupted") => Err(Failure::Cancelled),
-                        _ => Err(classify(&p["turn"]["error"].to_string())),
-                    };
-                }
-                _ => {}
-            }
-        }
-    }
-
-    async fn claude_models(&mut self) -> Result<Catalog, Failure> {
-        self.send(json!({"type":"control_request","request_id":"opus-init",
-            "request":{"subtype":"initialize","hooks":{}}}))
-            .await?;
-        loop {
-            let message = self.next().await?;
-            let response = &message["response"];
-            if message["type"] == "control_response" && response["request_id"] == "opus-init" {
-                if response["subtype"] != "success" {
-                    return Err(Failure::Provider);
-                }
-                return Ok(Catalog::claude(&response["response"]));
-            }
-        }
-    }
-
-    async fn claude(&mut self, prompt: &str) -> Result<String, Failure> {
-        let mut write = self.write.take().ok_or(Failure::Protocol)?;
-        write
-            .write_all(prompt.as_bytes())
-            .await
-            .map_err(|_| Failure::Protocol)?;
-        // ChildStdin::shutdown alone does not signal EOF on Unix.
-        write.flush().await.map_err(|_| Failure::Protocol)?;
-        drop(write);
-        let mut usage = ClaudeUsage::default();
-        loop {
-            let msg = self.next().await?;
-            self.usage(usage.observe(&msg))?;
-            if msg["type"] == "result" {
-                if msg["is_error"] == true || msg["subtype"] != "success" {
-                    return Err(classify(&msg.to_string()));
-                }
-                if msg["stop_reason"] == "max_tokens" {
-                    return Err(Failure::Truncated);
-                }
-                return checked(
-                    msg["result"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| std::mem::take(&mut self.streamed)),
-                );
-            }
-            let event = &msg["event"];
-            if msg["type"] == "stream_event"
-                && event["type"] == "content_block_delta"
-                && event["delta"]["type"] == "text_delta"
+    fn response(&self, mut msg: Value) -> Result<Value, Failure> {
+        if let Some(error) = msg.get("error").filter(|e| !e.is_null()) {
+            // ACP reserves -32000 for authentication. App Server uses
+            // JSON-RPC's application error range for its own failures.
+            if !matches!(self.provider, Provider::Codex | Provider::Claude)
+                && error["code"] == -32000
             {
-                self.delta(&event["delta"]["text"])?;
+                return Err(Failure::Auth);
+            }
+            return Err(classify(&error.to_string()));
+        }
+        msg.get_mut("result")
+            .map(Value::take)
+            .ok_or(Failure::Protocol)
+    }
+
+    async fn expect(&mut self, id: u64) -> Result<Value, Failure> {
+        loop {
+            let msg = self.next().await?;
+            if msg["id"] == id {
+                return self.response(msg);
             }
         }
     }
@@ -554,24 +653,7 @@ pub(super) async fn run(
     write: impl AsyncWrite + Unpin,
     emit: impl FnMut(AssistantEvent) -> Result<(), Failure>,
 ) -> Result<Reply, Failure> {
-    let mut wire = Wire {
-        read,
-        write: Some(write),
-        emit,
-        received: 0,
-        streamed: String::new(),
-        last_usage: None,
-        codex_prompt: match (provider, &task) {
-            (Provider::Codex, Task::Chat(prompt, _)) => Some(*prompt),
-            _ => None,
-        },
-    };
-    match provider {
-        Provider::Codex => wire.codex(cwd, task).await,
-        Provider::Claude => match task {
-            Task::Models(_) => wire.claude_models().await.map(Reply::Models),
-            Task::Chat(prompt, _) => wire.claude(prompt).await.map(Reply::Text),
-        },
-        _ => wire.acp(cwd, task).await,
-    }
+    Wire::new(provider, read, write, emit, None)
+        .dispatch(&mut Session::default(), cwd, task)
+        .await
 }

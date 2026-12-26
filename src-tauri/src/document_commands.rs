@@ -304,11 +304,13 @@ fn assert_workspace_anchored(
     anchor: &SharedWorkspaceAnchor,
     root: &Path,
 ) -> Result<(), CommandError> {
-    let anchored = anchor.lock().expect("workspace anchor poisoned");
-    let matches = anchored
+    let matches = anchor
+        .lock()
+        .expect("workspace anchor poisoned")
         .as_ref()
         .is_some_and(|anchored| anchored.as_path() == root);
-    if !matches {
+    // The opened folder may since have been replaced by a symlink.
+    if !matches || workspace::canonical_root(root).map_err(map_workspace_error)? != root {
         return Err(CommandError {
             code: "permission_denied".into(),
             message: "path is outside the open workspace".into(),
@@ -359,16 +361,26 @@ pub fn list_directory_impl(
     relative: PathBuf,
 ) -> Result<Vec<DirectoryEntry>, CommandError> {
     assert_workspace_anchored(anchor, &root)?;
-    workspace::list_directory(&root, &relative).map_err(map_workspace_error)
+    let entries = workspace::list_directory(&root, &relative).map_err(map_workspace_error)?;
+    assert_workspace_anchored(anchor, &root)?;
+    Ok(entries)
 }
 
 #[tauri::command]
-pub fn list_directory(
-    anchor: tauri::State<'_, SharedWorkspaceAnchor>,
+pub async fn list_directory(
+    app: tauri::AppHandle,
     root: PathBuf,
     relative: PathBuf,
 ) -> Result<Vec<DirectoryEntry>, CommandError> {
-    list_directory_impl(&anchor, root, relative)
+    // The file tree and its hover counts can encounter large directories.
+    tauri::async_runtime::spawn_blocking(move || {
+        list_directory_impl(&app.state::<SharedWorkspaceAnchor>(), root, relative)
+    })
+    .await
+    .map_err(|_| CommandError {
+        code: "io".into(),
+        message: "无法读取文件夹".into(),
+    })?
 }
 
 pub fn list_reference_files_impl(
@@ -398,6 +410,71 @@ pub fn read_reference_impl(
     Ok(file.text)
 }
 
+/// A hover may inspect a prefix of a large note, without hashing, decoding or
+/// transferring the rest of the file. Full assistant references are unchanged.
+pub fn read_reference_preview_impl(
+    anchor: &SharedWorkspaceAnchor,
+    root: &Path,
+    relative: &str,
+) -> Result<String, CommandError> {
+    use std::io::Read;
+
+    const LIMIT: usize = 8 * 1024;
+    assert_workspace_anchored(anchor, root)?;
+    let path = workspace::reference_path(root, relative).map_err(map_workspace_error)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let io_error = |error: std::io::Error| CommandError {
+        code: match error.kind() {
+            std::io::ErrorKind::NotFound => "not_found",
+            std::io::ErrorKind::PermissionDenied => "permission_denied",
+            _ => "io",
+        }
+        .into(),
+        message: "Reference preview failed".into(),
+    };
+    let mut file = options.open(&path).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() {
+        return Err(map_workspace_error(WorkspaceError::OutsideRoot { path }));
+    }
+    let mut bytes = [0; LIMIT];
+    let prefix = &mut bytes[..meta.len().min(LIMIT as u64) as usize];
+    file.read_exact(prefix).map_err(io_error)?;
+
+    // Recheck every component and the open handle before returning any text.
+    assert_workspace_anchored(anchor, root)?;
+    if workspace::reference_path(root, relative).map_err(map_workspace_error)? != path
+        || document_io::identity_token(&file, &path).map_err(map_error)?
+            != document_io::identity_token(&options.open(&path).map_err(io_error)?, &path)
+                .map_err(map_error)?
+    {
+        return Err(map_workspace_error(WorkspaceError::OutsideRoot { path }));
+    }
+    let text = match std::str::from_utf8(prefix) {
+        // Only a sequence interrupted by our byte limit may be dropped.
+        Err(error) if meta.len() > LIMIT as u64 && error.error_len().is_none() => {
+            std::str::from_utf8(&prefix[..error.valid_up_to()])
+        }
+        result => result,
+    }
+    .map_err(|_| CommandError {
+        code: "invalid_utf8".into(),
+        message: "Reference preview is not valid UTF-8".into(),
+    })?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+}
+
 #[tauri::command]
 pub async fn list_reference_files(
     app: tauri::AppHandle,
@@ -418,9 +495,15 @@ pub async fn read_reference(
     app: tauri::AppHandle,
     root: PathBuf,
     relative: String,
+    preview: Option<bool>,
 ) -> Result<String, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        read_reference_impl(&app.state::<SharedWorkspaceAnchor>(), &root, &relative)
+        let anchor = app.state::<SharedWorkspaceAnchor>();
+        if preview.unwrap_or(false) {
+            read_reference_preview_impl(&anchor, &root, &relative)
+        } else {
+            read_reference_impl(&anchor, &root, &relative)
+        }
     })
     .await
     .map_err(|_| CommandError {
@@ -464,6 +547,24 @@ pub(crate) fn cancel_workspace_search(
     search_id: String,
 ) {
     search.cancel(&search_id);
+}
+
+pub fn create_directory_impl(
+    anchor: &SharedWorkspaceAnchor,
+    root: PathBuf,
+    relative: PathBuf,
+) -> Result<DirectoryEntry, CommandError> {
+    assert_workspace_anchored(anchor, &root)?;
+    workspace::create_directory(&root, &relative).map_err(map_workspace_error)
+}
+
+#[tauri::command]
+pub fn create_directory(
+    anchor: tauri::State<'_, SharedWorkspaceAnchor>,
+    root: PathBuf,
+    relative: PathBuf,
+) -> Result<DirectoryEntry, CommandError> {
+    create_directory_impl(&anchor, root, relative)
 }
 
 pub fn create_markdown_file_impl(

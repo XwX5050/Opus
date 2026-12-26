@@ -7,11 +7,14 @@
 // test runner accepts the explicit path regardless of the file name, so no
 // package.json script is needed.
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertAssistantArchive,
+  assertSidebar,
   draftFilePath,
   isDedicatedTestDataDirectory,
   normalizePathForComparison,
@@ -104,6 +107,62 @@ test("phase timeout outlives the runner deadline", () => {
     "phase timeout must leave room for native startup before the runner clock",
   );
   assert.ok(RUNNER_TIMEOUT_MS >= 90_000);
+});
+
+test("sidebar checks the created folder, empty note and canonical bookmark on disk", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opus-native-e2e-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, "Notes");
+  const note = path.join(root, "Alpha.md");
+  await mkdir(folder);
+  await writeFile(note, "");
+  const bookmark = await realpath(note);
+  await assertSidebar(root, bookmark);
+  await assert.rejects(assertSidebar(root, folder), /bookmark/);
+  await writeFile(note, "unexpected");
+  await assert.rejects(assertSidebar(root, bookmark), /empty note/);
+  await rm(folder, { recursive: true });
+  await writeFile(folder, "");
+  await assert.rejects(assertSidebar(root, bookmark), /folder/);
+});
+
+test("assistant relaunch verifies exact chat bindings and excludes stopped turns", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "opus-native-e2e-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const root = path.join(home, ".opus-test-chat");
+  await mkdir(root);
+  const turn = (question, answer, status = "done") => ({ question, answer, status });
+  const selected = { id: "selected", provider: "codex", turns: [
+    turn("OPUS-QUESTION /fixture-style", "新段落", "applied"),
+    turn("OPUS-RECALL", "OPUS-CONTINUED"),
+    turn("OPUS-RECALL", "OPUS-CONTINUED"),
+  ] };
+  const fresh = { id: "fresh", provider: "codex", turns: [turn("OPUS-RECALL", "OPUS-EMPTY")] };
+  const writeHistory = (...chats) => writeFile(path.join(root, "history.json"), JSON.stringify(chats));
+  const bind = async (chat, override) => {
+    const key = createHash("sha256").update(chat.id).digest("hex");
+    const native_id = override ?? `00000000-0000-4000-8000-${key.slice(0, 12)}`;
+    await writeFile(path.join(root, `link-${key}.json`), JSON.stringify({ provider: "codex", native_id }));
+    return native_id;
+  };
+  await writeHistory(selected, fresh);
+  await bind(selected);
+  const wrongThread = await bind(fresh);
+  const ids = await assertAssistantArchive(home);
+  assert.deepEqual(ids, ["selected", "fresh"]);
+  await assert.rejects(assertAssistantArchive(home, ids), /exact completed turns/);
+  selected.turns.push(turn("OPUS-AFTER-RESTART", "OPUS-RESUMED"));
+  await writeHistory(selected, fresh);
+  assert.deepEqual(await assertAssistantArchive(home, ids), ids);
+  await writeHistory(fresh, selected);
+  await assert.rejects(assertAssistantArchive(home, ids), /selection changed/);
+  await writeHistory(selected, fresh);
+  await bind(selected, wrongThread);
+  await assert.rejects(assertAssistantArchive(home, ids), /native assistant thread/);
+  await bind(selected);
+  selected.turns.splice(2, 0, turn("OPUS-WAIT", "OPUS-PARTIAL", "stopped"));
+  await writeHistory(selected, fresh);
+  await assert.rejects(assertAssistantArchive(home, ids), /stopped turn/);
 });
 
 test("draftFilePath resolves the real draft id to its store file", () => {

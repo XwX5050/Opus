@@ -2,7 +2,9 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { describe, expect, it, vi } from "vitest";
-import { applyChange, captureContext, compareText, makePrompt, proposal, selectionPreview, type Context } from "./content";
+import {
+  applyChange, captureContext, compareText, makePrompt, makeReferencePrompt, proposal, selectionPreview, type Context,
+} from "./content";
 import { normalizeAssistantPreferences } from "./types";
 
 const note = "第一段\n**还在写**\n不发出去的注释";
@@ -28,7 +30,7 @@ describe("assistant context", () => {
   });
   it("passes only the live selection, preserves Markdown, and keeps internal offsets out of prompts", () => {
     const selected = capture();
-    const prompt = makePrompt("把语气改得更自然", selected, [], []);
+    const prompt = makePrompt("把语气改得更自然", selected);
     expect(selected.text).toBe("**还在写**");
     expect(prompt).toContain("**还在写**");
     expect(prompt).not.toContain("不发出去");
@@ -38,40 +40,48 @@ describe("assistant context", () => {
     expect(capture("document").text).toBe(note);
   });
   it("makes detached chat truly independent of the file and refuses implicit truncation", () => {
-    const prompt = makePrompt("hi", capture("none"), [], []);
+    const prompt = makePrompt("hi", capture("none"));
     expect(prompt).not.toContain("文章.md");
     expect(prompt).not.toContain("还在写");
     const huge = EditorState.create({ doc: "x".repeat(1000000), selection: { anchor: 50, head: 57 } });
     expect(() => captureContext(huge, "document", "large.md", false)).toThrow(/选/);
     expect(captureContext(huge, "auto", "large.md", false).text).toBe("xxxxxxx");
   });
-  it("limits history, does not resend old attachments, and keeps the latest turns", () => {
-    const prompt = makePrompt("继续", capture(), [{ name: "附件.md", text: "引用材料" }],
-      Array.from({ length: 24 }, (_, i) => ({ question: "Q-" + i, answer: "Answer-" + i })));
-    expect(prompt).toContain("引用材料");
-    expect(prompt).toContain("Answer-23");
-    expect(prompt).not.toContain("Answer-0");
+  it("sends only the current request and sources while scoping edits and skills to this turn", () => {
+    const offers = [{ id: 1, path: "附件.md", excerpt: true, text: "尚未授权读取的材料" }];
+    const prompt = makePrompt("继续", capture(), offers);
+    expect(JSON.parse(prompt.split("\n").at(-1)!)).toEqual({
+      用户请求: "继续",
+      正文: { 文件名: "文章.md", 范围: "当前选区", 内容: "**还在写**" },
+      引用: [{ id: 1, path: "附件.md", 范围: "片段" }],
+    });
+    expect(prompt).toContain("之前的回答、改稿和附件");
+    expect(prompt).toContain("不沿用之前的技能");
+    expect(prompt).toContain("只以本轮正文为修改依据");
+    expect(prompt).toContain("不调用工具");
   });
   it("preserves complete notes and references above the former 64K cutoff", () => {
     const text = "中文段落🌊\n".repeat(14_000) + "结尾";
     const ctx = captureContext(EditorState.create({ doc: text }), "document", "正文.md", false);
     const refs = [{ name: "很长的参考.md", text }, { name: "English.md", text: "a".repeat(80_000) }];
-    const prompt = makePrompt("对比", ctx, refs, []);
+    const prompt = makePrompt("对比", ctx);
     const body = JSON.parse(prompt.split("\n").at(-1)!);
     expect(body.正文.内容 === text).toBe(true);
-    expect(body.引用).toEqual(refs);
+    const pages = makeReferencePrompt(refs, []);
+    expect(JSON.parse(pages.split("\n").at(-1)!).引用).toEqual(refs);
+    expect(new TextEncoder().encode(pages).length).toBeLessThanOrEqual(768 * 1024);
     expect(new TextEncoder().encode(prompt).length).toBeLessThanOrEqual(768 * 1024);
   });
   it("accounts for the final UTF-8 envelope, escaping and the question before starting a turn", () => {
-    const ctx = capture("none");
     const promptFor = (text: string, question = "Q") =>
-      makePrompt(question, ctx, [{ name: "ref.md", text }], []);
-    const budget = 768 * 1024 - new TextEncoder().encode(promptFor("")).length;
+      makePrompt(question, captureContext(EditorState.create({ doc: text }), "document", "doc.md", false));
+    // An empty document would omit the replacement instructions.
+    const budget = 768 * 1024 - new TextEncoder().encode(promptFor("a")).length + 1;
     const exact = "a".repeat(budget);
     expect(() => promptFor(exact)).not.toThrow();
-    expect(() => promptFor(exact, "Q!")).toThrow(/引用/);
-    expect(() => promptFor("中".repeat(Math.ceil((budget + 1) / 3)))).toThrow(/引用/);
-    expect(() => promptFor("\u0001".repeat(Math.ceil((budget + 1) / 6)))).toThrow(/引用/);
+    expect(() => promptFor(exact, "Q!")).toThrow(/正文/);
+    expect(() => promptFor("中".repeat(Math.ceil((budget + 1) / 3)))).toThrow(/正文/);
+    expect(() => promptFor("\u0001".repeat(Math.ceil((budget + 1) / 6)))).toThrow(/正文/);
   });
   it("treats translated content as a read-only source", () => {
     const context = captureContext(state, "auto", "a.md", true);

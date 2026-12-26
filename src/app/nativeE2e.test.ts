@@ -27,7 +27,7 @@ const tab = (overrides: Partial<DocumentSnapshot>): DocumentSnapshot => ({
 
 describe("nativeE2e scenario names", () => {
   it("accepts exactly the scenarios the runner implements", () => {
-    for (const scenario of ["smoke", "edit-save", "external-change", "recovery", "presentation", "assistant"]) {
+    for (const scenario of ["smoke", "edit-save", "external-change", "recovery", "presentation", "assistant", "sidebar"]) {
       expect(isNativeE2eScenario(scenario)).toBe(true);
     }
   });

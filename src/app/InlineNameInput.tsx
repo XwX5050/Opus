@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * Shared inline name editor: an unstyled text input that focuses and selects
@@ -21,11 +21,13 @@ export default function InlineNameInput({
   defaultValue?: string;
   ariaLabel?: string;
   commitOnBlur?: boolean;
-  onCommit: (value: string) => void;
+  /** An async commit can report an error and resolve false to allow retry. */
+  onCommit: (value: string) => void | Promise<boolean>;
   onCancel: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const settledRef = useRef(false);
+  const [pending, setPending] = useState(false);
   // Focus and select once on mount only. A ref callback would get a new
   // identity every render, so a background tree update would re-select the
   // text and the user's next keystroke would wipe it.
@@ -36,7 +38,16 @@ export default function InlineNameInput({
   const commit = (value: string) => {
     if (settledRef.current) return;
     settledRef.current = true;
-    onCommit(value);
+    const result = onCommit(value);
+    if (!result) return;
+    setPending(true);
+    const retry = () => {
+      settledRef.current = false;
+      setPending(false);
+    };
+    void result.then((saved) => {
+      if (!saved) retry();
+    }, retry);
   };
   const cancel = () => {
     if (settledRef.current) return;
@@ -48,9 +59,12 @@ export default function InlineNameInput({
       type="text"
       aria-label={ariaLabel}
       defaultValue={defaultValue}
+      readOnly={pending}
       ref={inputRef}
       onBlur={commitOnBlur ? (event) => commit(event.currentTarget.value) : undefined}
       onKeyDown={(event) => {
+        // WebKit can clear isComposing before the IME confirmation keyup.
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") {
           event.preventDefault();
           commit(event.currentTarget.value);

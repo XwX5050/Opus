@@ -1,6 +1,6 @@
 //! Only the latest context snapshot crosses IPC. Provider billing totals
 //! can cover multiple requests or models and are deliberately excluded.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -11,6 +11,23 @@ pub struct ContextUsage {
     used_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_window: Option<u64>,
+}
+
+// Live providers occasionally omit or misreport the window. A stored Opus
+// snapshot must already be normalized and safe to send back to JavaScript.
+impl<'de> Deserialize<'de> for ContextUsage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Snapshot {
+            used_tokens: u64,
+            context_window: Option<u64>,
+        }
+        let snapshot = Snapshot::deserialize(deserializer)?;
+        Self::new(snapshot.used_tokens, snapshot.context_window)
+            .filter(|usage| usage.context_window == snapshot.context_window)
+            .ok_or_else(|| serde::de::Error::custom("invalid context usage"))
+    }
 }
 
 impl ContextUsage {

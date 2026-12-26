@@ -1,4 +1,4 @@
-import { contextUsage, normalizeAssistantPreferences, type ContextUsage, type ModelCatalog } from "../assistant/types";
+import { contextUsage, normalizeAssistantPreferences, type ContextUsage, type ModelCatalog, type SavedChat } from "../assistant/types";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -21,12 +21,20 @@ import {
 import {
   normalizeOutlinePreferences,
   normalizeSidebarPreferences,
+  normalizeWorkspaceFolders,
 } from "./types";
+import { normalizeBookmarks } from "../workspace/bookmarks";
 
 type OpenDto = { path: string; text: string; has_utf8_bom: boolean; newline: OpenedFile["newline"]; modified_unix_ms: number; version: string };
 type SaveDto = { path: string; modified_unix_ms: number; version: string };
 type WorkspaceRootDto = { path: string; title: string };
-type DirectoryEntryDto = { name: string; path: string; is_directory: boolean };
+type DirectoryEntryDto = {
+  name: string;
+  path: string;
+  is_directory: boolean;
+  modified_unix_ms?: number | null;
+  created_unix_ms?: number | null;
+};
 type WorkspaceSearchDto = {
   matches: { path: string; line: number; column: number; preview_column?: number; text: string; match_length: number }[];
   truncated: boolean;
@@ -50,7 +58,13 @@ function failure(error: unknown): DocumentPortError {
 const opened = (dto: OpenDto): OpenedFile => ({ path: dto.path, text: dto.text, hasUtf8Bom: dto.has_utf8_bom, newline: dto.newline, modifiedUnixMs: dto.modified_unix_ms, version: dto.version });
 const saved = (dto: SaveDto): SavedFile => ({ path: dto.path, modifiedUnixMs: dto.modified_unix_ms, version: dto.version });
 const workspaceRoot = (dto: WorkspaceRootDto): WorkspaceRoot => ({ path: dto.path, title: dto.title });
-const directoryEntry = (dto: DirectoryEntryDto): DirectoryEntry => ({ name: dto.name, path: dto.path, isDirectory: dto.is_directory });
+const directoryEntry = (dto: DirectoryEntryDto): DirectoryEntry => ({
+  name: dto.name,
+  path: dto.path,
+  isDirectory: dto.is_directory,
+  ...(dto.modified_unix_ms != null ? { modifiedUnixMs: dto.modified_unix_ms } : {}),
+  ...(dto.created_unix_ms != null ? { createdUnixMs: dto.created_unix_ms } : {}),
+});
 let searchSequence = 0;
 let assistantSequence = 0;
 
@@ -142,6 +156,12 @@ const parseSession = (value: unknown): PersistedSession | null => {
     activePath: typeof record.activePath === "string" ? record.activePath : null,
     workspacePath:
       typeof record.workspacePath === "string" ? record.workspacePath : null,
+    ...(record.workspaceFolders !== undefined
+      ? { workspaceFolders: normalizeWorkspaceFolders(record.workspaceFolders) }
+      : {}),
+    ...(record.bookmarks !== undefined
+      ? { bookmarks: normalizeBookmarks(record.bookmarks) }
+      : {}),
     // Theme/editor preferences are optional (sessions predate them); invalid
     // stored values are normalized to defaults by the theme module.
     ...(record.theme !== undefined
@@ -309,6 +329,13 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
   // in discrete steps rather than keystroke bursts, so the extra write is
   // cheap. API keys are no longer part of the session at all: they go
   // straight to the OS credential store (see migrateLegacyTranslationKeys).
+  // Do not let an older transcript write finish after a delete or a newer turn.
+  let chatWrites: Promise<void> | undefined;
+  let chatWriteFailed = false;
+  const releases = new Set<Promise<void>>();
+  const flushChats = async () => {
+    await Promise.allSettled([chatWrites, ...releases]);
+  };
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSession: PersistedSession | null = null;
   // Translation settings of the last successful store write; a differing
@@ -393,6 +420,7 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     }
     const session = pendingSession;
     pendingSession = null;
+    await flushChats();
     if (session === null) return;
     try {
       const store = await sessionStore();
@@ -486,8 +514,12 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     async listReferenceFiles(root) {
       try { return await invoke<ReferenceFiles>("list_reference_files", { root }); } catch (error) { throw failure(error); }
     },
-    async readReference(root, relative) {
-      try { return await invoke<string>("read_reference", { root, relative }); } catch (error) { throw failure(error); }
+    async readReference(root, relative, options) {
+      try {
+        return await invoke<string>("read_reference", {
+          root, relative, ...(options?.preview ? { preview: true } : {}),
+        });
+      } catch (error) { throw failure(error); }
     },
     async searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult> {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -511,6 +543,9 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
     },
     async createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry> {
       try { return directoryEntry(await invoke<DirectoryEntryDto>("create_markdown_file", { root, relative })); } catch (error) { throw failure(error); }
+    },
+    async createDirectory(root: string, relative: string): Promise<DirectoryEntry> {
+      try { return directoryEntry(await invoke<DirectoryEntryDto>("create_directory", { root, relative })); } catch (error) { throw failure(error); }
     },
     async renameEntry(root: string, from: string, toName: string): Promise<DirectoryEntry> {
       try { return directoryEntry(await invoke<DirectoryEntryDto>("rename_entry", { root, from, toName })); } catch (error) { throw failure(error); }
@@ -538,8 +573,33 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
         runId, provider, ...(model && { model }),
       }));
     },
-    async runAssistant({ provider, model, effort, fast, skillIds, prompt, signal, onDelta, onUsage }) {
+    async loadAssistantHistory() {
+      await flushChats();
+      return invoke<SavedChat[]>("load_assistant_history");
+    },
+    saveAssistantHistory(chats) {
+      const write = (chatWrites ?? Promise.resolve()).then(() => invoke<void>("save_assistant_history", { chats }));
+      chatWrites = write.then(() => { chatWriteFailed = false; }, () => { chatWriteFailed = true; });
+      return write;
+    },
+    async releaseAssistant(conversationId) {
+      // Dispatch cancellation immediately, but do not let relaunch overtake
+      // an in-flight removal of a native session binding.
+      const release = invoke<void>("release_assistant", { conversationId });
+      releases.add(release);
+      try { await release; } finally { releases.delete(release); }
+    },
+    async runAssistant({ conversationId, referenceFollowup, provider, model, effort, fast, skillIds, prompt, signal, onDelta, onUsage, onRestored }) {
+      // A cold CLI may have to recover from the local transcript. Never
+      // read the snapshot from one turn before a pending or failed write.
+      if (chatWrites) await chatWrites;
+      if (chatWriteFailed) throw "storage";
       let active = true;
+      let restored = false;
+      const reportRecovery = () => {
+        if (!restored && !signal.aborted) onRestored?.();
+        restored = true;
+      };
       let last: ContextUsage | undefined;
       const publish = (value: unknown) => {
         if (!active || signal.aborted || !onUsage) return;
@@ -549,21 +609,24 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
         onUsage(sample);
       };
       try {
-        type Result = string | { text: string; usage?: ContextUsage | null };
+        type Result = string | { text: string; usage?: ContextUsage | null; restored?: boolean };
         const result = await assistantCall(signal, runId => invoke<Result>("run_assistant", {
-          runId, provider, prompt,
+          runId, conversationId, provider, prompt,
+          ...(referenceFollowup && { referenceFollowup }),
           ...(skillIds?.length && { skillIds }),
           ...(model && { selection: {
             model, ...(effort && { effort }),
             ...(provider === "codex" && typeof fast === "boolean" && { fast }),
           } }),
-          onDelta: new Channel<string | ContextUsage>(event => {
+          onDelta: new Channel<string | ContextUsage | { restored: true }>(event => {
             if (!active || signal.aborted) return;
             if (typeof event === "string") onDelta(event);
+            else if (event && typeof event === "object" && "restored" in event && event.restored === true) reportRecovery();
             else publish(event);
           }),
         }));
         if (typeof result === "string") return result;
+        if (result.restored === true) reportRecovery();
         publish(result.usage);
         return result.text;
       } finally {
@@ -706,7 +769,8 @@ export function createTauriDocumentPort(onError: DocumentPortErrorHandler = () =
       } catch (error) { throw failure(error); }
     },
     async saveSession(session: PersistedSession): Promise<void> {
-      pendingSession = session;
+      // Hold the submitted snapshot while the trailing-edge timer is pending.
+      pendingSession = structuredClone(session);
       if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
       const settings = session.translationSettings ?? null;
       if (!sameTranslationSettings(settings, lastFlushedTranslationSettings)) {

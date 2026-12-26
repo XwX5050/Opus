@@ -1,0 +1,140 @@
+/* The field and both result lines share a text edge. Leave the list
+   scrollable when the disclosure is expanded or the window is short. */
+dialog.file-switcher-dialog {
+  --switcher-font: calc(var(--font-ui-size) + var(--space-0-5));
+  --switcher-edge: color-mix(in srgb, var(--divider) 65%, transparent);
+  --switcher-ink: color-mix(in srgb, var(--text-primary) 90%, var(--surface));
+  width: min(700px, calc(100% - 2 * var(--space-4)));
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(76vh, 680px);
+  max-height: min(76dvh, 680px);
+  border-radius: calc(var(--radius-large) + var(--radius-medium));
+  border-color: var(--switcher-edge);
+  background: color-mix(in srgb, var(--surface) 88%, var(--surface-panel));
+  color: var(--switcher-ink);
+}
+
+dialog.file-switcher-dialog::backdrop {
+  background: color-mix(in srgb, var(--backdrop) 45%, transparent);
+}
+
+.file-switcher-dialog .file-switcher-input-row,
+.file-switcher-dialog .file-switcher-input-row:focus-within {
+  min-height: 64px;
+  padding: var(--space-2) var(--space-5);
+  border-bottom-color: var(--switcher-edge);
+}
+
+.file-switcher-dialog .file-switcher-input-row input[type="text"] {
+  -webkit-appearance: none;
+  appearance: none;
+  color: inherit;
+  font-size: var(--switcher-font);
+  line-height: 1.5;
+}
+
+.file-switcher-dialog input::placeholder {
+  color: color-mix(in srgb, var(--text-muted) 60%, var(--surface));
+  opacity: 1;
+}
+
+.file-switcher-dialog .file-switcher-input-row input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  display: none;
+}
+
+.file-switcher-dialog .file-switcher-list,
+.file-switcher-dialog .file-switcher-menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: var(--space-3);
+}
+
+.file-switcher-dialog .file-switcher-option,
+.file-switcher-dialog .file-switcher-menu button {
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  color: var(--switcher-ink);
+  font-size: var(--switcher-font);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.file-switcher-dialog .file-switcher-menu button {
+  border: none;
+  background: transparent;
+}
+
+.file-switcher-dialog .file-switcher-option[aria-selected="true"],
+.file-switcher-dialog .file-switcher-menu button:focus,
+.file-switcher-dialog .file-switcher-menu button:hover {
+  background: color-mix(in srgb, var(--surface-active) 86%, var(--surface));
+  outline: none;
+}
+
+.file-switcher-dialog .file-switcher-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: var(--space-0-5);
+  min-height: 56px;
+}
+
+.file-switcher-dialog .file-switcher-option-name {
+  color: var(--switcher-ink);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+/* Ellipsize the leading folders so the nearest parent stays visible. */
+.file-switcher-dialog .file-switcher-option-dir {
+  direction: rtl;
+  line-height: 16px;
+  text-align: left;
+}
+
+.file-switcher-dialog .file-switcher-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-inline: var(--space-5);
+}
+
+.file-switcher-dialog .file-switcher-footer {
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  min-height: 32px;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  color: var(--text-secondary);
+  font-size: var(--font-ui-size-small);
+  line-height: 16px;
+}
+
+.file-switcher-dialog .file-switcher-footer:empty {
+  display: none;
+}
+
+.file-switcher-dialog .file-switcher-shortcut,
+.file-switcher-dialog .file-switcher-shortcut kbd {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.file-switcher-dialog .file-switcher-shortcut kbd {
+  font-weight: 650;
+}
+
+.file-switcher-dialog button.file-switcher-shortcut:hover {
+  color: var(--text-primary);
+  background: transparent;
+}

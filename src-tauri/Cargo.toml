@@ -34,6 +34,7 @@ tauri-build = { version = "2.6.3", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 log = "0.4"
 tauri = { version = "2.11.3", features = ["protocol-asset"] }
@@ -100,7 +101,7 @@ objc2-web-kit = { version = "0.3.2", features = ["std", "objc2-core-foundation",
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
 # Credential Manager (windows-sys 0.60, already locked in the tree).
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 

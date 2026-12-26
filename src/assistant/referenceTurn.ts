@@ -1,24 +1,27 @@
 import { isReferencePath } from "../document/referencePath";
-import { makePrompt, PromptError, type Context, type Reference, type ReferenceLink, type ReferenceOffer } from "./content";
+import {
+  makePrompt, makeReferencePrompt, PromptError, type Context, type Reference, type ReferenceLink, type ReferenceOffer,
+} from "./content";
 import type { AssistantRequest } from "./types";
 
 interface Input {
   question: string;
   context: Context;
-  history: readonly { question: string; answer: string }[];
   files: readonly ReferenceLink[];
 }
 
-export function prepareTurn(input: Input) {
-  const { question, context, history, files } = input;
+export function prepareTurn({ question, context, files }: Input) {
   if (files.length > 4 || files.some(file => !isReferencePath(file.path))) {
     throw new PromptError("引用已失效，请重新选择工作区中的笔记。");
   }
-  return { ...input, first: makePrompt(question, context, [], history, offers(files, new Map())) };
+  return { files, first: makePrompt(question, context, offers(files, new Map())) };
 }
 
 const marker = "OPUS_READ";
 const PAGE_SIZE = 32 * 1024;
+// Each continuation now carries only the new pages. Bound the number of
+// automatic requests independently of the per-message byte limit.
+const MAX_READ_ROUNDS = 128;
 interface Pages { parts: string[]; seen: Set<number> }
 
 function paginate(text: string): Pages {
@@ -115,25 +118,28 @@ function visibleDeltas(show: (s: string) => void) {
 
 export async function runReferenceTurn(
   input: ReturnType<typeof prepareTurn>,
-  options: Omit<AssistantRequest, "prompt">,
+  options: Omit<AssistantRequest, "prompt" | "referenceFollowup">,
   run: (request: AssistantRequest) => Promise<string>,
   read: (path: string) => Promise<string>,
   onRead: () => void,
 ) {
-  const { question, context, history, files, first } = input;
-  const { signal, onDelta } = options;
+  const { files, first } = input;
+  const { skillIds, ...continuation } = options;
+  const { signal, onDelta } = continuation;
   signal.throwIfAborted();
-  const ask = (prompt: string) => run({ ...options, prompt, onDelta: visibleDeltas(onDelta) });
   const cache = new Map<number, Pages>();
-  const references: Reference[] = [];
   let prompt = first;
-  for (;;) {
-    const answer = await ask(prompt);
+  for (let round = 0; ; round++) {
+    const answer = await run({
+      ...continuation, ...(round === 0 ? skillIds && { skillIds } : { referenceFollowup: true }),
+      prompt, onDelta: visibleDeltas(onDelta),
+    });
     signal.throwIfAborted();
     const requested = requestedFiles(answer, files);
     if (!requested) return answer;
+    if (round >= MAX_READ_ROUNDS) throw new PromptError("本轮引用读取次数已达上限，请选择需要的片段后重试。");
     onRead();
-    const previous = references.length;
+    const references: Reference[] = [];
     for (const [id, page] of requested) {
       signal.throwIfAborted();
       const file = files[id - 1];
@@ -153,9 +159,7 @@ export async function runReferenceTurn(
         text: saved.parts[number - 1], ...(saved.parts.length > 1 && { page: number, pages: saved.parts.length }),
       });
     }
-    // Require new information on every round. Keep earlier pages for
-    // cross-file reasoning, subject to the same full-prompt byte budget.
-    if (references.length === previous) throw "referenceRequest";
-    prompt = makePrompt(question, context, references, history, offers(files, cache));
+    if (!references.length) throw "referenceRequest";
+    prompt = makeReferencePrompt(references, offers(files, cache));
   }
 }

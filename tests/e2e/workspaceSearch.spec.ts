@@ -8,6 +8,18 @@ const seed = async (page: Page, fixture: E2eFixtureSpec) => {
   await page.goto("/");
 };
 
+const seedWorkspace = (page: Page, files: E2eFixtureSpec["files"], activePath: string | null = null) =>
+  seed(page, {
+    files,
+    workspace: { path: "/docs", title: "docs" },
+    session: { recent: [], openPaths: activePath ? [activePath] : [], activePath, workspacePath: "/docs" },
+  });
+
+const sidebarFor = (page: Page) =>
+  page.getByRole("complementary", { name: "侧栏", exact: true });
+const searchButton = (page: Page) =>
+  sidebarFor(page).getByRole("button", { name: "搜索", exact: true });
+
 test("shows the single-column welcome screen, limits recent items, and opens a recent file", async ({
   page,
 }) => {
@@ -146,12 +158,10 @@ test("keeps the 44px activity rail and adapts the welcome layout at three widths
 
 
 test("shows the highlighted match in a long Unicode line inside the sidebar", async ({ page }) => {
-  await seed(page, {
-    files: [{ path: "/docs/long.md", text: "词".repeat(5000) + "🌿Hello" + "尾".repeat(200) }],
-    workspace: { path: "/docs", title: "docs" },
-    session: { recent: [], openPaths: [], activePath: null, workspacePath: "/docs" },
-  });
-  await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "搜索" }).click();
+  await seedWorkspace(page, [
+    { path: "/docs/long.md", text: "词".repeat(5000) + "🌿Hello" + "尾".repeat(200) },
+  ]);
+  await searchButton(page).click();
   await page.getByRole("combobox", { name: "工作区全文搜索" }).fill("hello");
   const hit = page.getByRole("option").locator(".workspace-search-hit");
   await expect(hit).toHaveText("Hello");
@@ -168,34 +178,80 @@ test("shows the highlighted match in a long Unicode line inside the sidebar", as
   await expect(page.locator(".tab-dirty")).toHaveCount(0);
 });
 
-test("switches workspace views and opens or creates files from the native file dialog", async ({
+test("opens the quick switcher directly without changing search, bookmarks or a collapsed sidebar", async ({
   page,
 }) => {
-  await seed(page, {
-    files: [
-      { path: "/docs/alpha.md", text: "Hello world\n" },
-      { path: "/docs/drafts/gamma.md", text: "Draft\n" },
-    ],
-    workspace: { path: "/docs", title: "docs" },
-    session: {
-      recent: [],
-      openPaths: ["/docs/alpha.md"],
-      activePath: "/docs/alpha.md",
-      workspacePath: "/docs",
-    },
-  });
+  await seedWorkspace(page, [{ path: "/docs/alpha.md", text: "Hello world\n" }]);
+  const actions = page.getByRole("navigation", { name: "活动栏" }).getByRole("button");
+  await expect(actions).toHaveCount(2);
+  const quickSwitch = actions.first();
+  await expect(quickSwitch).toHaveAccessibleName("打开快速切换");
+  await expect(quickSwitch).not.toHaveAttribute("aria-pressed");
+  await expect(quickSwitch).toHaveAttribute("aria-haspopup", "dialog");
+  await expect(actions.last()).toHaveAccessibleName("AI 助手");
+
+  const dialog = page.getByRole("dialog", { name: "快速切换" });
+  const openAndDismiss = async () => {
+    await quickSwitch.click();
+    await expect(dialog.getByRole("combobox", { name: "切换或创建文件" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  };
+  const sidebar = sidebarFor(page);
+  await searchButton(page).click();
+  const search = sidebar.getByRole("combobox", { name: "工作区全文搜索" });
+  await search.fill("world");
+  const result = sidebar.getByRole("option", { name: /Hello world/ });
+  await expect(result).toBeVisible();
+  await openAndDismiss();
+  await expect(searchButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(search).toHaveValue("world");
+  await expect(result).toBeVisible();
+
+  const bookmarks = sidebar.getByRole("button", { name: "书签", exact: true });
+  await bookmarks.click();
+  await openAndDismiss();
+  await expect(bookmarks).toHaveAttribute("aria-pressed", "true");
+
+  const header = page.locator(".app-header");
+  await header.getByRole("button", { name: "收起侧栏" }).click();
+  const collapsed = page.locator(".sidebar-rail");
+  await expect(collapsed).toHaveCSS("width", "0px");
+  await quickSwitch.click();
+  await expect(dialog.getByRole("combobox", { name: "切换或创建文件" })).toBeFocused();
+  await expect(collapsed).toHaveAttribute("data-collapsed", "true");
+  await dialog.getByRole("option", { name: /alpha\.md/ }).click();
+  await expect(page.getByRole("tab", { name: "alpha.md" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog).toHaveCount(0);
+  await expect(collapsed).toHaveCSS("width", "0px");
+
+  await header.getByRole("button", { name: "展开侧栏" }).click();
+  await expect(sidebar.getByRole("button", { name: "文件列表" })).toHaveAttribute("aria-pressed", "true");
+  await expect(sidebar.getByRole("tree", { name: "工作区文件" })).toBeVisible();
+});
+
+test("switches workspace views and opens or creates files from the quick switcher", async ({
+  page,
+}) => {
+  await seedWorkspace(page, [
+    { path: "/docs/alpha.md", text: "Hello world\n" },
+    { path: "/docs/drafts/gamma.md", text: "Draft\n" },
+  ]);
 
   const rail = page.getByRole("navigation", { name: "活动栏" });
   await expect(
     page.locator(".app-header").getByRole("button", { name: "收起侧栏" }),
   ).toBeVisible();
-  await expect(rail.getByRole("button", { name: "文件" })).toBeVisible();
-  await expect(rail.getByRole("button", { name: "搜索" })).toBeVisible();
+  const quickSwitch = rail.getByRole("button", { name: "打开快速切换" });
+  const sidebar = sidebarFor(page);
+  const files = sidebar.getByRole("button", { name: "文件列表" });
+  await expect(files).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".file-tree-file-icon")).toHaveCount(0);
 
-  await rail.getByRole("button", { name: "搜索" }).click();
-  const sidebar = page.getByRole("complementary", { name: "侧栏" });
-  await expect(sidebar.getByRole("heading", { name: "搜索" })).toBeVisible();
+  await searchButton(page).click();
+  await expect(searchButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(files).toHaveAttribute("aria-pressed", "false");
+  await expect(sidebar.getByRole("heading", { name: "搜索" })).toHaveCount(0);
   const search = sidebar.getByRole("combobox", { name: "工作区全文搜索" });
   await expect(search).toBeFocused();
   await expect(sidebar.getByRole("tree")).toHaveCount(0);
@@ -205,15 +261,18 @@ test("switches workspace views and opens or creates files from the native file d
     "aria-selected",
     "true",
   );
-  await rail.getByRole("button", { name: "搜索" }).click();
+  await files.click();
   await expect(sidebar.getByRole("tree", { name: "工作区文件" })).toBeVisible();
 
-  await rail.getByRole("button", { name: "文件" }).click();
-  const dialog = page.getByRole("dialog", { name: "文件" });
+  await quickSwitch.click();
+  const dialog = page.getByRole("dialog", { name: "快速切换" });
   await expect(dialog).toBeVisible();
   const switcher = dialog.getByRole("combobox", { name: "切换或创建文件" });
   await expect(switcher).toBeFocused();
-  await expect(dialog.getByRole("option", { name: /drafts\/gamma\.md/ })).toBeVisible();
+  const draft = dialog.getByRole("option", { name: "docs/drafts/gamma.md" });
+  await expect(draft.locator(".file-switcher-option-name")).toHaveText("gamma");
+  await expect(draft.locator(".file-switcher-option-dir")).toHaveText("drafts");
+  await expect(draft).toHaveAttribute("title", "docs/drafts/gamma.md");
   await switcher.fill("drafts/gamma");
   await switcher.press("Enter");
   await expect(page.getByRole("tab", { name: "gamma.md" })).toHaveAttribute(
@@ -221,49 +280,113 @@ test("switches workspace views and opens or creates files from the native file d
     "true",
   );
 
-  await rail.getByRole("button", { name: "文件" }).click();
-  const creator = page
-    .getByRole("dialog", { name: "文件" })
-    .getByRole("combobox", { name: "切换或创建文件" });
-  await creator.fill("drafts/new-e2e");
-  await creator.press("Shift+Enter");
+  await quickSwitch.click();
+  await switcher.fill("drafts/new-e2e");
+  await expect(dialog.getByRole("option", { name: "创建 docs/drafts/new-e2e.md" })).toBeVisible();
+  await switcher.press("Shift+Enter");
   await expect(page.getByRole("tab", { name: "new-e2e.md" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(page.getByRole("dialog", { name: "文件" })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   const createdText = await page.evaluate(async () => {
     const file = await window.__E2E_PORT__!.openPath("/docs/drafts/new-e2e.md");
     return file.text;
   });
   expect(createdText).toBe("");
 
-  await rail.getByRole("button", { name: "文件" }).click();
-  await expect(page.getByRole("dialog", { name: "文件" })).toBeVisible();
+  await quickSwitch.click();
+  await expect(dialog).toBeVisible();
   await page.mouse.click(4, 4);
-  await expect(page.getByRole("dialog", { name: "文件" })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+});
+
+test("distinguishes identical names by a smaller directory line and dismisses on the backdrop", async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 520 });
+  await seedWorkspace(page, [
+    { path: "/docs/课程/复习/核对报告.md", text: "Current" },
+    { path: "/docs/测试/核对报告.md", text: "Other" },
+  ], "/docs/课程/复习/核对报告.md");
+  const launch = page.getByRole("button", { name: "打开快速切换" });
+  await launch.click();
+  const dialog = page.getByRole("dialog", { name: "快速切换" });
+  const field = dialog.getByRole("combobox");
+  await expect(dialog.locator(".file-switcher-input-row button")).toHaveCount(0);
+  await field.fill("核对报告");
+  await expect(dialog.locator(".file-switcher-input-row button")).toHaveCount(0);
+  await expect(field).toHaveAttribute("type", "text");
+  for (const folder of ["课程/复习", "测试"]) {
+    const option = dialog.getByRole("option", { name: "docs/" + folder + "/核对报告.md" });
+    const name = option.locator(".file-switcher-option-name");
+    const dir = option.locator(".file-switcher-option-dir");
+    await expect(name).toHaveText("核对报告");
+    await expect(dir).toHaveText(folder);
+    const line = (element: HTMLElement | SVGElement) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x, top: rect.top, bottom: rect.bottom, size: parseFloat(getComputedStyle(element).fontSize) };
+    };
+    const [title, path] = await Promise.all([name.evaluate(line), dir.evaluate(line)]);
+    expect(path.x).toBeCloseTo(title.x);
+    expect(path.top).toBeGreaterThanOrEqual(title.bottom);
+    expect(path.size).toBeLessThan(title.size);
+  }
+  await field.click();
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(4, 220);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".cm-content")).toContainText("Current");
+});
+
+test("navigates the quick switcher menu by keyboard and returns to the same option", async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 520 });
+  await seedWorkspace(page, [
+    { path: "/docs/current.md", text: "Current" },
+    { path: "/docs/drafts/中文记录.markdown", text: "Draft" },
+  ], "/docs/current.md");
+  await page.getByRole("button", { name: "打开快速切换" }).click();
+  const dialog = page.getByRole("dialog", { name: "快速切换" });
+  const input = dialog.getByRole("combobox", { name: "切换或创建文件" });
+  const draft = dialog.getByRole("option", { name: "docs/drafts/中文记录.markdown" });
+  await input.fill("中文记录");
+  await expect(draft).toHaveAttribute("aria-selected", "true");
+  await expect(draft.locator(".file-switcher-option-name")).toHaveText("中文记录");
+  await expect(draft.locator(".file-switcher-option-dir")).toHaveText("drafts");
+  await expect(draft.locator("mark")).toHaveText("中文记录");
+  const menu = dialog.getByRole("menu", { name: "搜索菜单" });
+  await input.press("ArrowLeft");
+  await input.press("ArrowRight");
+  await expect(menu).toBeHidden();
+  await input.press("ArrowRight");
+  await expect(menu.getByRole("menuitem", { name: "在新标签页中打开" })).toBeFocused();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "在文件夹中显示" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("中文记录");
+  await expect(draft).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("button", { name: "清空搜索" })).toHaveCount(0);
+  await input.clear();
+  await expect(input).toHaveValue("");
+  await expect(input).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "关闭快速切换" })).toHaveCount(0);
+  await input.press("ArrowDown");
+  await expect(draft).toHaveAttribute("aria-selected", "true");
+  await input.press("ControlOrMeta+Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "中文记录.markdown" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "current.md" })).toBeVisible();
 });
 
 test("uses one pill-shaped search field without a nested form outline", async ({
   page,
 }) => {
-  await seed(page, {
-    files: [{ path: "/docs/alpha.md", text: "Hello world\n" }],
-    workspace: { path: "/docs", title: "docs" },
-    session: {
-      recent: [],
-      openPaths: ["/docs/alpha.md"],
-      activePath: "/docs/alpha.md",
-      workspacePath: "/docs",
-    },
-  });
+  await seedWorkspace(page, [{ path: "/docs/alpha.md", text: "Hello world\n" }], "/docs/alpha.md");
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "light";
   });
-  await page
-    .getByRole("navigation", { name: "活动栏" })
-    .getByRole("button", { name: "搜索" })
-    .click();
+  await searchButton(page).click();
 
   const form = page.locator(".workspace-search-dedicated .workspace-search-form");
   const search = page.getByRole("combobox", { name: "工作区全文搜索" });

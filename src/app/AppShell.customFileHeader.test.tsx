@@ -107,8 +107,10 @@ describe("AppShell custom file header", () => {
       within(titlebar()).getByRole("button", { name: "收起侧栏" }),
     ).toBeVisible();
     expect(settingsButton()).toBeVisible();
-    expect(railButton("文件")).toBeVisible();
-    expect(railButton("搜索")).toBeVisible();
+    expect(railButton("打开快速切换")).toBeVisible();
+    expect(railButton("AI 助手")).toBeVisible();
+    expect(within(activityRail()).queryByRole("button", { name: "文件" })).not.toBeInTheDocument();
+    expect(within(activityRail()).queryByRole("button", { name: "搜索" })).not.toBeInTheDocument();
     expect(
       within(activityRail()).queryByRole("button", { name: "收起侧栏" }),
     ).not.toBeInTheDocument();
@@ -133,7 +135,7 @@ describe("AppShell custom file header", () => {
     ]);
   });
 
-  it("opens the settings dialog from the activity rail on Windows", async () => {
+  it("opens the settings dialog from the sidebar on Windows", async () => {
     const user = userEvent.setup();
     renderWindowsHeader(
       new MemoryDocumentPort(new Map([["/notes/a.md", file("/notes/a.md")]])),
@@ -146,7 +148,7 @@ describe("AppShell custom file header", () => {
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeVisible();
   });
 
-  it("opens settings from the activity rail in the empty state", async () => {
+  it("opens settings from the sidebar in the empty state", async () => {
     const user = userEvent.setup();
     renderLinuxHeader(new MemoryDocumentPort(new Map()));
 
@@ -236,7 +238,7 @@ describe("AppShell custom file header", () => {
     expect(items[0]).toHaveFocus();
   });
 
-  it("opens settings from the activity rail and restores focus on close", async () => {
+  it("opens settings from the sidebar and restores focus on close", async () => {
     const user = userEvent.setup();
     renderLinuxHeader(
       new MemoryDocumentPort(new Map([["/notes/a.md", file("/notes/a.md")]])),
@@ -277,9 +279,26 @@ describe("AppShell custom file header", () => {
 
     fireEvent.keyDown(window, { key: "O", ctrlKey: true, shiftKey: true });
 
-    expect(
-      await screen.findByRole("complementary", { name: "侧栏" }),
-    ).toBeVisible();
+    const sidebar = within(await screen.findByRole("complementary", { name: "侧栏" }));
+    await waitFor(() =>
+      expect(sidebar.getByRole("button", { name: "切换文件夹" })).toHaveAttribute("title", "/ws"),
+    );
+    expect(sidebar.getByRole("button", { name: "文件列表", pressed: true })).toBeVisible();
+  });
+
+  it("blocks file shortcuts while the quick switcher is open without a workspace", async () => {
+    const user = userEvent.setup();
+    renderLinuxHeader(new MemoryDocumentPort(new Map()));
+    await user.click(railButton("打开快速切换"));
+    const dialog = await screen.findByRole("dialog", { name: "快速切换" });
+    expect(within(dialog).getByRole("combobox", { name: "切换或创建文件" })).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "快速切换" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(await screen.findByRole("tab", { name: /未命名/ })).toBeVisible();
   });
 
   it("binds Ctrl+W to closing the active tab", async () => {

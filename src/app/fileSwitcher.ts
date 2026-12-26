@@ -1,68 +1,130 @@
-import type { DocumentPort } from "../document/DocumentPort";
+import { normalizePathKey } from "../document/documentReducer";
+import type { WorkspaceRoot } from "../document/DocumentPort";
+import { isReferencePath, workspacePrefix } from "../document/referencePath";
+import type { PathPlatform } from "../document/types";
+import { isBookmarkPath } from "../workspace/bookmarks";
 
-export const collectWorkspaceFiles = async (
-  port: DocumentPort,
-  root: string,
-  limit = 1000,
-  cancelled: () => boolean = () => false,
-): Promise<string[]> => {
-  const files: string[] = [];
-  const pending = [""];
-  const visited = new Set<string>();
-  while (pending.length > 0 && files.length < limit && !cancelled()) {
-    const relative = pending.shift()!;
-    if (visited.has(relative)) continue;
-    visited.add(relative);
-    const entries = await port.listDirectory(root, relative);
-    for (const entry of entries) {
-      if (entry.isDirectory) {
-        pending.push(relative ? `${relative}/${entry.name}` : entry.name);
-      } else {
-        files.push(entry.path);
-        if (files.length === limit) break;
-      }
+const MARKDOWN = /\.(?:md|markdown)$/i;
+const RESULT_LIMIT = 50;
+const fold = (value: string) => value.normalize("NFC").toLowerCase();
+
+export const normalizeNewMarkdownPath = (query: string): string | null => {
+  const name = query.trim().replaceAll("\\", "/");
+  const relative = MARKDOWN.test(name) ? name : `${name}.md`;
+  if (!isReferencePath(relative) || relative.split("/").some(part => part !== part.trim())) {
+    return null;
+  }
+  return relative;
+};
+
+interface SwitcherFile {
+  readonly kind: "open";
+  readonly path: string;
+  readonly relative: string | null;
+  readonly label: string;
+  readonly search: string;
+}
+
+export type SwitcherOption =
+  | SwitcherFile
+  | { readonly kind: "create"; readonly relative: string; readonly label: string };
+
+const folderLabel = (workspace: WorkspaceRoot) => workspace.title.replace(/[\\/]+$/, "") + "/";
+
+/** Open and recent files keep their order and original spelling on case-insensitive volumes. */
+export function indexSwitcherFiles(
+  workspace: WorkspaceRoot | null,
+  additional: readonly string[],
+  inventory: readonly string[],
+  platform: PathPlatform,
+): SwitcherFile[] {
+  const seen = new Set<string>();
+  const files: SwitcherFile[] = [];
+  const separator = platform === "windows" ? "\\" : "/";
+  const prefix = workspace && workspacePrefix(workspace.path, platform);
+  const title = workspace && folderLabel(workspace);
+  const add = (path: string, relative: string | null) => {
+    // Inventory paths already have canonical separators and validated components.
+    // Avoid re-normalizing the entire absolute path for every entry.
+    const search = fold(relative ?? path.replaceAll("\\", "/"));
+    const key = relative === null ? normalizePathKey(path, platform)
+      : platform === "linux" ? relative
+      : platform === "windows" ? relative.toLowerCase() : search;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const label = title && relative ? title + relative : path;
+    files.push({ kind: "open", path, relative, label, search });
+  };
+  for (const path of additional) {
+    const display = platform === "windows" ? path.replaceAll("\\", "/") : path;
+    if (!isBookmarkPath(path) || !/[^/\\]\.(md|markdown)$/i.test(path)) continue;
+    const key = normalizePathKey(path, platform);
+    // Count components after normalization so differences in case, Unicode
+    // composition and Windows device prefixes never truncate the original name.
+    const relative = prefix && key.startsWith(prefix)
+      ? display.split("/").slice(-key.slice(prefix.length).split(separator).length).join("/")
+      : null;
+    add(path, relative);
+  }
+  if (workspace) {
+    const root = workspace.path.replace(platform === "windows" ? /[\\/]+$/ : /\/+$/, "");
+    for (const relative of inventory) {
+      if (!isReferencePath(relative)) continue;
+      const path = root + separator + (platform === "windows" ? relative.replaceAll("/", "\\") : relative);
+      add(path, relative);
     }
   }
   return files;
-};
-
-export const normalizeNewMarkdownPath = (query: string): string | null => {
-  const normalized = query.trim().replaceAll("\\", "/");
-  if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) {
-    return null;
-  }
-  const segments = normalized.split("/");
-  if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
-    return null;
-  }
-  const name = segments.at(-1)!;
-  segments[segments.length - 1] = /\.(md|markdown)$/i.test(name)
-    ? name
-    : `${name}.md`;
-  return segments.join("/");
-};
-
-export interface DisplayPath {
-  readonly dir: string;
-  readonly name: string;
 }
 
-/**
- * Splits a workspace-relative path into the parent directory and the file
- * name so the quick switcher can emphasize the name and mute the rest.
- */
-export const splitDisplayPath = (relative: string): DisplayPath => {
-  const trimmed = relative.replace(/[\\/]+$/, "");
-  const separator = Math.max(
-    trimmed.lastIndexOf("/"),
-    trimmed.lastIndexOf("\\"),
-  );
-  if (separator < 0) return { dir: "", name: trimmed };
-  return {
-    dir: trimmed.slice(0, separator),
-    name: trimmed.slice(separator + 1),
-  };
-};
+export function switcherOptions(
+  files: readonly SwitcherFile[],
+  query: string,
+  workspace: WorkspaceRoot | null,
+  canCreate = true,
+): SwitcherOption[] {
+  const search = query.trim().replaceAll("\\", "/");
+  const options: SwitcherOption[] = [];
+  const prefix = workspace && folderLabel(workspace);
+  const slash = search.indexOf("/");
+  const qualified = prefix && slash > 0 && fold(search.slice(0, slash + 1)) === fold(prefix);
+  const name = qualified ? search.slice(slash + 1) : search;
+  const folded = fold(name);
+  const relative = workspace && normalizeNewMarkdownPath(name);
+  const target = relative && fold(relative);
+  const alternative = target && !MARKDOWN.test(name) ? target.slice(0, -3) + ".markdown" : null;
+  let exists = false;
+  for (const file of files) {
+    if (qualified && !file.relative) continue;
+    const exact = file.relative && (file.search === target || file.search === alternative);
+    if (exact && (!exists || file.relative === relative)) {
+      exists = true;
+      // An exact path remains reachable even after the first 50 partial matches.
+      options.unshift(file);
+      if (options.length > RESULT_LIMIT) options.pop();
+    } else if (options.length < RESULT_LIMIT && file.search.includes(folded)) {
+      options.push(file);
+    }
+    if (options.length === RESULT_LIMIT && (!target || options[0].relative === relative)) break;
+  }
+  if (canCreate && relative && prefix && !exists) {
+    options.push({ kind: "create", relative, label: `创建 ${prefix}${relative}` });
+  }
+  return options;
+}
+
+export function visibleSwitcherPath(option: SwitcherOption, workspace: WorkspaceRoot | null) {
+  const path = option.kind === "open" ? option.relative ?? option.path : option.relative;
+  // Workspace paths always use slashes. A backslash may be a literal character
+  // in an external POSIX filename, so only split it on Windows paths.
+  const windows = option.relative === null && !path.startsWith("/");
+  const slash = Math.max(path.lastIndexOf("/"), windows ? path.lastIndexOf("\\") : -1);
+  const file = path.slice(slash + 1).replace(MARKDOWN, "");
+  const name = option.kind === "create" ? `创建 ${file}` : file;
+  if (slash < 0) return { name, dir: workspace?.title || "/" };
+  const atRoot = slash === 0 || (windows && path[slash - 1] === ":");
+  return { name, dir: path.slice(0, atRoot ? slash + 1 : slash) };
+}
 
 export interface HighlightSegment {
   readonly text: string;
@@ -115,21 +177,8 @@ export interface SwitcherShortcut {
   readonly label: string;
 }
 
-/**
- * Footer hints follow the same platform split as the rest of the shell:
- * macOS keeps glyph keycaps, Windows/Linux spell the keys out.
- */
-export const quickSwitcherShortcuts = (
-  isMac: boolean,
-): ReadonlyArray<SwitcherShortcut> =>
-  isMac
-    ? [
-        { key: "↵", label: "打开" },
-        { key: "⇧↵", label: "创建" },
-        { key: "esc", label: "关闭" },
-      ]
-    : [
-        { key: "Enter", label: "打开" },
-        { key: "Shift+Enter", label: "创建" },
-        { key: "Esc", label: "关闭" },
-      ];
+export const quickSwitcherShortcuts = (isMac: boolean): ReadonlyArray<SwitcherShortcut> => [
+  { key: isMac ? "⌘ ↵" : "Ctrl+Enter", label: "在新标签页中打开" },
+  { key: isMac ? "shift ↵" : "Shift+Enter", label: "创建" },
+  { key: "→", label: "搜索菜单" },
+];

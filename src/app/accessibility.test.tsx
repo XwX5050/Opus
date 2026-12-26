@@ -24,7 +24,7 @@ const replaceEditorText = (text: string) => {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
 };
 
-// Settings stay in the expanded sidebar. Only file and search live on the rail.
+// The quick switcher and assistant stay available even with the sidebar collapsed.
 const activityRail = () =>
   screen.getByRole("navigation", { name: "活动栏" });
 const sidebarSettingsButton = () =>
@@ -61,7 +61,7 @@ describe("accessibility: roles and names", () => {
     }
   });
 
-  it("places file and search actions in the activity rail and the explorer toggle in the titlebar", async () => {
+  it("keeps the quick switcher and assistant on the rail and the sidebar toggle in the titlebar", async () => {
     const user = userEvent.setup();
     const port = new MemoryDocumentPort(
       new Map([["/notes/a.md", file("/notes/a.md")]]),
@@ -71,8 +71,13 @@ describe("accessibility: roles and names", () => {
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
 
     const rail = activityRail();
-    expect(within(rail).getByRole("button", { name: "文件" })).toBeVisible();
-    expect(within(rail).getByRole("button", { name: "搜索" })).toBeVisible();
+    const quickSwitch = within(rail).getByRole("button", { name: "打开快速切换" });
+    expect(quickSwitch).toBeVisible();
+    expect(quickSwitch).not.toHaveAttribute("aria-pressed");
+    expect(quickSwitch).toHaveAttribute("aria-haspopup", "dialog");
+    expect(quickSwitch).toHaveAttribute("aria-expanded", "false");
+    expect(within(rail).getByRole("button", { name: "AI 助手" })).toBeVisible();
+    expect(within(rail).queryByRole("button", { name: /^(文件|文件列表|搜索|书签)$/ })).not.toBeInTheDocument();
     expect(within(rail).queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
     expect(within(rail).queryByRole("button", { name: "收起侧栏" })).not.toBeInTheDocument();
     const titlebar = screen.getByRole("banner", { name: "应用标题栏" });
@@ -96,30 +101,55 @@ describe("accessibility: roles and names", () => {
     expect(activityRail()).toHaveAttribute("data-sidebar-collapsed", "true");
   });
 
-  it("marks only the visible activity and restores search when clicked from a collapsed rail", async () => {
+  it("marks only the selected sidebar view and always expands to the file list", async () => {
     const user = userEvent.setup();
     render(<AppShell port={new MemoryDocumentPort(new Map(), {
       workspace: { path: "/notes", title: "notes" },
     })} />);
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
-    const files = within(activityRail()).getByRole("button", { name: "文件" });
-    const search = within(activityRail()).getByRole("button", { name: "搜索" });
-    expect(files).toHaveAttribute("aria-pressed", "true");
-    expect(search).toHaveAttribute("aria-pressed", "false");
+    const sidebar = within(screen.getByRole("complementary", { name: "侧栏" }));
+    const files = sidebar.getByRole("button", { name: "文件列表", pressed: true });
+    const search = sidebar.getByRole("button", { name: "搜索", pressed: false });
+    const bookmarks = sidebar.getByRole("button", { name: "书签", pressed: false });
+
     await user.click(search);
     expect(files).toHaveAttribute("aria-pressed", "false");
     expect(search).toHaveAttribute("aria-pressed", "true");
+    expect(bookmarks).toHaveAttribute("aria-pressed", "false");
+    expect(sidebar.getByRole("combobox", { name: "工作区全文搜索" })).toHaveFocus();
+
+    await user.click(bookmarks);
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(search).toHaveAttribute("aria-pressed", "false");
+    expect(bookmarks).toHaveAttribute("aria-pressed", "true");
+    expect(sidebar.queryByRole("combobox", { name: "工作区全文搜索" })).not.toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "收起侧栏" }));
-    expect(files).toHaveAttribute("aria-pressed", "false");
-    expect(search).toHaveAttribute("aria-pressed", "false");
-    await user.click(search);
-    expect(search).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("combobox", { name: "工作区全文搜索" })).toHaveFocus();
-    await user.click(files);
+    expect(screen.queryByRole("complementary", { name: "侧栏" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     expect(files).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("tree")).toBeVisible();
-    await user.click(files);
-    expect(screen.getByRole("dialog", { name: "文件" })).toBeVisible();
+    expect(search).toHaveAttribute("aria-pressed", "false");
+    expect(bookmarks).toHaveAttribute("aria-pressed", "false");
+    expect(await sidebar.findByRole("tree", { name: "工作区文件" })).toBeVisible();
+  });
+
+  it("opens and dismisses the folder switcher by keyboard without changing workspaces", async () => {
+    const user = userEvent.setup();
+    render(<AppShell port={new MemoryDocumentPort(
+      new Map([["/notes/a.md", file("/notes/a.md")]]),
+      { workspace: { path: "/notes", title: "notes" } },
+    )} />);
+    await user.click(screen.getByRole("button", { name: "打开文件夹" }));
+    const switcher = await screen.findByRole("button", { name: "切换文件夹" });
+    switcher.focus();
+    await user.keyboard("{Enter}");
+    const menu = await screen.findByRole("menu", { name: "切换文件夹" });
+    expect(within(menu).getByRole("menuitem", { name: "关闭文件夹" })).toBeEnabled();
+    expect(within(menu).getByRole("menuitemradio", { checked: true })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(switcher).toHaveFocus();
+    expect(screen.getByRole("treeitem", { name: "a.md" })).toBeVisible();
   });
 
   it("exposes tabs with names, selection state and a labelled panel", async () => {
@@ -677,6 +707,7 @@ describe("accessibility: stylesheet guarantees", () => {
   });
 
   it("keeps the titlebar fixed while the body and sidebar fill the viewport", () => {
+    const workspaceCss = readFileSync("src/workspace/workspaceSidebar.css", "utf8");
     expect(appCss).toMatch(
       /\.app-shell\s*\{[^}]*height:\s*100vh;[^}]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/s,
     );
@@ -685,10 +716,12 @@ describe("accessibility: stylesheet guarantees", () => {
     );
     expect(appCss).toMatch(/\.app-body\s*\{[^}]*overflow:\s*hidden;/s);
     expect(appCss).toMatch(/\.sidebar\s*\{[^}]*height:\s*100%;/s);
-    // The explorer sections scroll inside a dedicated wrapper while the
-    // sidebar itself clips.
+    // The file list scrolls separately from the navigation and settings.
     expect(appCss).toMatch(/\.sidebar\s*\{[^}]*overflow:\s*hidden;/s);
-    expect(appCss).toMatch(/\.sidebar-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
+    expect(appCss).toMatch(/\.file-tree\s*\{[^}]*overflow-y:\s*auto;/s);
+    expect(workspaceCss).toMatch(/\.workspace-nav\s*\{[^}]*flex:\s*none;/s);
+    expect(workspaceCss).toMatch(/\.workspace-pane\s*\{[^}]*min-height:\s*0;/s);
+    expect(workspaceCss).toMatch(/\.workspace-pane\[hidden\]\s*\{[^}]*display:\s*none;/s);
   });
 
   it("keeps a fixed 44px activity rail outside the collapsing sidebar", () => {
@@ -922,15 +955,18 @@ describe("accessibility: stylesheet guarantees", () => {
     );
   });
 
-  it("uses neutral surface selection without a purple border on explorer and outline rows", () => {
+  it("marks the active file with a dot while the outline keeps its neutral selection surface", () => {
     const fileSidebarCss = readFileSync("src/workspace/fileSidebar.css", "utf8");
     const outlinePanelCss = readFileSync("src/editor/outlinePanel.css", "utf8");
 
-    expect(appCss).toMatch(
+    expect(appCss).not.toMatch(
       /\.file-tree-row\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);/s,
     );
     expect(fileSidebarCss).toMatch(
-      /\.file-sidebar \.file-tree-row\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--surface-active\);/s,
+      /\.file-sidebar \.file-tree-row\[aria-selected="true"\]\s*\{[^}]*background:\s*transparent;/s,
+    );
+    expect(fileSidebarCss).toMatch(
+      /\.file-sidebar \.file-tree-row\[aria-selected="true"\] \.file-tree-file-spacer::before\s*\{[^}]*border-radius:\s*50%;/s,
     );
     expect(fileSidebarCss).not.toMatch(/box-shadow:\s*inset/);
     expect(fileSidebarCss).not.toMatch(/var\(--accent-soft\)/);

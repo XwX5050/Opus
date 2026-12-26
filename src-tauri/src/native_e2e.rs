@@ -43,8 +43,9 @@ pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
 
 const MAX_PHASE_LENGTH: usize = 64;
 
-const SCENARIOS: [&str; 6] = [
+const SCENARIOS: [&str; 7] = [
     "assistant",
+    "sidebar",
     "smoke",
     "edit-save",
     "external-change",
@@ -512,136 +513,8 @@ pub fn native_e2e_audience(window: tauri::WebviewWindow, step: u8) -> Result<(),
         .map_err(|err| err.to_string())
 }
 
-/// Stdio peer for the isolated assistant scenario. Accepts fixture-only
-/// selection and reference pages, never launches a tool or reads a user path.
-pub fn assistant_fixture() {
-    use serde_json::json;
-    use std::io::BufRead;
-    if std::env::var(ENV_SCENARIO).as_deref() != Ok("assistant") {
-        return;
-    }
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        let Ok(packet) = serde_json::from_str::<Value>(&line) else {
-            return;
-        };
-        match packet["method"].as_str() {
-            Some("initialize") => println!("{}", json!({"id":1,"result":{}})),
-            Some("initialized") => continue,
-            Some("model/list") => {
-                println!(
-                    "{}",
-                    json!({"id":10,"result":{"data":[
-                        {"model":"first","displayName":"First","isDefault":true,"defaultReasoningEffort":"medium",
-                          "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]},
-                        {"model":"second","displayName":"Second","defaultReasoningEffort":"low",
-                          "serviceTiers":[{"id":"priority","name":"Fast"}],
-                          "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}
-                    ]}})
-                );
-            }
-            Some("config/read") => {
-                println!("{}", json!({"id":11,"result":{"config":{"model":"first"}}}));
-            }
-            Some("thread/start") => {
-                if packet["params"]["model"] != "second"
-                    || packet["params"]["serviceTier"] != "priority"
-                {
-                    return;
-                }
-                println!(
-                    "{}",
-                    json!({"id":2,"result":{"thread":{"id":"note"},"serviceTier":"priority","model":"second"}})
-                )
-            }
-            Some("turn/start") => {
-                let text = packet["params"]["input"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default();
-                let Ok(body) =
-                    serde_json::from_str::<Value>(text.lines().last().unwrap_or_default())
-                else {
-                    return;
-                };
-                if packet["params"]["model"] != "second"
-                    || packet["params"]["effort"] != "high"
-                    || packet["params"]["serviceTier"] != "priority"
-                    || body["正文"]["内容"] != "OPUS-SELECTION"
-                    || body["用户请求"] != "OPUS-QUESTION /fixture-style"
-                    || !text.contains("<opus-replace>")
-                    || !text.contains("OPUS-SELECTED-GUIDANCE")
-                    || text.contains("OPUS-UNUSED-GUIDANCE")
-                    || text.contains("opus-native-e2e-")
-                {
-                    return;
-                }
-                let reference =
-                    format!("# Reference\r\n{}OPUS-TAIL", "潮汐观测🌊\r\n".repeat(12000));
-                let Some(parts) = body["引用"].as_array() else {
-                    return;
-                };
-                let mut received = String::new();
-                if parts == &[json!({"id":1, "path":"long-reference.md"})] {
-                    if text.contains("潮汐观测") || text.contains("OPUS-TAIL") {
-                        return;
-                    }
-                } else {
-                    for (index, part) in parts.iter().enumerate() {
-                        if part["path"] != "long-reference.md"
-                            || part["id"] != 1
-                            || part["page"] != index + 1
-                            || part["pages"] != 3
-                        {
-                            return;
-                        }
-                        let Some(chunk) = part["text"].as_str() else {
-                            return;
-                        };
-                        if chunk.is_empty() {
-                            return;
-                        }
-                        received.push_str(chunk);
-                    }
-                    if !reference.starts_with(&received) || parts.is_empty() {
-                        return;
-                    }
-                }
-                let deltas = if received == reference {
-                    ["<opus-replace>新", "段落</opus-replace>"]
-                } else {
-                    ["OPUS_", "READ [1]"]
-                };
-                println!("{}", json!({"id":3,"result":{"turn":{"id":"test"}}}));
-                let used = if received == reference { 32000 } else { 8000 };
-                println!(
-                    "{}",
-                    json!({"method":"thread/tokenUsage/updated","params":{
-                        "threadId":"note","turnId":"test","tokenUsage":{
-                            "total":{"totalTokens":96000},
-                            "last":{"totalTokens":used},
-                            "modelContextWindow":128000
-                        }
-                    }})
-                );
-                for delta in deltas {
-                    println!(
-                        "{}",
-                        json!({"method":"item/agentMessage/delta","params":{
-                            "threadId":"note","turnId":"test","itemId":"text","delta":delta
-                        }})
-                    );
-                }
-                println!(
-                    "{}",
-                    json!({"method":"turn/completed","params":{
-                        "threadId":"note","turn":{"id":"test","status":"completed"}
-                    }})
-                );
-                return;
-            }
-            _ => return,
-        }
-    }
-}
+mod assistant;
+pub use assistant::assistant_fixture;
 
 #[cfg(test)]
 mod tests {

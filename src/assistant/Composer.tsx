@@ -253,7 +253,8 @@ export default function Composer({
         </button>
         {scope !== "selection" && options}
         <ModelPicker controls={models} blocked={blocked} dismissReferences={() => setDismissed(true)} />
-        <ContextMeter key={modelTurn?.id ?? "empty"} host={menu} turn={modelTurn} onOpenChange={setInspectingUsage}
+        <ContextMeter key={modelTurn ? provider + ":" + (modelTurn.modelId ?? "") : "empty"}
+          host={menu} turn={modelTurn} onOpenChange={setInspectingUsage}
           blocked={blocked || !!menuId || !!preview} />
         <button type="button" className="assistant-send" aria-label={busy ? "停止生成" : "发送"}
           title={busy ? "停止生成 (Esc)" : "发送 (Enter)，换行 (Shift+Enter)"}

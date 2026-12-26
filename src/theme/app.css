@@ -601,44 +601,6 @@ input[type="number"]::-webkit-inner-spin-button {
 
 /* ---------- Explorer + horizontal document tabs ---------- */
 
-.sidebar-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-height: 0;
-}
-
-/* Let the tree own its scrolling even with a long list of files. The
- * explorer and workspace headings remain in place above it. */
-#sidebar-files-content {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.sidebar-section-header,
-.workspace-search-title h2 {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  min-height: 28px;
-  margin: 0;
-  background: transparent;
-  border: 0;
-  color: var(--text-muted);
-  font-size: var(--font-ui-size-small);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-align: left;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-medium);
-}
-
-.sidebar-section-header:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
 .document-tabs-bar {
   flex: none;
   display: flex;
@@ -993,17 +955,6 @@ input[type="number"]::-webkit-inner-spin-button {
   padding: var(--space-3);
   background: var(--surface-panel);
   overflow: hidden;
-  overscroll-behavior: none;
-}
-
-/* The explorer sections scroll inside the wrapper while the sidebar clips. */
-.sidebar-scroll {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  overflow-y: auto;
   overscroll-behavior: none;
 }
 
@@ -1986,68 +1937,6 @@ body.outline-resizing * {
   white-space: nowrap;
 }
 
-/* The filter starts as a quiet option; only the expanded field gets a
-   surface fill, and keyboard focus stays visible on its wrapper. */
-.sidebar-filter,
-.sidebar-filter-trigger {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.sidebar-filter {
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-medium);
-  background: var(--surface);
-  color: var(--text-muted);
-}
-
-.sidebar-filter-trigger {
-  width: 100%;
-  min-height: 30px;
-  padding: var(--space-1) var(--space-2);
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--font-ui-size-large);
-  text-align: left;
-}
-
-.sidebar-filter-trigger:hover {
-  background: transparent;
-  color: var(--text-primary);
-}
-
-.sidebar-filter:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.sidebar-filter svg,
-.sidebar-filter-trigger svg {
-  flex-shrink: 0;
-}
-
-.sidebar-filter input {
-  flex: 1;
-  min-width: 0;
-  min-height: 28px;
-  padding: var(--space-1) 0;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-ui-size-small);
-}
-
-.sidebar-filter input:focus-visible {
-  outline: none;
-  border-color: transparent;
-}
-
-.sidebar-filter input::placeholder {
-  color: var(--text-muted);
-}
-
 .sidebar-failure {
   display: flex;
   gap: var(--space-1);
@@ -2083,11 +1972,6 @@ body.outline-resizing * {
 
 .file-tree-row:hover {
   background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-.file-tree-row[aria-selected="true"] {
-  background: var(--surface-active);
   color: var(--text-primary);
 }
 
@@ -2714,7 +2598,6 @@ button,
 .file-tree-row,
 .outline-tree-row,
 .app-header button,
-.sidebar-section-header,
 .outline-icon-button,
 .outline-heading-button,
 .recent-list button,

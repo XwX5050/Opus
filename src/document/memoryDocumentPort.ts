@@ -3,14 +3,17 @@ import {
   type ClipboardImageInput,
   type DirectoryEntry,
   type DocumentPort,
+  type ReferenceReadOptions,
   type SavedFile,
   type TranslateSegmentsOptions,
   type WorkspaceRoot,
   type WorkspaceSearchMatch,
 } from "./DocumentPort";
-import { normalizeAssistantPreferences, type ModelQuery, type ModelCatalog } from "../assistant/types";
+import { normalizeAssistantPreferences, type ModelQuery, type ModelCatalog, type SavedChat } from "../assistant/types";
 import { normalizePathKey } from "./documentReducer";
 import { isReferencePath, workspacePrefix } from "./referencePath";
+import { normalizeBookmarks } from "../workspace/bookmarks";
+import { normalizeSidebarPreferences, normalizeWorkspaceFolders } from "./types";
 import type {
   DiskEvent,
   OpenedFile,
@@ -121,7 +124,8 @@ export interface MemoryClipboardImageSave {
  */
 const MEMORY_TRANSLATION_MODELS: readonly string[] = ["gpt-4o-mini", "gpt-4o"];
 
-const cloneOpenedFile = (file: OpenedFile): OpenedFile => ({ ...file });
+type MemoryDirectory = Pick<DirectoryEntry, "path" | "createdUnixMs" | "modifiedUnixMs">;
+type MemoryFile = OpenedFile & Pick<DirectoryEntry, "createdUnixMs">;
 
 /**
  * Pseudo-translation for the in-memory port: ASCII letters become their
@@ -141,12 +145,18 @@ const cloneSession = (session: PersistedSession): PersistedSession => ({
   openPaths: [...session.openPaths],
   activePath: session.activePath,
   workspacePath: session.workspacePath,
+  ...(session.workspaceFolders !== undefined
+    ? { workspaceFolders: normalizeWorkspaceFolders(session.workspaceFolders) }
+    : {}),
+  ...(session.bookmarks !== undefined
+    ? { bookmarks: normalizeBookmarks(session.bookmarks) }
+    : {}),
   ...(session.theme !== undefined ? { theme: session.theme } : {}),
   ...(session.accentColor !== undefined ? { accentColor: session.accentColor } : {}),
   ...(session.editorPreferences !== undefined
     ? { editorPreferences: { ...session.editorPreferences } }
     : {}),
-  ...(session.sidebar !== undefined ? { sidebar: { ...session.sidebar } } : {}),
+  ...(session.sidebar !== undefined ? { sidebar: normalizeSidebarPreferences(session.sidebar) } : {}),
   ...(session.outline !== undefined ? { outline: { ...session.outline } } : {}),
   ...(session.assistant !== undefined ? { assistant: normalizeAssistantPreferences(session.assistant) } : {}),
   ...(session.translationSettings !== undefined
@@ -160,21 +170,25 @@ const cloneImageSave = (save: MemoryClipboardImageSave): MemoryClipboardImageSav
 });
 
 export class MemoryDocumentPort implements DocumentPort {
-  readonly #files: Map<string, OpenedFile>;
+  readonly #files: Map<string, MemoryFile>;
   readonly #options: MemoryDocumentPortOptions;
   readonly #pathPlatform: PathPlatform;
   readonly #writes: PendingWriteRequest[] = [];
   readonly #clipboardImageSaves: MemoryClipboardImageSave[] = [];
   readonly #scopeCalls: MemoryScopeCall[] = [];
-  readonly #directories = new Map<string, string>();
-  #referenceRoot: string | null = null;
+  readonly #directories = new Map<string, MemoryDirectory>();
+  // Standalone sidebar fixtures can supply a root without an open dialog.
+  // Once a workspace has been opened or closed, reject stale workspace calls.
+  #workspaceRoot: string | null | undefined;
   readonly #listCalls: { root: string; relative: string }[] = [];
   readonly #watchCalls: MemoryWatchCall[] = [];
   readonly #drafts = new Map<string, { record: RecoveryDraft; updatedUnixMs: number }>();
   readonly #diskHandlers = new Set<(event: DiskEvent) => void>();
   readonly #closeHandlers = new Set<() => void | Promise<void>>();
   #session: PersistedSession | null;
+  #assistantHistory: SavedChat[] = [];
   #nextRevision = 1;
+  #lastTimestamp = 0;
   #nextDraftStamp = 1;
   /** Fake-translation cache keyed by settings + requested segment text. */
   readonly #translationCache = new Map<string, string[]>();
@@ -191,14 +205,14 @@ export class MemoryDocumentPort implements DocumentPort {
   listFailure: DocumentPortError | null = null;
 
   constructor(
-    files: Map<string, OpenedFile>,
+    files: ReadonlyMap<string, MemoryFile>,
     options: MemoryDocumentPortOptions = {},
   ) {
     this.#pathPlatform = options.pathPlatform ?? "macos";
     this.#files = new Map(
       [...files].map(([, file]) => [
         normalizePathKey(file.path, this.#pathPlatform),
-        cloneOpenedFile(file),
+        { ...file },
       ]),
     );
     this.#options = {
@@ -207,17 +221,15 @@ export class MemoryDocumentPort implements DocumentPort {
       workspace: options.workspace ? { ...options.workspace } : undefined,
     };
     for (const directory of options.directories ?? []) {
-      this.#directories.set(this.#key(directory), directory);
+      this.#directories.set(this.#key(directory), { path: directory });
       this.#registerAncestors(directory);
     }
     if (options.workspace) {
-      this.#directories.set(
-        this.#key(options.workspace.path),
-        options.workspace.path,
-      );
+      this.#directories.set(this.#key(options.workspace.path), { path: options.workspace.path });
       this.#registerAncestors(options.workspace.path);
     }
     for (const file of this.#files.values()) {
+      this.#lastTimestamp = Math.max(this.#lastTimestamp, file.modifiedUnixMs);
       this.#registerAncestors(file.path);
     }
     for (const draft of options.drafts ?? []) {
@@ -236,15 +248,58 @@ export class MemoryDocumentPort implements DocumentPort {
     return normalizePathKey(path, this.#pathPlatform);
   }
 
+  #slashes(path: string): string {
+    return this.#pathPlatform === "windows" ? path.replaceAll("\\", "/") : path;
+  }
+
+  #join(parent: string, relative: string): string {
+    const separator = this.#pathPlatform === "windows" && parent.includes("\\") ? "\\" : "/";
+    const prefix = this.#slashes(parent).endsWith("/") ? parent : parent + separator;
+    return prefix + relative.replaceAll("/", separator);
+  }
+
+  #relativeDisplayPath(path: string, keyTail: string): string {
+    // Case folding and Unicode normalization can change a path's length.
+    const depth = this.#slashes(keyTail).split("/").length;
+    return this.#slashes(path).split("/").slice(-depth).join("/");
+  }
+
   #registerAncestors(path: string): void {
-    let index = path.indexOf("/", 1);
-    while (index !== -1) {
-      const ancestor = path.slice(0, index);
-      if (!this.#directories.has(this.#key(ancestor))) {
-        this.#directories.set(this.#key(ancestor), ancestor);
-      }
-      index = path.indexOf("/", index + 1);
+    const normalized = this.#slashes(path);
+    if (this.#pathPlatform !== "windows" && normalized.startsWith("/") && !this.#directories.has("/")) {
+      this.#directories.set("/", { path: "/" });
     }
+    let index = normalized.indexOf("/", 1);
+    while (index !== -1) {
+      const driveRoot = this.#pathPlatform === "windows" && index === 2 && normalized[1] === ":";
+      const ancestor = path.slice(0, driveRoot ? index + 1 : index);
+      if (!this.#directories.has(this.#key(ancestor))) {
+        this.#directories.set(this.#key(ancestor), { path: ancestor });
+      }
+      index = normalized.indexOf("/", index + 1);
+    }
+  }
+
+  #timestamp(): number {
+    // Keep successive writes distinguishable even within the same millisecond.
+    this.#lastTimestamp = Math.max(Date.now(), this.#lastTimestamp + 1);
+    return this.#lastTimestamp;
+  }
+
+  #touchParent(path: string, modifiedUnixMs = this.#timestamp()): void {
+    const key = this.#key(path.slice(0, this.#slashes(path).lastIndexOf("/") + 1));
+    const parent = this.#directories.get(key);
+    if (parent) this.#directories.set(key, { ...parent, modifiedUnixMs });
+  }
+
+  #entry({ path, modifiedUnixMs, createdUnixMs }: MemoryDirectory, isDirectory: boolean): DirectoryEntry {
+    return {
+      name: this.#slashes(path).split("/").at(-1)!,
+      path,
+      isDirectory,
+      ...(modifiedUnixMs !== undefined ? { modifiedUnixMs } : {}),
+      ...(createdUnixMs !== undefined ? { createdUnixMs } : {}),
+    };
   }
 
   get writes(): ReadonlyArray<PendingWriteRequest> {
@@ -298,7 +353,8 @@ export class MemoryDocumentPort implements DocumentPort {
     if (!file) {
       throw new DocumentPortError("not_found", `Document not found: ${path}`);
     }
-    return cloneOpenedFile(file);
+    const { createdUnixMs: _created, ...opened } = file;
+    return opened;
   }
 
   async chooseSavePath(_suggestedName: string): Promise<SaveTarget | null> {
@@ -316,7 +372,7 @@ export class MemoryDocumentPort implements DocumentPort {
   async write(request: PendingWriteRequest): Promise<SavedFile> {
     const key = normalizePathKey(request.targetPath, this.#pathPlatform);
     const existing = this.#files.get(key);
-    if ((existing?.version ?? null) !== request.expectedVersion) {
+    if (this.#directories.has(key) || (existing?.version ?? null) !== request.expectedVersion) {
       throw new DocumentPortError(
         "conflict",
         `Document version changed before save: ${request.targetPath}`,
@@ -325,15 +381,20 @@ export class MemoryDocumentPort implements DocumentPort {
 
     const input = cloneRequest(request);
     this.#writes.push(input);
-    const modifiedUnixMs = (existing?.modifiedUnixMs ?? 0) + 1;
+    const modifiedUnixMs = this.#timestamp();
     let version: string;
     do {
       version = `memory-version-${this.#nextRevision}`;
       this.#nextRevision += 1;
     } while ([...this.#files.values()].some((file) => file.version === version));
     const displayPath = existing?.path ?? request.targetPath;
+    if (!existing) {
+      this.#registerAncestors(displayPath);
+      this.#touchParent(displayPath, modifiedUnixMs);
+    }
     this.#files.set(key, {
       path: displayPath,
+      createdUnixMs: existing ? existing.createdUnixMs : modifiedUnixMs,
       text: input.text,
       hasUtf8Bom: input.hasUtf8Bom,
       newline: input.newline,
@@ -360,6 +421,18 @@ export class MemoryDocumentPort implements DocumentPort {
 
   async listAssistantModels(_request: ModelQuery): Promise<ModelCatalog> {
     return { currentModel: "", models: [] };
+  }
+
+  async loadAssistantHistory(): Promise<SavedChat[]> {
+    return structuredClone(this.#assistantHistory);
+  }
+
+  async saveAssistantHistory(chats: SavedChat[]): Promise<void> {
+    this.#assistantHistory = structuredClone(chats);
+  }
+
+  async releaseAssistant(_conversationId: string): Promise<void> {
+    // The memory port has no subprocess or native resume data.
   }
 
   async runAssistant(_request: import("../assistant/types").AssistantRequest): Promise<string> {
@@ -433,7 +506,7 @@ export class MemoryDocumentPort implements DocumentPort {
   }
 
   async chooseWorkspace(): Promise<WorkspaceRoot | null> {
-    if (this.#options.workspace) this.#referenceRoot = this.#key(this.#options.workspace.path);
+    if (this.#options.workspace) this.#workspaceRoot = this.#key(this.#options.workspace.path);
     return this.#options.workspace ? { ...this.#options.workspace } : null;
   }
 
@@ -442,54 +515,45 @@ export class MemoryDocumentPort implements DocumentPort {
     if (!directory) {
       throw new DocumentPortError("not_found", `Workspace not found: ${path}`);
     }
-    this.#referenceRoot = this.#key(directory);
-    const name = directory.split("/").at(-1) ?? directory;
-    return { path: directory, title: name };
+    this.#workspaceRoot = this.#key(directory.path);
+    const name = this.#slashes(directory.path).split("/").at(-1) || directory.path;
+    return { path: directory.path, title: name };
   }
 
-  async closeWorkspace(): Promise<void> { this.#referenceRoot = null; }
+  async closeWorkspace(): Promise<void> { this.#workspaceRoot = null; }
 
   async listReferenceFiles(root: string) {
-    if (this.#key(root) !== this.#referenceRoot) throw new DocumentPortError("permission_denied", "Workspace changed");
+    if (this.#key(root) !== this.#workspaceRoot) throw new DocumentPortError("permission_denied", "Workspace changed");
     const prefix = workspacePrefix(root, this.#pathPlatform);
     const paths: string[] = [];
     for (const [key, file] of this.#files) {
       if (!key.startsWith(prefix)) continue;
-      const parts = key.slice(prefix.length).split(this.#pathPlatform === "windows" ? "\\" : "/");
-      const path = this.#pathPlatform === "windows" ? file.path.replaceAll("\\", "/") : file.path;
-      const relative = path.split("/").slice(-parts.length).join("/");
+      const relative = this.#relativeDisplayPath(file.path, key.slice(prefix.length));
       if (isReferencePath(relative)) paths.push(relative);
     }
     return { paths: paths.sort().slice(0, 50_000), truncated: paths.length > 50_000 };
   }
 
-  async readReference(root: string, relative: string) {
-    if (this.#key(root) !== this.#referenceRoot || !isReferencePath(relative)) {
+  async readReference(root: string, relative: string, options?: ReferenceReadOptions) {
+    if (this.#key(root) !== this.#workspaceRoot || !isReferencePath(relative)) {
       throw new DocumentPortError("permission_denied", "Invalid reference");
     }
-    const file = this.#files.get(this.#key(root + "/" + relative));
+    const file = this.#files.get(this.#key(this.#join(root, relative)));
     if (!file) throw new DocumentPortError("not_found", "Reference not found");
-    return file.text;
+    if (!options?.preview) return file.text;
+    // The native limit counts the BOM. encodeInto stops at a complete scalar.
+    const bytes = new Uint8Array(8 * 1024 - (file.hasUtf8Bom ? 3 : 0));
+    const { read } = new TextEncoder().encodeInto(file.text, bytes);
+    return file.text.slice(0, read);
   }
 
   #resolveDirectory(root: string, relative: string): string {
-    if (!relative && !this.#directories.has(this.#key(root))) {
-      throw new DocumentPortError("not_found", `Workspace not found: ${root}`);
-    }
-    const path = relative ? `${root}/${relative}` : root;
+    const path = this.#resolvePathIn(root, relative, true);
     const directory = this.#directories.get(this.#key(path));
     if (!directory) {
       throw new DocumentPortError("not_found", `Directory not found: ${path}`);
     }
-    const rootKey = this.#key(root);
-    const directoryKey = this.#key(directory);
-    if (directoryKey !== rootKey && !directoryKey.startsWith(`${rootKey}/`)) {
-      throw new DocumentPortError(
-        "permission_denied",
-        `Directory escapes the workspace root: ${path}`,
-      );
-    }
-    return directory;
+    return directory.path;
   }
 
   async listDirectory(
@@ -499,47 +563,27 @@ export class MemoryDocumentPort implements DocumentPort {
     this.#listCalls.push({ root, relative });
     if (this.listFailure) throw this.listFailure;
     const directory = this.#resolveDirectory(root, relative);
-    const prefix = `${this.#key(directory)}/`;
-    const directories = new Map<string, string>();
-    const files: DirectoryEntry[] = [];
-    const visit = (path: string, isDirectory: boolean) => {
-      const key = this.#key(path);
-      if (key === this.#key(directory) || !key.startsWith(prefix)) return;
-      const rest = path.slice(directory.length + 1);
-      const segment = rest.split("/")[0];
-      // The real backend skips every hidden entry (any name starting with
-      // ".") when listing a directory.
-      if (segment.startsWith(".")) return;
-      if (rest.includes("/")) {
-        const childPath = `${directory}/${segment}`;
-        if (!directories.has(this.#key(childPath))) {
-          directories.set(this.#key(childPath), childPath);
-        }
-      } else if (isDirectory) {
-        if (!directories.has(key)) directories.set(key, path);
-      } else if (/\.(md|markdown)$/i.test(segment)) {
-        files.push({ name: segment, path, isDirectory: false });
-      }
+    const prefix = workspacePrefix(directory, this.#pathPlatform);
+    const entries: DirectoryEntry[] = [];
+    const visit = (key: string, item: MemoryDirectory, isDirectory: boolean) => {
+      if (!key.startsWith(prefix) || key === prefix) return;
+      const name = this.#slashes(key.slice(prefix.length));
+      if (name.includes("/") || name.startsWith(".")) return;
+      if (isDirectory || /\.(md|markdown)$/i.test(name)) entries.push(this.#entry(item, isDirectory));
     };
-    for (const path of this.#directories.values()) visit(path, true);
-    for (const file of this.#files.values()) visit(file.path, false);
-    const byName = (a: { name: string }, b: { name: string }) =>
+    for (const [key, directory] of this.#directories) visit(key, directory, true);
+    for (const [key, file] of this.#files) visit(key, file, false);
+    return entries.sort((a, b) =>
+      Number(b.isDirectory) - Number(a.isDirectory) ||
       a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
-      a.name.localeCompare(b.name);
-    const directoryEntries = [...directories.values()]
-      .map((path) => ({
-        name: path.split("/").at(-1) ?? path,
-        path,
-        isDirectory: true,
-      }))
-      .sort(byName);
-    return [...directoryEntries, ...files.sort(byName)];
+      a.name.localeCompare(b.name),
+    );
   }
 
   async searchWorkspace(root: string, query: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const directory = this.#resolveDirectory(root, "");
-    const rootKey = this.#key(directory);
+    const prefix = workspacePrefix(directory, this.#pathPlatform);
     const foldedQuery = query.trim().toLowerCase();
     const matches: WorkspaceSearchMatch[] = [];
     let truncated = false;
@@ -550,8 +594,8 @@ export class MemoryDocumentPort implements DocumentPort {
     for (const file of files) {
       signal?.throwIfAborted();
       const pathKey = this.#key(file.path);
-      if (!pathKey.startsWith(`${rootKey}/`)) continue;
-      const relative = file.path.slice(directory.length + 1);
+      if (!pathKey.startsWith(prefix)) continue;
+      const relative = this.#slashes(pathKey.slice(prefix.length));
       if (relative.split("/").some((segment) => segment.startsWith("."))) continue;
       if (!/\.(md|markdown)$/i.test(file.path)) continue;
       for (const [lineIndex, text] of file.text.split(/\r\n?|\n/).entries()) {
@@ -571,186 +615,153 @@ export class MemoryDocumentPort implements DocumentPort {
     return { matches, truncated };
   }
 
-  async createMarkdownFile(
-    root: string,
-    relative: string,
-  ): Promise<DirectoryEntry> {
-    if (!/\.(md|markdown)$/i.test(relative)) {
-      throw new DocumentPortError(
-        "io",
-        `New files must have a .md or .markdown extension: ${relative}`,
-      );
+  #createTarget(root: string, relative: string, isDirectory: boolean): string {
+    const parts = this.#slashes(relative).split("/");
+    if (parts.includes("..")) {
+      throw new DocumentPortError("permission_denied", `Entry escapes the workspace root: ${relative}`);
     }
-    const parentRelative = relative.includes("/")
-      ? relative.slice(0, relative.lastIndexOf("/"))
-      : "";
-    const parent = this.#resolveDirectory(root, parentRelative);
-    const name = relative.split("/").at(-1) ?? relative;
-    const path = `${parent}/${name}`;
-    // The real backend's create_new refuses the target whether an existing
-    // entry there is a file or a directory.
-    if (
-      this.#files.has(this.#key(path)) ||
-      this.#directories.has(this.#key(path))
-    ) {
+    const name = parts.at(-1)!;
+    const invalid = isDirectory
+      ? parts.some(part => !part.trim() || part.startsWith(".") || /[\\:\u0000-\u001f\u007f-\u009f]/.test(part))
+      : !parts[0] || name.startsWith(".") || !/\.(md|markdown)$/i.test(name) ||
+        name.includes("\0") || (this.#pathPlatform === "windows" && name.includes(":"));
+    if (invalid) {
+      throw new DocumentPortError("io", `Invalid entry name: ${relative}`);
+    }
+    const parent = this.#resolveDirectory(root, parts.slice(0, -1).join("/"));
+    const path = this.#join(parent, name);
+    this.#requireUnused(path);
+    return path;
+  }
+
+  #requireUnused(path: string): void {
+    const key = this.#key(path);
+    if (this.#files.has(key) || this.#directories.has(key)) {
       throw new DocumentPortError("conflict", `Already exists: ${path}`);
     }
-    this.#files.set(this.#key(path), {
+  }
+
+  async createDirectory(root: string, relative: string): Promise<DirectoryEntry> {
+    const path = this.#createTarget(root, relative, true);
+    const timestamp = this.#timestamp();
+    const directory = { path, createdUnixMs: timestamp, modifiedUnixMs: timestamp };
+    this.#directories.set(this.#key(path), directory);
+    this.#touchParent(path, timestamp);
+    return this.#entry(directory, true);
+  }
+
+  async createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry> {
+    const path = this.#createTarget(root, relative, false);
+    const timestamp = this.#timestamp();
+    const file: MemoryFile = {
       path,
       text: "",
       hasUtf8Bom: false,
       newline: "lf",
-      modifiedUnixMs: 0,
+      createdUnixMs: timestamp,
+      modifiedUnixMs: timestamp,
       version: `memory-version-${this.#nextRevision++}`,
-    });
-    return { name, path, isDirectory: false };
+    };
+    this.#files.set(this.#key(path), file);
+    this.#touchParent(path, timestamp);
+    return this.#entry(file, false);
   }
 
-  async renameEntry(
-    root: string,
-    from: string,
-    toName: string,
-  ): Promise<DirectoryEntry> {
-    if (!toName || toName.includes("/") || toName.startsWith(".")) {
+  #resolvePathIn(root: string, relative: string, allowRoot = false): string {
+    const rootKey = this.#key(root);
+    if (this.#workspaceRoot !== undefined && this.#workspaceRoot !== rootKey) {
+      throw new DocumentPortError("permission_denied", "Workspace changed");
+    }
+    if (allowRoot && !relative) return root;
+    const normalized = this.#slashes(relative);
+    if (normalized.split("/").some(part => !part || part === "." || part === "..") ||
+        (this.#pathPlatform === "windows" && normalized.includes(":"))) {
+      throw new DocumentPortError("permission_denied", `Entry escapes the workspace root: ${relative}`);
+    }
+    const workspace = this.#directories.get(rootKey);
+    if (!workspace) {
+      throw new DocumentPortError("not_found", `Workspace not found: ${root}`);
+    }
+    return this.#join(workspace.path, normalized);
+  }
+
+  // A case-only rename can keep every key unchanged. Iterate a snapshot so
+  // reinserting an entry never visits the same subtree twice.
+  #moveDirectory(source: string, target: string | null): void {
+    const sourceKey = this.#key(source);
+    const prefix = workspacePrefix(source, this.#pathPlatform);
+    const move = <T extends MemoryDirectory>(items: Map<string, T>) => {
+      for (const [key, item] of [...items]) {
+        if (key !== sourceKey && !key.startsWith(prefix)) continue;
+        items.delete(key);
+        if (target !== null) {
+          const path = key === sourceKey
+            ? target
+            : this.#join(target, this.#relativeDisplayPath(item.path, key.slice(prefix.length)));
+          items.set(this.#key(path), { ...item, path });
+        }
+      }
+    };
+    move(this.#directories);
+    move(this.#files);
+  }
+
+  #rename(path: string, toName: string): DirectoryEntry {
+    const key = this.#key(path);
+    const file = this.#files.get(key);
+    const source = file ?? this.#directories.get(key);
+    if (!source) {
+      throw new DocumentPortError("not_found", `Entry not found: ${path}`);
+    }
+    if (!toName || this.#slashes(toName).includes("/") || toName.startsWith(".") || toName.includes("\0") ||
+        (this.#pathPlatform === "windows" && toName.includes(":"))) {
       throw new DocumentPortError("io", `Invalid entry name: ${toName}`);
     }
-    const fromPath = this.#resolvePathIn(root, from);
-    const parent = fromPath.slice(0, fromPath.length - fromPath.split("/").at(-1)!.length);
-    const toPath = `${parent}${toName}`;
-    const file = this.#files.get(this.#key(fromPath));
+    if (file && !/\.(md|markdown)$/i.test(toName)) {
+      throw new DocumentPortError("io", `Files must keep a .md or .markdown extension: ${toName}`);
+    }
+    const parent = source.path.slice(0, this.#slashes(source.path).lastIndexOf("/") + 1);
+    const target = parent + toName;
+    if (target === source.path) return this.#entry(source, !file);
+    if (this.#key(target) !== key) this.#requireUnused(target);
     if (file) {
-      // As in the real backend, a Markdown file cannot be renamed out of its
-      // extension, the target must not collide with a file or a directory,
-      // and renaming to the current name succeeds as a no-op.
-      if (!/\.(md|markdown)$/i.test(toName)) {
-        throw new DocumentPortError(
-          "io",
-          `Files must keep a .md or .markdown extension: ${toPath}`,
-        );
-      }
-      if (
-        toPath !== fromPath &&
-        (this.#files.has(this.#key(toPath)) ||
-          this.#directories.has(this.#key(toPath)))
-      ) {
-        throw new DocumentPortError("conflict", `Already exists: ${toPath}`);
-      }
-      if (toPath === fromPath) {
-        return { name: toName, path: toPath, isDirectory: false };
-      }
-      this.#files.delete(this.#key(fromPath));
-      this.#files.set(this.#key(toPath), { ...file, path: toPath });
-      return { name: toName, path: toPath, isDirectory: false };
+      this.#files.delete(key);
+      this.#files.set(this.#key(target), { ...file, path: target });
+    } else {
+      this.#moveDirectory(source.path, target);
     }
-    const directory = this.#directories.get(this.#key(fromPath));
-    if (!directory) {
-      throw new DocumentPortError("not_found", `Entry not found: ${fromPath}`);
-    }
-    if (toPath === fromPath) {
-      return { name: toName, path: toPath, isDirectory: true };
-    }
-    if (
-      this.#directories.has(this.#key(toPath)) ||
-      this.#files.has(this.#key(toPath))
-    ) {
-      throw new DocumentPortError("conflict", `Already exists: ${toPath}`);
-    }
-    const oldPrefix = `${directory}/`;
-    const moves: [string, string][] = [];
-    for (const [key, path] of this.#directories) {
-      if (path === directory || path.startsWith(oldPrefix)) {
-        moves.push([key, toPath + path.slice(directory.length)]);
-      }
-    }
-    for (const [key] of moves) this.#directories.delete(key);
-    for (const [, path] of moves) this.#directories.set(this.#key(path), path);
-    for (const [key, entry] of [...this.#files]) {
-      if (entry.path.startsWith(oldPrefix)) {
-        this.#files.delete(key);
-        const moved = toPath + entry.path.slice(directory.length);
-        this.#files.set(this.#key(moved), { ...entry, path: moved });
-      }
-    }
-    return { name: toName, path: toPath, isDirectory: true };
+    this.#touchParent(target);
+    return this.#entry({ ...source, path: target }, !file);
+  }
+
+  async renameEntry(root: string, from: string, toName: string): Promise<DirectoryEntry> {
+    return this.#rename(this.#resolvePathIn(root, from), toName);
   }
 
   async renameDocument(path: string, newBaseName: string): Promise<string> {
     if (!/\.(md|markdown)$/i.test(path)) {
-      throw new DocumentPortError(
-        "io",
-        `Documents must have a .md or .markdown extension: ${path}`,
-      );
+      throw new DocumentPortError("io", `Documents must have a .md or .markdown extension: ${path}`);
     }
     const file = this.#files.get(this.#key(path));
     if (!file) {
       throw new DocumentPortError("not_found", `Document not found: ${path}`);
     }
-    if (!newBaseName || newBaseName.includes("/") || newBaseName.startsWith(".")) {
-      throw new DocumentPortError("io", `Invalid entry name: ${newBaseName}`);
-    }
-    // The stored display path (not the input) is the canonical source for
-    // the parent directory and the original extension, mirroring the
-    // backend, which also derives the new path from the canonical path.
-    const lastDot = file.path.lastIndexOf(".");
-    const extension = lastDot === -1 ? "" : file.path.slice(lastDot);
-    const basename = file.path.split("/").at(-1) ?? file.path;
-    const parent = file.path.slice(0, file.path.length - basename.length);
-    const toPath = `${parent}${newBaseName}${extension}`;
-    if (
-      toPath !== file.path &&
-      (this.#files.has(this.#key(toPath)) ||
-        this.#directories.has(this.#key(toPath)))
-    ) {
-      throw new DocumentPortError("conflict", `Already exists: ${toPath}`);
-    }
-    if (toPath === file.path) return file.path;
-    this.#files.delete(this.#key(path));
-    this.#files.set(this.#key(toPath), { ...file, path: toPath });
-    return toPath;
+    const extension = file.path.slice(file.path.lastIndexOf("."));
+    return this.#rename(file.path, newBaseName + extension).path;
   }
 
   async trashEntry(root: string, relative: string): Promise<void> {
     const path = this.#resolvePathIn(root, relative);
     if (this.trashFailure) throw this.trashFailure;
-    const file = this.#files.get(this.#key(path));
-    if (file) {
-      this.#files.delete(this.#key(path));
-      return;
-    }
-    const directory = this.#directories.get(this.#key(path));
-    if (!directory) {
-      throw new DocumentPortError("not_found", `Entry not found: ${path}`);
-    }
-    // The workspace root itself is never a valid trash target; the real
-    // backend rejects it as OutsideRoot, which maps to permission_denied.
-    if (this.#key(directory) === this.#key(root)) {
-      throw new DocumentPortError(
-        "permission_denied",
-        `The workspace root cannot be trashed: ${path}`,
-      );
-    }
-    const oldPrefix = `${directory}/`;
-    for (const [key, candidate] of [...this.#directories]) {
-      if (candidate === directory || candidate.startsWith(oldPrefix)) {
-        this.#directories.delete(key);
+    const key = this.#key(path);
+    if (!this.#files.delete(key)) {
+      const directory = this.#directories.get(key);
+      if (!directory) {
+        throw new DocumentPortError("not_found", `Entry not found: ${path}`);
       }
+      this.#moveDirectory(directory.path, null);
     }
-    for (const [key, entry] of [...this.#files]) {
-      if (entry.path.startsWith(oldPrefix)) this.#files.delete(key);
-    }
-  }
-
-  #resolvePathIn(root: string, relative: string): string {
-    if (!relative || relative.startsWith("/") || relative.split("/").includes("..")) {
-      throw new DocumentPortError(
-        "permission_denied",
-        `Entry escapes the workspace root: ${relative}`,
-      );
-    }
-    if (!this.#directories.has(this.#key(root))) {
-      throw new DocumentPortError("not_found", `Workspace not found: ${root}`);
-    }
-    return `${root}/${relative}`;
+    this.#touchParent(path);
   }
 
   get watchCalls(): ReadonlyArray<MemoryWatchCall> {
@@ -795,6 +806,7 @@ export class MemoryDocumentPort implements DocumentPort {
     if (!existing) {
       throw new DocumentPortError("not_found", `Document not found: ${path}`);
     }
+    this.#lastTimestamp = Math.max(this.#lastTimestamp, modifiedUnixMs);
     this.#files.set(key, { ...existing, text, version, modifiedUnixMs });
   }
 
@@ -803,6 +815,7 @@ export class MemoryDocumentPort implements DocumentPort {
     if (!this.#files.delete(this.#key(path))) {
       throw new DocumentPortError("not_found", `Document not found: ${path}`);
     }
+    this.#touchParent(path);
   }
 
   get drafts(): ReadonlyArray<RecoveryDraft> {

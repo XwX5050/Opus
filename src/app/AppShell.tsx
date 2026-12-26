@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { useGSAP } from "@gsap/react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { EditorView } from "@codemirror/view";
-import type { ClipboardImageInput, DocumentPort } from "../document/DocumentPort";
+import type { ClipboardImageInput, DirectoryEntry, DocumentPort } from "../document/DocumentPort";
 import { detectPathPlatform } from "../document/platform";
+import { findTabByPath } from "../document/externalChanges";
 import { tauriImagePreviewUrl, type ImageDrop } from "../document/tauriDocumentPort";
 import {
   SIDEBAR_MIN_WIDTH,
@@ -14,7 +15,6 @@ import {
 import ConflictDialog from "../conflict/ConflictDialog";
 import ContextMenu, { type ContextMenuItem } from "./ContextMenu";
 import InlineNameInput from "./InlineNameInput";
-import FileQuickSwitcher from "./FileQuickSwitcher";
 import MarkdownEditor, {
   type EditorImageDrop,
   type MarkdownEditorHandle,
@@ -31,7 +31,8 @@ import {
   EDITOR_PREFERENCE_LIMITS,
 } from "../theme/preferences";
 import { useTheme } from "../theme/useTheme";
-import FileSidebar from "../workspace/FileSidebar";
+import WorkspaceSidebar, { type RevealEntry, type SidebarView } from "../workspace/WorkspaceSidebar";
+import { hasBookmark, isBookmarkPathUnder, toggleBookmark } from "../workspace/bookmarks";
 import {
   AssistantIcon,
   BookOpenIcon,
@@ -39,15 +40,13 @@ import {
   PanelLeftIcon,
   PanelRightIcon,
   PencilLineIcon,
-  SearchIcon,
-  SettingsIcon,
+  QuickSwitchIcon,
   TranslateIcon,
 } from "./icons";
 import SettingsDialog from "./SettingsDialog";
 import TabList from "./TabList";
 import TranslationProgress from "./TranslationProgress";
 import WelcomeScreen from "./WelcomeScreen";
-import WorkspaceSearch from "./WorkspaceSearch";
 import { useSearchNavigation } from "./useSearchNavigation";
 import WindowControls, {
   isWindowsNative,
@@ -146,6 +145,8 @@ export interface AppShellProps {
   onDismissExternalError?: () => void;
 }
 
+const loadQuickSwitcher = () => import("./FileQuickSwitcher");
+const FileQuickSwitcher = lazy(loadQuickSwitcher);
 const AssistantPanel = lazy(() => import("../assistant/AssistantPanel"));
 const PresentationOverlay = lazy(() => import("../present/PresentationOverlay"));
 
@@ -337,8 +338,11 @@ export default function AppShell({
     [controller.state.tabs, controller.recent],
   );
   const [settingsRequested, setSettingsRequested] = useState(false);
-  const [sidebarView, setSidebarView] = useState<"files" | "search">("files");
+  const [sidebarView, setSidebarView] = useState<SidebarView>("files");
+  const [revealEntry, setRevealEntry] = useState<RevealEntry>();
   const [fileSwitcherOpen, setFileSwitcherOpen] = useState(false);
+  const [quickEntry, setQuickEntry] = useState<DirectoryEntry>();
+  const [focusOpenedTab, setFocusOpenedTab] = useState<string | null>(null);
   // The shared right-click context menu; at most one open at a time. Items
   // carry their own handlers, so the state only needs the position and the
   // item list. The menu itself is intentionally not part of anyDialogOpen:
@@ -401,8 +405,12 @@ export default function AppShell({
     outlineOpen,
   });
   const sidebarPanelVisible = panelDisplay.sidebarVisible;
-  const filesVisible = sidebarPanelVisible && sidebarView === "files";
-  const searchVisible = sidebarPanelVisible && sidebarView === "search";
+  useLayoutEffect(() => {
+    if (!sidebarPanelVisible) {
+      setSidebarView("files");
+      setRevealEntry(undefined);
+    }
+  }, [sidebarPanelVisible]);
   // Window-width guard: a narrow window reclaims the outline first and then
   // the explorer so the reading column never drops below a usable width.
   // Wide persisted panel preferences are displayed clamped by the resolver
@@ -433,7 +441,9 @@ export default function AppShell({
   };
   const openOutlinePanel = () => openRightPanel(false);
   const openAssistant = () => openRightPanel(true);
-  const revealSidebarPanel = () => {
+  const revealSidebarPanel = (entry?: RevealEntry) => {
+    setSidebarView("files");
+    setRevealEntry(entry);
     setSidebarAutoHidden(false);
     setSidebar((current) =>
       current.collapsed ? { ...current, collapsed: false } : current,
@@ -714,6 +724,15 @@ export default function AppShell({
     return () => document.body.classList.remove("content-width-resizing");
   }, [contentWidthResizing]);
   const workspacePath = controller.workspace?.path ?? null;
+  const fileRoot = (path: string) => workspacePath && isBookmarkPathUnder(path, workspacePath) ? workspacePath : null;
+  const fileBookmarked = (path: string) => hasBookmark(controller.bookmarks, fileRoot(path), "file", path);
+  const bookmarkFile = (path: string) =>
+    controller.setBookmarks(current => toggleBookmark(current, fileRoot(path), "file", path));
+  useLayoutEffect(() => {
+    setSidebarView("files");
+    setRevealEntry(undefined);
+    setQuickEntry(undefined);
+  }, [workspacePath]);
   const [imageDrop, setImageDrop] = useState<EditorImageDrop | null>(null);
   const imageDropSequenceRef = useRef(0);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -725,14 +744,16 @@ export default function AppShell({
   // The live EditorView of the active tab, fed by MarkdownEditor's
   // onEditorView prop; the translation viewport provider reads it on demand.
   const activeEditorViewRef = useRef<EditorView | null>(null);
-  // The same view as state, so the scroll-derived title/outline state
-  // re-attaches when a tab's view is created or destroyed.
-  const [activeEditorView, setActiveEditorView] = useState<EditorView | null>(null);
+  // MarkdownEditor reports its view from a passive effect. During a tab
+  // switch the next draft can render before the previous view is released.
+  const [mountedEditor, setMountedEditor] = useState<{ tabId: string; view: EditorView } | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const pendingTabFocusRef = useRef<"close" | "reopen" | null>(null);
   const active = controller.state.tabs.find(
     (tab) => tab.id === controller.state.activeId,
   );
+  const activeEditorView = mountedEditor && mountedEditor.tabId === active?.id ? mountedEditor.view : null;
+  const rightPanelAvailable = Boolean(active) || showAssistant;
   const contentWidthEditorSpan = editorColumnWidthOf(
     windowWidth,
     sidebarPanelVisible ? panelDisplay.sidebarWidth : 0,
@@ -1337,6 +1358,40 @@ export default function AppShell({
     controller.reopenClosed();
   };
 
+  // Resolve open tabs before reading from disk. A newer click wins even
+  // if the first file read finishes before the second one.
+  const navigation = useRef(0);
+  const openSidebarFile = useCallback(async (path: string, valid?: () => boolean) => {
+    const ticket = ++navigation.current;
+    const current = controllerRef.current;
+    const wanted = () => ticket === navigation.current &&
+      current.workspace === controllerRef.current.workspace && (!valid || valid());
+    const tab = findTabByPath(current.state, path, detectPathPlatform());
+    if (!tab) return current.openPath(path, wanted);
+    if (!wanted()) return null;
+    current.activate(tab.id);
+    return tab.id;
+  }, []);
+
+  // Enter in the switcher or a new note field should lead straight to
+  // typing. Wait for the newly activated tab's own CodeMirror instance.
+  const openForEditing = useCallback(async (path: string, valid?: () => boolean) => {
+    const id = await openSidebarFile(path, valid);
+    if (id) setFocusOpenedTab(id);
+    return id;
+  }, [openSidebarFile]);
+  useEffect(() => {
+    if (!focusOpenedTab || fileSwitcherOpen) return;
+    if (active?.id === focusOpenedTab && !activeEditorView) return;
+    setFocusOpenedTab(null);
+    if (anyDialogOpen || stageOpen || active?.id !== focusOpenedTab) return;
+    const focused = document.activeElement;
+    // WebKit restores focus to the shell after closing a native dialog.
+    if (focused === document.body || focused === shellRef.current || focused?.closest(".quick-switch-button")) {
+      activeEditorView?.focus();
+    }
+  }, [focusOpenedTab, active?.id, activeEditorView, fileSwitcherOpen, anyDialogOpen, stageOpen]);
+
   const openWorkspaceFromUser = () => {
     revealSidebarOnOpenRef.current = true;
     void controller.openWorkspace();
@@ -1631,6 +1686,14 @@ export default function AppShell({
           disabled: tab.status !== "dirty" || Boolean(tab.pendingSave),
           onSelect: () => void controller.save(tabId),
         },
+        ...(tab.path ? [{
+          id: "bookmark",
+          label: fileBookmarked(tab.path) ? "移除书签" : "加入书签",
+          onSelect: () => {
+            const path = controllerRef.current.state.tabs.find(candidate => candidate.id === tabId)?.path;
+            if (path === tab.path && path) bookmarkFile(path);
+          },
+        }] : []),
         { type: "separator" },
         {
           id: "close",
@@ -2158,7 +2221,7 @@ export default function AppShell({
                 <button type="button" onClick={() => void controller.saveAs(active?.id)}>另存为…</button>
               </>
             )}
-            {(active || showAssistant) && (
+            {rightPanelAvailable && (
               <button
                 type="button"
                 className="icon-button right-sidebar-toggle"
@@ -2189,39 +2252,16 @@ export default function AppShell({
           <div className="activity-rail-top">
             <button
               type="button"
-              className="icon-button activity-rail-button"
-              aria-label="文件"
-              title={filesVisible ? "切换或创建文件" : "文件"}
-              aria-controls="app-sidebar"
-              aria-pressed={filesVisible}
-              aria-haspopup={filesVisible ? "dialog" : undefined}
-              onClick={() => {
-                if (!filesVisible) {
-                  setSidebarView("files");
-                  revealSidebarPanel();
-                } else {
-                  setFileSwitcherOpen(true);
-                }
-              }}
+              className="icon-button activity-rail-button quick-switch-button"
+              aria-label="打开快速切换"
+              aria-haspopup="dialog"
+              aria-expanded={fileSwitcherOpen && !anyDialogOpen}
+              onPointerEnter={() => void loadQuickSwitcher()}
+              onFocus={() => void loadQuickSwitcher()}
+              onClick={() => { navigation.current++; setFileSwitcherOpen(true); }}
             >
-              <FileTextIcon size={18} />
+              <QuickSwitchIcon />
             </button>
-            {sidebarAvailable && (
-              <button
-                type="button"
-                className="icon-button activity-rail-button"
-                aria-label="搜索"
-                title="搜索"
-                aria-pressed={searchVisible}
-                aria-controls="app-sidebar"
-                onClick={() => {
-                  setSidebarView(searchVisible ? "files" : "search");
-                  revealSidebarPanel();
-                }}
-              >
-                <SearchIcon size={18} />
-              </button>
-            )}
             <button
               type="button"
               className="icon-button activity-rail-button"
@@ -2256,64 +2296,25 @@ export default function AppShell({
               width: sidebarPanelVisible ? panelDisplay.sidebarWidth : sidebar.width,
             }}
           >
-            {sidebarView === "search" ? (
-              <WorkspaceSearch
-                port={port}
-                workspace={controller.workspace}
-                dedicated
-                autoFocus={searchVisible}
-                onOpenResult={search.openResult}
-              />
-            ) : (
-              <div className="sidebar-scroll">
-                <section className="sidebar-section explorer-section">
-                  <button
-                    type="button"
-                    className="sidebar-section-header"
-                    aria-expanded={!sidebar.filesSectionCollapsed}
-                    aria-controls="sidebar-files-content"
-                    onClick={() =>
-                      setSidebar((current) => ({
-                        ...current,
-                        filesSectionCollapsed: !current.filesSectionCollapsed,
-                      }))
-                    }
-                  >
-                    资源管理器
-                  </button>
-                  <div id="sidebar-files-content">
-                    {!sidebar.filesSectionCollapsed && (
-                      controller.workspace ? (
-                        <FileSidebar
-                          root={controller.workspace}
-                          port={port}
-                          activePath={active?.path ?? null}
-                          onOpenFile={(path) => void controller.openPath(path)}
-                          onCloseWorkspace={controller.closeWorkspace}
-                        />
-                      ) : (
-                        <div className="explorer-empty">
-                          <p>尚未打开文件夹。</p>
-                          <p className="explorer-empty-hint">打开一个文件夹，即可浏览和全文搜索其中的 Markdown 文档。</p>
-                          <button type="button" aria-label="打开文件夹（资源管理器）" onClick={openWorkspaceFromUser}>打开文件夹</button>
-                        </div>
-                      )
-                    )}
-                  </div>
-                </section>
-              </div>
-            )}
-            <div className="sidebar-settings-row">
-              <button
-                type="button"
-                className="icon-button sidebar-settings"
-                aria-label="设置"
-                title="设置"
-                onClick={(event) => openSettingsFrom(event.currentTarget)}
-              >
-                <SettingsIcon size={16} />
-              </button>
-            </div>
+            <WorkspaceSidebar
+              key={workspacePath ?? "no-workspace"}
+              port={port} root={controller.workspace} visible={sidebarPanelVisible} view={sidebarView}
+              preferences={sidebar} setPreferences={setSidebar}
+              bookmarks={controller.bookmarks} setBookmarks={controller.setBookmarks}
+              folders={controller.workspaceFolders} activePath={active?.path ?? null}
+              documents={() => controllerRef.current.state.tabs}
+              reveal={revealEntry} onReveal={revealSidebarPanel}
+              onView={view => { setRevealEntry(undefined); setSidebarView(view); }}
+              onOpenFile={openSidebarFile}
+              onOpenCreatedNote={openForEditing} createdEntry={quickEntry}
+              onSearchResult={match => { navigation.current++; void search.openResult(match); }}
+              onNewNote={controller.newDocument}
+              onChoose={path => openRecentFromUser({ kind: "folder", path })}
+              onOpen={openWorkspaceFromUser} onClose={controller.closeWorkspace}
+              onForget={controller.forgetWorkspace}
+              onMoved={controller.workspaceEntryMoved} onTrashed={controller.workspaceEntryTrashed}
+              onSettings={openSettingsFrom}
+            />
           </aside>
           </div>
           {sidebarPanelVisible && (
@@ -2532,7 +2533,7 @@ export default function AppShell({
             performanceMode={lightMode ? "light" : "full"}
             onEditorView={(view) => {
               activeEditorViewRef.current = view;
-              setActiveEditorView(view);
+              setMountedEditor(view && { tabId: active.id, view });
             }}
           />
         ) : (
@@ -2580,9 +2581,11 @@ export default function AppShell({
         )}
         </div>
         </div>
-        {(active || showAssistant) && (
+        {/* After the first chat opens, keep its requests alive even when
+            closing the last tab removes the outline from the layout. */}
+        {(rightPanelAvailable || assistantAutofocus) && (
           <>
-            {outlineOpen && (
+            {rightPanelAvailable && outlineOpen && (
               <div
                 role="slider"
                 aria-orientation="vertical"
@@ -2599,6 +2602,7 @@ export default function AppShell({
             <div
               ref={outlineRailRef}
               className="outline-rail"
+              hidden={!rightPanelAvailable}
               data-motion-panel="outline"
               data-collapsed={!outlineOpen}
               style={{
@@ -2625,7 +2629,7 @@ export default function AppShell({
                       tabId={active?.id ?? "welcome"}
                       tabIds={tabIdsKey}
                       title={active?.title ?? ""}
-                      editor={active ? activeEditorView : null}
+                      editor={activeEditorView}
                       standalone={!active}
                       workspace={workspacePath}
                       documents={() => controllerRef.current.state.tabs}
@@ -2743,14 +2747,23 @@ export default function AppShell({
         </div>
       )}
 
-      <FileQuickSwitcher
-        open={fileSwitcherOpen && !anyDialogOpen}
-        port={port}
-        workspace={controller.workspace}
-        additionalPaths={fileSwitcherPaths}
-        onOpenFile={(path) => controller.openPath(path)}
-        onClose={() => setFileSwitcherOpen(false)}
-      />
+      {fileSwitcherOpen && !anyDialogOpen && (
+        <Suspense fallback={null}>
+          <FileQuickSwitcher
+            open
+            port={port}
+            workspace={controller.workspace}
+            additionalPaths={fileSwitcherPaths}
+            onOpenFile={openForEditing}
+            onCreated={setQuickEntry}
+            onReveal={path => revealSidebarPanel({ path, file: true })}
+            isBookmarked={fileBookmarked}
+            onBookmark={bookmarkFile}
+            onOpenFolder={openWorkspaceFromUser}
+            onClose={() => setFileSwitcherOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {closing && (
         <div className="dialog-overlay" data-motion-dialog="true">

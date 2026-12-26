@@ -6,8 +6,11 @@
  * process through scenario phases:
  *
  *   smoke            argv open → editor mounted → report
+ *   sidebar          create a folder and note → bookmark → quick switch →
+ *                    relaunch → reopen the bookmark in the sorted workspace
  *   presentation     reveal a second step in an isolated audience window
- *   assistant        stream a fixture CLI reply, review, apply and undo
+ *   assistant        review, apply and undo → switch tabs → stop and
+ *                    continue → new chat → select the old chat → relaunch
  *   edit-save        edit through CodeMirror → controller save → byte check
  *   external-change  clean reload → dirty edit → external rewrite →
  *                    conflict dialog → load-disk action
@@ -70,7 +73,7 @@ const TAURI_CLI_JS = path.join(
 );
 const BINARY_NAME = process.platform === "win32" ? "app.exe" : "app";
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
-const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery", "presentation", "assistant"];
+const SCENARIOS = ["smoke", "edit-save", "external-change", "recovery", "presentation", "assistant", "sidebar"];
 const DEFAULT_SCENARIO = "smoke";
 // The runner's own deadline for observing a scenario state
 // (`TIMEOUT_MS` in src/app/nativeE2e.ts). The orchestrator must outlive it by
@@ -721,8 +724,9 @@ const validateMarker = (marker, scenario) => {
 
 const PHASE_ORDER = {
   smoke: ["opened", "done"],
+  sidebar: ["opened", "done"],
   presentation: ["opened", "done"],
-  assistant: ["opened", "done"],
+  assistant: ["opened", "chat-restored", "done"],
   "edit-save": ["opened", "done"],
   "external-change": [
     "opened",
@@ -942,6 +946,64 @@ const assertSmoke = async ({ report, fixturePath, initialText }) => {
   return { bytes: bytes.byteLength, sha256: sha256(bytes) };
 };
 
+// Inspect only orchestrator-owned paths. The webview's bookmark is a value
+// to compare, never an input to a filesystem operation.
+export const assertSidebar = async (root, bookmark) => {
+  if (!(await fs.lstat(path.join(root, "Notes"))).isDirectory()) {
+    fail("sidebar did not create a folder");
+  }
+  const note = path.join(root, "Alpha.md");
+  const info = await fs.lstat(note);
+  if (!info.isFile() || info.size !== 0) fail("sidebar did not create an empty note");
+  if (!samePath(bookmark, await fs.realpath(note))) fail("sidebar bookmark points to the wrong file");
+};
+
+// Read only the native test store under this scenario's HOME, including on
+// Windows. Cross-check the selected and fresh chat against the fixture IDs
+// independently of the webview. Native IDs must never appear in history.
+export const assertAssistantArchive = async (home, previousIds) => {
+  const root = path.join(home, ".opus-test-chat");
+  const chats = await readJson(path.join(root, "history.json"));
+  if (!Array.isArray(chats) || chats.length !== 2 || chats[0]?.id === chats[1]?.id) {
+    fail("expected distinct selected and fresh assistant conversations");
+  }
+  const ids = [];
+  const serialized = JSON.stringify(chats);
+  if (/OPUS-(WAIT|PARTIAL|SELECTION|OTHER-DOCUMENT|SELECTED-GUIDANCE)|潮汐观测/.test(serialized)) {
+    fail("assistant archive retained a stopped turn or private fixture input");
+  }
+  for (const [index, chat] of chats.entries()) {
+    if (chat?.provider !== "codex" || typeof chat.id !== "string" || !chat.id ||
+        (previousIds && previousIds[index] !== chat.id)) {
+      fail("assistant conversation identity or selection changed on relaunch");
+    }
+    const key = sha256(chat.id);
+    const binding = await readJson(path.join(root, `link-${key}.json`));
+    const thread = `00000000-0000-4000-8000-${key.slice(0, 12)}`;
+    if (binding?.provider !== chat.provider || binding.native_id !== thread || serialized.includes(thread)) {
+      fail("missing, mismatched or exposed native assistant thread");
+    }
+    ids.push(chat.id);
+  }
+  const [active, fresh] = chats;
+  const expected = [
+    ["OPUS-QUESTION /fixture-style", "新段落", "applied"],
+    ["OPUS-RECALL", "OPUS-CONTINUED", "done"],
+    ["OPUS-RECALL", "OPUS-CONTINUED", "done"],
+  ];
+  if (previousIds) expected.push(["OPUS-AFTER-RESTART", "OPUS-RESUMED", "done"]);
+  if (active.turns?.length !== expected.length ||
+      expected.some(([question, answer, status], index) => {
+        const turn = active.turns[index];
+        return turn?.question !== question || turn.answer !== answer || turn.status !== status;
+      }) ||
+      fresh.turns?.length !== 1 || fresh.turns[0]?.question !== "OPUS-RECALL" ||
+      fresh.turns[0].answer !== "OPUS-EMPTY" || fresh.turns[0].status !== "done") {
+    fail("assistant archive did not preserve the exact completed turns in each conversation");
+  }
+  return ids;
+};
+
 const recoveryDraftDirectory = (home) =>
   path.join(applicationDataDirectory(home), "recovery");
 
@@ -1116,7 +1178,11 @@ const resetOutputs = async (markerPath, reportPath) => {
 const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
   const scenarioDir = path.join(runDir, name);
   await fs.mkdir(scenarioDir, { recursive: true });
-  const fixturePath = path.join(workRoot, `${name}.md`);
+  // The sidebar checks the displayed order of its own entries, independent
+  // of any fixtures left by preceding scenarios in an all-scenarios run.
+  const folder = name === "sidebar" ? path.join(workRoot, "sidebar-workspace") : workRoot;
+  if (name === "sidebar") await fs.mkdir(folder);
+  const fixturePath = path.join(folder, `${name}.md`);
   const initialText = name === "presentation"
     ? "# Stage\r\n\r\n<!-- notes: PRIVATE-NOTE -->\r\n\r\nFirst point\r\n\r\nSecond point\r\n"
     : fixtureText(name);
@@ -1225,12 +1291,60 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
       result.assertion = detail;
     };
 
-    if (name === "smoke" || name === "presentation" || name === "assistant") {
+    const archiveFirstLaunch = async () => {
+      await fs.rename(markerPath, path.join(scenarioDir, "marker-launch-1.json"));
+      await fs.rename(reportPath, path.join(scenarioDir, "report-launch-1.json"));
+    };
+
+    if (name === "smoke" || name === "presentation") {
       await launch(1, name);
       await expect("opened", STARTUP_TIMEOUT_MS);
       await finish(({ report }) =>
         assertSmoke({ report, fixturePath, initialText }),
       );
+    } else if (name === "sidebar") {
+      for (const index of [1, 2]) {
+        await launch(index, name);
+        await expect("opened", STARTUP_TIMEOUT_MS);
+        await finish(async ({ report }) => {
+          const disk = await assertSmoke({ report, fixturePath, initialText });
+          if (report.restored !== (index === 2)) fail("unexpected sidebar session on launch " + index);
+          await assertSidebar(folder, report.bookmark);
+          return disk;
+        });
+        if (index === 1) {
+          result.launches[0].report = result.report;
+          await stopApplication(application);
+          application = null;
+          await archiveFirstLaunch();
+        }
+      }
+    } else if (name === "assistant") {
+      await launch(1, name);
+      await expect("opened", STARTUP_TIMEOUT_MS);
+      await expect("done");
+      const first = await waitForReport(reportPath, name);
+      await assertSmoke({ report: first, fixturePath, initialText });
+      if (!first.continuedAcrossTabs || !first.continuedAfterStop || !first.freshChat) {
+        fail("first launch did not verify cross-tab chat, interrupt and New Chat");
+      }
+      result.launches[0].report = first;
+      await stopApplication(application);
+      application = null;
+      const ids = await assertAssistantArchive(home);
+      await archiveFirstLaunch();
+
+      await launch(2, name);
+      await expect("opened", STARTUP_TIMEOUT_MS);
+      await expect("chat-restored");
+      await finish(async ({ report }) => {
+        const disk = await assertSmoke({ report, fixturePath, initialText });
+        if (report.restoredTurns !== 3 || !report.resumedAfterRestart) {
+          fail("second launch did not resume the selected assistant conversation");
+        }
+        await assertAssistantArchive(home, ids);
+        return { ...disk, conversations: ids.length, restoredTurns: report.restoredTurns };
+      });
     } else if (name === "edit-save") {
       await launch(1, "edit-save");
       await expect("opened", STARTUP_TIMEOUT_MS);
@@ -1283,9 +1397,7 @@ const runScenario = async ({ name, binary, options, workRoot, runDir }) => {
         fail("recovery draft content changed across the crash");
       }
       // Archive the first launch's sync files, then reset for the relaunch.
-      await fs.copyFile(markerPath, path.join(scenarioDir, "marker-launch-1.json"));
-      await fs.copyFile(reportPath, path.join(scenarioDir, "report-launch-1.json"));
-      await resetOutputs(markerPath, reportPath);
+      await archiveFirstLaunch();
 
       await launch(2, "recovery");
       await expect("draft-listed", STARTUP_TIMEOUT_MS);

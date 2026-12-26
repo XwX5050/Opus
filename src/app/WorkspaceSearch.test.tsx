@@ -163,3 +163,31 @@ describe("WorkspaceSearch", () => {
     expect(onOpenResult).not.toHaveBeenCalled();
   });
 });
+
+describe("sidebar search bookmarks", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("opens a saved query, bookmarks its trimmed text, and keeps matches when selecting a line", async () => {
+    const search = vi.fn().mockResolvedValue(result);
+    const bookmark = vi.fn();
+    const open = vi.fn();
+    const change = vi.fn();
+    render(<WorkspaceSearch dedicated port={portWith(search)} workspace={workspace} onOpenResult={open}
+      initialQuery="Hello" onQueryChange={change} onBookmark={bookmark} isBookmarked={text => text === "other"} />);
+    expect(input()).toHaveValue("Hello");
+    expect(screen.queryByRole("heading", { name: "搜索" })).toBeNull();
+    await finishDebounce();
+    fireEvent.click(screen.getByRole("button", { name: "将搜索加入书签" }));
+    expect(bookmark).toHaveBeenCalledWith("Hello");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    expect(open).toHaveBeenCalledWith(result.matches[0]);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    setQuery(" other  ");
+    expect(change).toHaveBeenCalledWith(" other  ");
+    fireEvent.click(screen.getByRole("button", { name: "移除搜索书签" }));
+    expect(bookmark).toHaveBeenLastCalledWith("other");
+    setQuery("   ");
+    expect(screen.queryByRole("button", { name: /书签/ })).toBeNull();
+  });
+});

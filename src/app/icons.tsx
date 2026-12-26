@@ -201,3 +201,19 @@ export const MonitorIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M12 17v4" />
   </svg>
 );
+
+export const QuickSwitchIcon = ({ size = 18 }: { size?: number }) => (
+  <svg {...outlineIconProps} width={size} height={size}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <path d="M14 2v6h6" />
+    <circle cx="11.25" cy="13.25" r="2.75" />
+    <path d="m13.25 15.25 2.5 2.5" />
+  </svg>
+);
+
+export const BookmarkIcon = ({ size = 16, filled = false }: { size?: number; filled?: boolean }) => (
+  <svg {...outlineIconProps} width={size} height={size}>
+    <path fill={filled ? "currentColor" : "none"}
+      d="M6 21a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15a1 1 0 0 1-1.55.83L12 17.2l-5.45 3.63A1 1 0 0 1 6 21Z" />
+  </svg>
+);

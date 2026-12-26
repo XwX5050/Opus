@@ -46,12 +46,14 @@ a smaller, workflow-shaped set of scenarios.
 
 Covered flows (real CodeMirror interactions, no reducer calls):
 
-- `assistant.spec.ts` covers the activity rail, standalone chat, six agent
+- `assistant.spec.ts` covers the activity rail, chat across notes and the
+  welcome screen, separate conversations per assistant, tab-specific
+  drafts and edit targets, continuity after closing the last tab, six agent
   choices in settings, nested model search, keyboard and pointer control of
   the snapping effort slider, lowercase labels, reduced motion, the Codex
   Fast button and active-only shortcut, default reset, focus, stale catalog rejection,
-  streaming, cancellation, consent to send the current selection, explicit
-  folder-scoped path indexing, caret-aware mentions, lazy reads, successive
+  streaming, cancellation, usage across turns, consent to send the current
+  selection, folder-scoped path indexing, caret-aware mentions, lazy reads, successive
   requests and page jumps, stale reads, long names, searchable previews, excerpts,
   oversize input, stale edit rejection, IME Enter, read-only behavior,
   independent panel widths, review and single-step undo.
@@ -84,7 +86,16 @@ Covered flows (real CodeMirror interactions, no reducer calls):
   trackpad behavior on macOS
 - find/replace (⌘F panel, replace all) in the current document;
 - welcome page: single-column launch/recent layout at startup and after closing `欢迎.md`, five-item recent limit, native 更多… disclosure, recent names with compact parent paths, recent-file activation, the persistent 44 px activity rail while the explorer is collapsed, and 1280/1080/680 px layouts without horizontal overflow;
-- folder explorer: open folder, expand tree, open a file, collapse/expand;
+- `notepad.spec.ts` covers folder and file opening, sidebar collapse,
+  direct child counts and previews of unsaved text in another tab.
+- `workspaceSearch.spec.ts` covers opening the quick switcher from
+  **搜索**, **书签** and a collapsed sidebar, returning to **文件列表**,
+  keyboard menu navigation, same-name results in different folders,
+  backdrop dismissal and opening or creating notes.
+- `workspaceSidebar.spec.ts` covers the five tools, recursive expansion
+  and collapse, indentation by depth, nested creation,
+  auto-reveal, grouped bookmarks after reload, folder history removal
+  and a 120 px sidebar with reduced motion.
 - external conflict: dirty tab + disk change → dialog → 保留当前版本;
 - crash recovery: launch draft → 查看源码 → 恢复.
 
@@ -92,9 +103,10 @@ Covered flows (real CodeMirror interactions, no reducer calls):
 
 ```sh
 npm run test:native -- --build --scenario smoke   # build + one scenario
-npm run test:native -- --build --scenario all     # build + all six scenarios
+npm run test:native -- --build --scenario all     # build + all seven scenarios
+npm run test:native -- --build --scenario sidebar # create, bookmark and relaunch
 npm run test:native -- --build --scenario presentation  # two synchronized windows
-npm run test:native -- --build --scenario assistant     # isolated CLI fixture
+npm run test:native -- --build --scenario assistant     # two launches with a CLI fixture
 node scripts/native-e2e.mjs --release --scenario all   # optimized test build
 node scripts/native-e2e.mjs --app <path>          # reuse a built test binary
 ```
@@ -140,8 +152,9 @@ requests it.
 | Scenario | What is driven | External verification |
 | --- | --- | --- |
 | `smoke` | argv open → editor mounted | report path is canonical; text and BOM/CRLF match the fixture; fixture bytes unchanged |
+| `sidebar` | create `Notes/` and `Alpha.md`, sort by descending name, bookmark the note and switch back to `sidebar.md`. Relaunch, check the restored order and activate the bookmark. | Node checks the directory, empty note, canonical bookmark target and unchanged BOM/CRLF fixture on both launches. |
 | `presentation` | open the audience window, show presenter notes, advance a step and switch to reading | the other webview acknowledges each rendered step without the note. Check the same editor instance, clean status and unchanged BOM/CRLF bytes. |
-| `assistant` | select an unsaved passage, switch models, enable Fast, set effort, preview a long reference, apply and undo | the fixture checks both IDs, the thread and turn tiers, selection isolation, a path-only attachment and three successive pages against the exact reference text. The original BOM/CRLF fixture is byte-identical. |
+| `assistant` | review and undo an edit, continue across tabs and after stopping, start a new chat, reselect the original and relaunch | the fixture checks both thread IDs, the exact reference pages and native resume. Node verifies both saved conversations and unchanged BOM/CRLF fixture bytes. |
 | `edit-save` | CodeMirror edit → controller save → Rust write | saved bytes keep `EF BB BF`, every newline stays CRLF, the edit token occurs exactly once |
 | `external-change` | external rewrite of a clean tab → watcher reload; dirty tab → conflict dialog → 载入磁盘版本 | reloaded text matches the external write; dirty buffer survives; resolved text equals final disk bytes |
 | `recovery` | edit → poll `listDrafts()` until the draft is durable → `draft-ready` → **SIGKILL** → relaunch → restore | the persisted draft (read by its real id) survives the kill unchanged; restored tab is dirty and its text/hash match the archived draft |
@@ -152,6 +165,40 @@ the runner reports the id it actually listed and the orchestrator reads
 `recovery/<id>.json` through `listDrafts()`' result. Legacy
 `draft-document-N` leftovers remain readable and are migrated by
 `restoreDraft` into a namespaced owner copy before being discarded.
+
+### Assistant restart and resume
+
+Run `npm run test:native -- --build --scenario assistant` with a display.
+The dedicated test binary starts a copy of itself with
+`--opus-assistant-fixture` as a synthetic Codex App Server over stdio.
+During this scenario Rust uses the isolated `HOME` for skills and
+`HOME/.opus-test-chat` for history and session links on every platform.
+The launcher blocks real CLIs. The fixture needs no login or network.
+
+1. The first launch selects an unsaved passage, changes the model and
+   reasoning effort, enables Fast and chooses one skill. The first message
+   includes the question, that skill's guidance, the selected text and a
+   relative reference path. Three follow-ups deliver one new page each. The fixture
+   joins them and verifies the exact source before proposing a replacement.
+2. The runner applies the change, undoes it, then continues the conversation
+   in a different tab. It interrupts a streaming reply and asks again on the
+   same thread. The same question in **新对话** must yield a different answer.
+   It reselects the original chat in **最近对话** and discards both dirty
+   fixture tabs. Node checks both native session links separately from
+   `history.json`, which must omit the interrupted turn, raw source text,
+   skill definitions and native IDs.
+3. A second app launch restores the selected conversation's three completed
+   turns, model and effort with Fast off. The applied status survives and
+   no old edit controls remain. The fixture requires `thread/resume` with
+   the exact original ID. The next message must contain the new question
+   and current document without replaying the transcript. Node checks the
+   updated archive and the unchanged source file again.
+
+This exercises real Tauri IPC, process management and local persistence.
+The fixture verifies the protocol Opus sends. It cannot verify an installed
+CLI's authentication, session retention, context compaction or model recall.
+
+### Diagnostics
 
 Diagnostics land in `test-results/native-e2e/run-<timestamp>/`:
 `summary.json` (status, markers, launches, fixture/app hashes, cleanup
@@ -182,7 +229,7 @@ test data are cleaned in `finally`.
   `run-2026-11-20T22-38-07-511Z` (`smoke`, `edit-save`, `external-change`,
   `recovery` all passed). Do not infer a macOS native pass from the unit
   tests or from the Linux job.
-- Linux: the `native-e2e` CI job is configured to run all six scenarios
+- Linux: the `native-e2e` CI job is configured to run all seven scenarios
   under `xvfb-run`; it is the automated native gate, but no Linux pass is
   recorded here — treat it as pending CI until the job result is confirmed.
 - Windows: the Rust feature and commands compile in the Windows CI check, but
@@ -192,6 +239,36 @@ test data are cleaned in `finally`.
   associations, macOS/Windows IME behavior, drag-in from the OS file manager,
   and signed-installer/Gatekeeper acceptance. The native suite does not
   replace the checklists below.
+
+## Sidebar acceptance on desktop
+
+Use two temporary folders and a nested Markdown note on each platform.
+
+1. Open **打开快速切换** from each view and with the sidebar collapsed.
+   Check that same-name notes show their folders below their names. Esc
+   and clicking outside should preserve the view and query. Verify ↑ and ↓, → at the end of
+   the input, ← to leave the menu and Shift+Enter to create a note. Confirm
+   that accepting an IME candidate does not open or create a file.
+2. Expand the sidebar from the title bar. In **文件列表**, hover over the
+   five dots, then reach the same tools with Tab and ← or →. Try all six
+   sort orders. Folders stay first. Enable **自动显示当前文件**, switch to
+   the nested note and verify that the tree reveals it without taking
+   focus. **全部折叠** should keep the branches closed until the next tab
+   change. Click the same button again and verify **全部展开** opens
+   previously unvisited subfolders. Collapse during loading and verify
+   late results do not reopen the tree.
+3. Hover over a folder to count its immediate children. Hold Cmd or
+   Ctrl over a note with unsaved edits. Check the live text, then
+   switch views or scroll and check that the preview disappears. **搜索**
+   should still find the saved version.
+4. Bookmark a file, a folder and a query. Group and reorder them, rename
+   a bookmark with F2 and dissolve the group. Check each target after
+   relaunch. Use the bottom switcher beside **设置** to change folders.
+   Only the new folder's bookmarks and standalone entries should appear.
+5. In **管理文件夹…**, remove the active folder from history. Check the
+   welcome page and manager after relaunch. The current folder remains
+   available in the switcher. Check that files, tabs, recent files and
+   bookmarks survive.
 
 ## Assistant acceptance on desktop
 
@@ -225,7 +302,7 @@ chip should blur under ×. Its width and surrounding text must stay fixed.
 Try Backspace, undo, IME confirmation and Escape. Check that a
 literal URL stays plain text. Switch agents and verify that ordinary draft
 text survives without the old skill bindings. The native assistant fixture
-checks that only selected guidance reaches the CLI on every reference round.
+checks that only selected guidance reaches the CLI in the initial message.
 Check language labels at the top right of fenced blocks in the editor,
 presentation and chat. Revealing the source still hides the editor badge.
 
@@ -238,10 +315,11 @@ the **片段** marker and the separate remove button. Cancelling the preview
 of an oversized file should preserve the question and any earlier references.
 The preview must never start a turn, edit a document or launch a presentation.
 Request several notes over successive rounds. Verify the first request has
-relative paths only for those attachments. Check that one waiting
-indicator remains in place through the requests, then close the workspace
-during a read. Ensure no late answer or follow-up
-request appears and the user's new draft survives.
+relative paths only for those attachments. Each follow-up must use the
+same chat and send only new pages and the remaining offers. Check that
+one waiting indicator remains in place through the requests, then close
+the workspace during a read. Ensure no late answer or follow-up request
+appears and the user's new draft survives.
 
 Ask for advice, a direct rewrite and an appended paragraph without toggling
 an edit mode. Check ordinary answers, manual preview, automatic replacement
@@ -267,23 +345,47 @@ Test reduced motion, cancellation and errors. Verify the model picker
 and recent chat labels still identify the selected model.
 
 Check the alignment of the paperclip, model label, context ring and
-Send/Stop button. Hover, click and keyboard-focus the ring. Check that
+**发送** or **停止生成** button. Hover, click and keyboard-focus the ring. Check that
 the dark tooltip stays over the text field in both themes at minimum pane
 width, leaves the controls in place and closes on Escape. Verify
-that a decreasing count, a fresh reference request and a cancelled request
-cannot show stale totals. Switch models, agents, tabs and recent chats.
-Missing window sizes should show a dashed ring without a percentage. In
+that the previous sample is marked as such until the next report arrives.
+A smaller value must replace the old count. A late update from a cancelled
+request must be ignored. Switch tabs and verify the sample follows the
+conversation. Switch models, assistants and chats and check each separately.
+For a streaming count with no capacity yet, the old arc can remain with
+**圆环显示上次占比**. Verify the new count is never divided by the old
+capacity. A final count with no capacity gives a dashed ring. In
 the native assistant fixture the final request reports 32,000 of 128,000
 tokens. The tooltip should show **25% 已用（剩余 75%）** and
 **已用 32k 标记，共 128k** despite a different cumulative total.
 
-For an offline test the native test
-binary starts a second copy of itself with `--opus-assistant-fixture`. The
-dedicated Cargo feature restricts this path to the assistant scenario. It
-exchanges synthetic App Server messages over stdio. No account is required.
+### Offline assistant checks
 
-Use `cargo test --manifest-path src-tauri/Cargo.toml --lib assistant` for
-offline protocol and cancellation tests. The opt-in `installed_model_catalog`
+```sh
+npx vitest run src/assistant
+npx playwright test tests/e2e/assistant.spec.ts
+cargo test --manifest-path src-tauri/Cargo.toml --lib assistant
+node --test scripts/native-e2e.node-test.mjs
+```
+
+Use the browser tests for tab changes, consent and edit ownership. Use
+Vitest for history load and save failures, pagination, the 128 reference
+follow-up limit and the 768 KiB UTF-8 limit per message. Rust tests cover
+archive validation, complete question and answer recovery, oversize
+recovery errors, protocol handling and cancellation. On Unix, the Rust
+process tests use Node fixtures for all six CLIs. They check live process
+reuse, independent chats, native resume after reopening the store and
+recovery when native resume is unavailable. A temporary failure must
+never send history to a new session. A transport failure after submission
+must never send the same prompt twice.
+
+The [native restart scenario](#assistant-restart-and-resume) exercises
+two real app launches with a Codex fixture. Keep real accounts, private
+notes and credentials out of all automated checks.
+
+### Optional checks with an installed CLI
+
+The opt-in `installed_model_catalog`
 test reads metadata from the CLI designated by `OPUS_TEST_ASSISTANT` and sends
 no chat turn. The separate ignored `one_live_cli_echo`
 test requires an explicitly selected provider and uses that account's quota.
@@ -293,12 +395,23 @@ For a permitted live check use a synthetic prompt and a single provider.
 OPUS_TEST_ASSISTANT=codex cargo test --manifest-path src-tauri/Cargo.toml --lib assistant::tests::one_live_cli_echo -- --ignored --nocapture
 ```
 
-For a desktop check, see [the assistant guide](assistant.md). Start in an
-unsaved document. Check that changing providers preserves unsent text,
-recent chats remain separate, removing a selection cannot broaden a draft,
-and a stopped reply cannot be applied. Reopen the app to inspect the saved
-width, provider and model preferences. Opus session metadata must omit
-the text and history.
+For manual acceptance, use synthetic notes and a test account with
+permission to send messages. Follow [the assistant guide](assistant.md).
+
+1. Start **新对话**. Ask about an unsaved selection, switch tabs, then
+   close the source. The answer should stay in the same conversation,
+   with no edit available for the other tab. Try again with two identical
+   notes and keep both open. Only the original unchanged tab may apply it.
+2. Continue from the welcome screen. Switch assistants and back, then
+   reopen Opus. Check the selected conversation, width, provider and model
+   preferences. Earlier answers should be readable without edit controls.
+   If Opus reports local recovery, reattach any required sources.
+3. Confirm **新对话** stays empty through a relaunch until you send.
+   Reopen the original through **最近对话**, stop a reply and check that
+   it cannot be applied. Check **重新编辑** with an empty draft and with
+   newer text. Remove only a test chat and verify it stays out of the
+   Opus list after relaunch. CLI and service records may still exist.
+
 Use the operating system's IME and clipboard for manual acceptance.
 
 ## Presentation acceptance on desktop
@@ -556,9 +669,9 @@ should keep its requirement and marker. Public builds must have no
       duplicate shortcut panel. Launch actions retain the real keyboard
       shortcuts; recent rows have no file icons and show compact parent
       directories. The 44 px activity rail stays at the far left when the
-      explorer is expanded, collapsed, or animating. Its 18 px 文件, 搜索
-      and AI 助手 icons sit in 36 px controls. Each visible pane has an
-      active highlight. Settings stay at the bottom right of the expanded sidebar.
+      explorer is expanded, collapsed, or animating. Its two 32 px controls
+      are 打开快速切换 and AI 助手. Settings stay at the bottom right of
+      the expanded sidebar. Run the [sidebar checks](#sidebar-acceptance-on-desktop).
       Check the launch/recent column at wide and narrow window sizes.
     - **顶部文件标签与资源管理器**: document tabs share the unified top bar,
       aligned to the editor column without covering the activity rail or file
@@ -572,11 +685,13 @@ should keep its requirement and marker. Public builds must have no
       wash. Left/Right switches tabs. The selected tab stays in view when the
       window narrows. Close buttons reveal on hover/focus. Only the last tab
       springs a create button out to its right. Blank top-bar regions drag the
-      native window without capturing tab controls. The persistent left explorer shows
-      资源管理器, only directories and `.md`/`.markdown` files, and an
-      打开文件夹 entry when empty. Dirty status uses the accent, conflict red,
-      and missing muted. Try creating a file under the last folder. Check
-      long names have tooltips and deep paths leave room for renaming.
+      native window without capturing tab controls. The sidebar stacks
+      文件列表, 搜索 and 书签 above the active pane. The tree shows folders
+      and Markdown files with their extensions hidden. Check 打开文件夹
+      when empty. Check that tabs show the accent for unsaved edits,
+      red for conflicts and a muted indicator for missing files. Create
+      a file under the last folder. Check that long file names have
+      tooltips and deep paths leave room for renaming.
     - **头部图标按钮**: the explorer toggle remains in the titlebar.
       View mode, translation and presentation stay in the outline toolbar.
       The outline shares the selected-row fill, with stronger parent
@@ -737,6 +852,7 @@ in WebView2 using Ctrl+C to copy.
     with the same expectations as the macOS checklist §Appearance: tab row
     states and status dots, icon buttons with tooltips, 阅读/编辑 toggle,
     sidebar drag-resize, thin scrollbars, custom accent and keyboard focus.
+    Repeat the [sidebar checks](#sidebar-acceptance-on-desktop) in WebView2.
 
 ## Intentional environment-only limitations
 
@@ -755,9 +871,9 @@ in WebView2 using Ctrl+C to copy.
   composition details — are expected and are not regressions. The
   browser-shell E2E and perf harnesses run Chromium, so their numbers track
   the Windows engine more closely than the macOS one.
-- **The native suite covers a fixed scenario set, not the whole product.** It
-  drives argv open, edit/save, external clean reload and dirty conflict, and
-  crash recovery through the real backend. Playwright remains the broad UI
+- **Native coverage** includes argv open, edit/save, external clean reload,
+  dirty conflict, crash recovery, presentation windows, assistant resume
+  and sidebar restore through the real backend. Playwright remains the broad UI
   suite and still uses the in-memory port; unit/component tests cover the
   remaining port-contract behavior. Native save dialogs, OS file
   associations, IME, and signed-installer acceptance are not automated.
@@ -813,7 +929,7 @@ in WebView2 using Ctrl+C to copy.
 | 1 | Install and launch on macOS | Release packaging + notarization (`docs/releasing.md`); bundle verification (`scripts/verify-macos-bundle.sh`); manual checklist preamble |
 | 2 | Open/drag/create/save Markdown from anywhere | vitest document/save suites; E2E open-two-files + edit/save; manual §Open paths, §6, §7 |
 | 3 | Multiple tabs in one window | vitest tab suites; E2E tab open/switch/close-cancel; manual §8, §9 |
-| 4 | Optional folder with collapsible sidebar | vitest workspace/tree suites; E2E folder-drawer flow; manual §3, §18 |
+| 4 | Optional folder with collapsible sidebar | Vitest workspace suites, Playwright tree and switcher flows, native `sidebar`, [desktop checks](#sidebar-acceptance-on-desktop) |
 | 5 | Markdown + LaTeX source editing and live typesetting | vitest live-preview/math suites; E2E reading/editing toggle + LaTeX success/error; manual §5, §7 |
 | 6 | No unsaved-content loss on save failure, external change, or crash | vitest conflict/recovery/save-failure suites; E2E conflict + recovery; manual §13–§17 |
 | 7 | Light / Dark / System with consistent Baseline styling | vitest theme suites; `docs/screenshots/`; manual §19, §20 |

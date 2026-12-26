@@ -106,6 +106,9 @@ class InspectablePort implements DocumentPort {
   async saveClipboardImage() { return null; }
   async listAssistantSkills() { return []; }
   async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async loadAssistantHistory() { return []; }
+  async saveAssistantHistory() {}
+  async releaseAssistant() {}
   async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
@@ -122,6 +125,7 @@ class InspectablePort implements DocumentPort {
   async searchWorkspace() { return { matches: [], truncated: false }; }
   async listTranslationModels() { return []; }
   async createMarkdownFile(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
+  async createDirectory(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameEntry(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameDocument(): Promise<string> { throw new DocumentPortError("io", "not supported"); }
   async trashEntry() {}
@@ -570,21 +574,22 @@ describe("AppShell", () => {
     );
     await user.click(screen.getByRole("button", { name: "打开文件" }));
     await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
-    await screen.findByRole("treeitem", { name: "Child" });
-    await user.click(screen.getByRole("button", { name: "收起 Alpha" }));
+    const outline = within(screen.getByRole("complementary", { name: "大纲侧栏" }));
+    await outline.findByRole("treeitem", { name: "Child" });
+    await user.click(outline.getByRole("button", { name: "收起 Alpha" }));
 
     act(() => replaceEditorText("# Alpha"));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "全部折叠" })).toBeDisabled();
+      expect(outline.getByRole("button", { name: "全部折叠" })).toBeDisabled();
       expect(
-        screen.queryByRole("button", { name: "展开 Alpha" }),
+        outline.queryByRole("button", { name: "展开 Alpha" }),
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByRole("button", { name: "收起 Alpha" }),
+        outline.queryByRole("button", { name: "收起 Alpha" }),
       ).not.toBeInTheDocument();
     });
     act(() => replaceEditorText("# Alpha\n## Child"));
-    await screen.findByRole("treeitem", { name: "Child" });
+    await outline.findByRole("treeitem", { name: "Child" });
   });
 
   it("reading mode renders fully without revealing markers and rejects edits", async () => {
@@ -1159,10 +1164,12 @@ describe("AppShell workspace drawer", () => {
     const empty = screen.getByRole("complementary", { name: "侧栏" });
     expect(within(empty).getByText("尚未打开文件夹。")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "打开文件夹" }));
+    await user.click(within(empty).getByRole("button", { name: "打开文件夹（文件列表）" }));
 
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
-    expect(within(sidebar).getByText("notes")).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: "切换文件夹" })).toHaveAttribute("title", "/notes");
+    expect(within(sidebar).queryByText("资源管理器")).not.toBeInTheDocument();
+    expect(sidebar.querySelector(".sidebar-title")).toBeNull();
     expect(
       await within(sidebar).findByRole("treeitem", { name: "alpha.md" }),
     ).toBeInTheDocument();
@@ -1198,7 +1205,7 @@ describe("AppShell workspace drawer", () => {
     expect(editor()).toHaveTextContent("saved");
   });
 
-  it("collapses the explorer without removing horizontal document tabs", async () => {
+  it("keeps the file list open on repeat clicks and document tabs visible on collapse", async () => {
     const user = userEvent.setup();
     render(<AppShell port={workspacePort()} />);
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
@@ -1208,11 +1215,15 @@ describe("AppShell workspace drawer", () => {
     );
     expect(screen.getByRole("tab", { name: /alpha\.md/ })).toBeVisible();
 
-    await user.click(within(sidebar).getByRole("button", { name: "资源管理器" }));
-    expect(within(sidebar).queryByRole("tree")).not.toBeInTheDocument();
+    await user.click(within(sidebar).getByRole("button", { name: "文件列表", pressed: true }));
+    expect(within(sidebar).getByRole("tree", { name: "工作区文件" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "快速切换" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(screen.queryByRole("tree", { name: "工作区文件" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /alpha\.md/ })).toBeVisible();
 
-    await user.click(within(sidebar).getByRole("button", { name: "资源管理器" }));
+    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     expect(within(sidebar).getByRole("tree", { name: "工作区文件" })).toBeVisible();
   });
 
@@ -1220,15 +1231,18 @@ describe("AppShell workspace drawer", () => {
     const user = userEvent.setup();
     render(<AppShell port={workspacePort()} />);
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
-    await screen.findByRole("complementary", { name: "侧栏" });
+    const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
+    const header = screen.getByRole("banner", { name: "应用标题栏" });
 
-    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    const collapse = within(header).getByRole("button", { name: "收起侧栏", expanded: true });
+    expect(collapse).toHaveAttribute("aria-controls", sidebar.id);
+    await user.click(collapse);
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
-    expect(
-      await screen.findByRole("complementary", { name: "侧栏" }),
-    ).toBeInTheDocument();
+    const expand = within(header).getByRole("button", { name: "展开侧栏", expanded: false });
+    expect(expand).toHaveAttribute("aria-controls", sidebar.id);
+    await user.click(expand);
+    expect(screen.getByRole("complementary", { name: "侧栏" })).toBe(sidebar);
   });
 
   it("keeps the activity rail usable while the explorer is collapsed", async () => {
@@ -1250,6 +1264,14 @@ describe("AppShell workspace drawer", () => {
     expect(within(header).getByRole("button", { name: "展开侧栏" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "展开侧栏" })).toHaveLength(1);
+
+    await user.click(within(rail).getByRole("button", { name: "打开快速切换" }));
+    const dialog = await screen.findByRole("dialog", { name: "快速切换" });
+    expect(within(dialog).getByRole("combobox", { name: "切换或创建文件" })).toHaveFocus();
+    await user.click(await within(dialog).findByRole("option", { name: /alpha\.md/ }));
+    expect(await screen.findByRole("tab", { name: "alpha.md", selected: true })).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "侧栏" })).not.toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "展开侧栏" })).toBeVisible();
   });
 
   it("opens settings from the expanded sidebar and restores focus on close", async () => {
@@ -1288,16 +1310,18 @@ describe("AppShell workspace drawer", () => {
     expect(rail).toHaveStyle({ width: "0px" });
   });
 
-  it("closes the workspace back to the empty explorer", async () => {
+  it("closes the workspace from the folder switcher and keeps the sidebar open", async () => {
     const user = userEvent.setup();
     render(<AppShell port={workspacePort()} />);
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
 
-    await user.pointer({
-      keys: "[MouseRight]",
-      target: within(sidebar).getByText("notes"),
-    });
+    const switcher = within(sidebar).getByRole("button", { name: "切换文件夹" });
+    expect(switcher).toHaveAttribute("aria-haspopup", "menu");
+    expect(switcher).toHaveAttribute("aria-expanded", "false");
+    await user.hover(switcher);
+    await user.click(switcher);
+    expect(switcher).toHaveAttribute("aria-expanded", "true");
     await user.click(
       within(await screen.findByRole("menu")).getByRole("menuitem", {
         name: "关闭文件夹",
@@ -1306,10 +1330,50 @@ describe("AppShell workspace drawer", () => {
 
     expect(screen.getByRole("complementary", { name: "侧栏" })).toBeVisible();
     expect(screen.getByText("尚未打开文件夹。")).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: "打开文件夹（文件列表）" })).toBeEnabled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "收起侧栏" })).toBeVisible();
   });
 
-  it("persists collapse preferences and restores them from the session", async () => {
+  it("switches folders from search without replacing the dirty document in the editor", async () => {
+    const user = userEvent.setup();
+    const port = new MemoryDocumentPort(
+      new Map([
+        ["/notes/alpha.md", file("/notes/alpha.md")],
+        ["/archive/beta.md", file("/archive/beta.md")],
+      ]),
+      {
+        session: {
+          recent: [],
+          openPaths: ["/notes/alpha.md"],
+          activePath: "/notes/alpha.md",
+          workspacePath: "/notes",
+          workspaceFolders: ["/notes", "/archive"],
+        },
+      },
+    );
+    render(<AppShell port={port} />);
+    const sidebar = within(screen.getByRole("complementary", { name: "侧栏" }));
+    await sidebar.findByRole("treeitem", { name: "alpha.md" });
+    await screen.findByRole("textbox", { name: "Markdown 编辑器" });
+    act(() => replaceEditorText("unsaved changes"));
+    await user.click(sidebar.getByRole("button", { name: "搜索", pressed: false }));
+    await user.click(sidebar.getByRole("button", { name: "切换文件夹" }));
+    const menu = screen.getByRole("menu", { name: "切换文件夹" });
+    expect(within(menu).getByRole("menuitemradio", { checked: true })).toHaveAccessibleName("notes");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "archive", checked: false }));
+
+    expect(await sidebar.findByRole("treeitem", { name: "beta.md" })).toBeVisible();
+    expect(sidebar.getByRole("button", { name: "切换文件夹" })).toHaveAttribute("title", "/archive");
+    expect(sidebar.queryByRole("treeitem", { name: "alpha.md" })).not.toBeInTheDocument();
+    expect(sidebar.getByRole("button", { name: "文件列表", pressed: true })).toBeVisible();
+    expect(screen.getByRole("tab", { name: /alpha\.md/, selected: true })).toBeVisible();
+    expect(editor()).toHaveTextContent("unsaved changes");
+    await expect(port.openPath("/notes/alpha.md")).resolves.toMatchObject({ text: "saved" });
+    await waitFor(() => expect(port.session?.workspacePath).toBe("/archive"));
+  });
+
+  it("restores whole-sidebar collapse but ignores the obsolete file section preference", async () => {
     const user = userEvent.setup();
     const port = new MemoryDocumentPort(
       new Map([["/notes/a.md", file("/notes/a.md")]]),
@@ -1323,7 +1387,7 @@ describe("AppShell workspace drawer", () => {
           sidebar: {
             collapsed: true,
             tabsSectionCollapsed: true,
-            filesSectionCollapsed: false,
+            filesSectionCollapsed: true,
             width: 300,
           },
         },
@@ -1337,10 +1401,8 @@ describe("AppShell workspace drawer", () => {
 
     await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
-    expect(within(sidebar).getByRole("tree", { name: "工作区文件" })).toBeVisible();
-
-    await user.click(within(sidebar).getByRole("button", { name: "资源管理器" }));
-    expect(within(sidebar).queryByRole("tree")).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: "文件列表", pressed: true })).toBeVisible();
+    expect(await within(sidebar).findByRole("tree", { name: "工作区文件" })).toBeVisible();
     await waitFor(() =>
       expect(port.session?.sidebar).toEqual({
         collapsed: false,
@@ -1493,7 +1555,7 @@ describe("AppShell workspace drawer", () => {
     await screen.findByRole("button", { name: "展开侧栏" });
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
 
-    // An explicit 打开文件夹 for the already-open workspace reveals it again.
+    // An explicit header toggle reveals the restored workspace.
     await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
     expect(
@@ -1501,20 +1563,21 @@ describe("AppShell workspace drawer", () => {
     ).toBeInTheDocument();
   });
 
-  it("points section headers at their collapsible content with aria-controls", async () => {
+  it("connects each active sidebar view to its visible panel with aria-controls", async () => {
     const user = userEvent.setup();
     render(<AppShell port={workspacePort()} />);
     await user.click(screen.getByRole("button", { name: "打开文件夹" }));
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
-    await user.click(
-      await within(sidebar).findByRole("treeitem", { name: "alpha.md" }),
-    );
-
-    for (const name of ["资源管理器"]) {
-      const header = within(sidebar).getByRole("button", { name });
-      const controlledId = header.getAttribute("aria-controls");
-      expect(controlledId).toBeTruthy();
-      expect(document.getElementById(controlledId!)).not.toBeNull();
+    const views = within(sidebar).getByRole("group", { name: "侧栏视图" });
+    const buttons = within(views).getAllByRole("button");
+    expect(buttons.map(button => button.textContent)).toEqual(["文件列表", "搜索", "书签"]);
+    for (const button of buttons) {
+      await user.click(button);
+      const panel = document.getElementById(button.getAttribute("aria-controls") ?? "");
+      expect(sidebar).toContainElement(panel);
+      expect(panel).toBeVisible();
+      expect(panel).not.toContainElement(views);
+      expect(panel).not.toContainElement(within(sidebar).getByRole("button", { name: "设置" }));
     }
   });
 });
@@ -1653,7 +1716,8 @@ describe("AppShell recent items and recovery", () => {
     );
 
     const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
-    expect(within(sidebar).getByText("notes")).toBeVisible();
+    expect(within(sidebar).getByRole("button", { name: "切换文件夹" })).toHaveAttribute("title", "/notes");
+    expect(within(sidebar).getByRole("button", { name: "文件列表", pressed: true })).toBeVisible();
     expect(
       await within(sidebar).findByRole("treeitem", { name: "a.md" }),
     ).toBeVisible();
@@ -2005,7 +2069,11 @@ describe("AppShell conflict and save-failure dialogs", () => {
 
       menu.emit("menu.open_folder");
 
-      expect(await screen.findByRole("complementary", { name: "侧栏" })).toBeVisible();
+      const sidebar = await screen.findByRole("complementary", { name: "侧栏" });
+      expect(sidebar).toBeVisible();
+      await waitFor(() =>
+        expect(within(sidebar).getByRole("button", { name: "切换文件夹" })).toHaveAttribute("title", "/ws"),
+      );
     });
 
     it("saves the active document as on menu.save_as and ignores it without an active tab", async () => {
@@ -2120,8 +2188,8 @@ describe("AppShell conflict and save-failure dialogs", () => {
       ).toBeVisible();
       const rail = screen.getByRole("navigation", { name: "活动栏" });
       expect(within(screen.getByRole("complementary", { name: "侧栏" })).getByRole("button", { name: "设置" })).toBeVisible();
-      expect(within(rail).getByRole("button", { name: "文件" })).toBeVisible();
-      expect(within(rail).getByRole("button", { name: "搜索" })).toBeVisible();
+      expect(within(rail).getByRole("button", { name: "打开快速切换" })).toBeVisible();
+      expect(within(rail).getByRole("button", { name: "AI 助手" })).toBeVisible();
       // The view-mode/translation toggles live in the outline and only
       // render while the outline panel is open.
       await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
@@ -2752,7 +2820,7 @@ describe("AppShell context menus and document title", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("opens the tab context menu with rename, save and close; save enables when dirty", async () => {
+  it("offers rename, save, bookmark and close on a saved tab and enables save when dirty", async () => {
     const user = userEvent.setup();
     const port = new InspectablePort([file("/notes/a.md", "saved")]);
     render(<AppShell port={port} />);
@@ -2763,6 +2831,7 @@ describe("AppShell context menus and document title", () => {
     expect(menuItems()).toEqual([
       "重命名",
       "保存",
+      "加入书签",
       "关闭标签",
     ]);
     // Closing a tab is a normal action, not a destructive one.
@@ -2800,12 +2869,14 @@ describe("AppShell context menus and document title", () => {
     const tab = screen.getByRole("tab", { name: /未命名/ });
     fireEvent.contextMenu(tab, { clientX: 100, clientY: 100 });
     expect(menuItem("重命名")).toBeEnabled();
+    expect(screen.queryByRole("menuitem", { name: /书签/ })).not.toBeInTheDocument();
     await user.click(menuItem("重命名"));
     await waitFor(() => expect(port.writes).toHaveLength(1));
     expect(port.writes[0]).toMatchObject({ targetPath: "/notes/named.md" });
     const namedTab = await screen.findByRole("tab", { name: /named\.md/ });
 
     fireEvent.contextMenu(namedTab, { clientX: 100, clientY: 100 });
+    expect(menuItem("加入书签")).toBeEnabled();
     await user.click(menuItem("关闭标签"));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();

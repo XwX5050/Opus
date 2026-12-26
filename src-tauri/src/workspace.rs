@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 pub enum WorkspaceError {
@@ -64,6 +65,28 @@ pub struct DirectoryEntry {
     pub name: String,
     pub path: PathBuf,
     pub is_directory: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_unix_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_unix_ms: Option<u128>,
+}
+
+impl DirectoryEntry {
+    fn new(path: PathBuf, is_directory: bool, metadata: Option<&fs::Metadata>) -> Self {
+        let unix_ms =
+            |time: SystemTime| time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis());
+        Self {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path,
+            is_directory,
+            modified_unix_ms: metadata.and_then(|m| m.modified().ok()).and_then(unix_ms),
+            created_unix_ms: metadata.and_then(|m| m.created().ok()).and_then(unix_ms),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -94,7 +117,7 @@ fn is_hidden(path: &Path) -> bool {
 fn has_hidden_attribute(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    fs::metadata(path)
+    fs::symlink_metadata(path)
         .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
         .unwrap_or(false)
 }
@@ -106,7 +129,7 @@ fn has_hidden_attribute(_path: &Path) -> bool {
 
 /// Canonicalizes the opened root. Temp directories on macOS live behind a
 /// `/var` symlink, so every boundary check compares canonical paths.
-fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
+pub(crate) fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
     if !root.is_absolute() {
         return Err(WorkspaceError::NotAbsolute {
             path: root.to_path_buf(),
@@ -127,12 +150,11 @@ fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
     Ok(canonical)
 }
 
-/// Resolves an existing entry inside the root, rejecting anything whose
+/// Resolves an existing entry inside the canonical root, rejecting anything whose
 /// canonical path escapes it (through `..` or symlinks).
 fn resolve_existing(root: &Path, relative: &Path) -> Result<PathBuf, WorkspaceError> {
-    let root = canonical_root(root)?;
     let candidate = if relative.as_os_str().is_empty() {
-        root.clone()
+        root.to_owned()
     } else {
         root.join(relative)
     };
@@ -145,7 +167,7 @@ fn resolve_existing(root: &Path, relative: &Path) -> Result<PathBuf, WorkspaceEr
             source: error,
         },
     })?;
-    if !canonical.starts_with(&root) {
+    if !canonical.starts_with(root) {
         return Err(WorkspaceError::OutsideRoot { path: canonical });
     }
     Ok(canonical)
@@ -184,8 +206,8 @@ fn resolve_entry_for_mutation(root: &Path, relative: &Path) -> Result<PathBuf, W
     Ok(candidate)
 }
 
-/// Resolves the parent directory of a not-yet-existing target and returns
-/// the canonical target path after the boundary check.
+/// Resolves the parent directory of a not-yet-existing target inside a
+/// canonical root and returns the target path after the boundary check.
 fn resolve_new_target(root: &Path, relative: &Path) -> Result<PathBuf, WorkspaceError> {
     if relative.as_os_str().is_empty() || relative.is_absolute() {
         return Err(WorkspaceError::InvalidName {
@@ -222,11 +244,11 @@ pub fn open_workspace(root: &Path) -> Result<WorkspaceRootInfo, WorkspaceError> 
 }
 
 /// Lists one directory level only: non-hidden subdirectories first, then
-/// Markdown files, each group sorted case-insensitively by name. Symlinks
-/// are classified by their target so a link to a directory can be expanded;
-/// expanding it re-runs the boundary check against the canonical target.
+/// Markdown files, each group sorted case-insensitively by name. Classify
+/// links by their in-root target, but use the link's own timestamps.
 pub fn list_directory(root: &Path, relative: &Path) -> Result<Vec<DirectoryEntry>, WorkspaceError> {
-    let directory = resolve_existing(root, relative)?;
+    let root = canonical_root(root)?;
+    let directory = resolve_existing(&root, relative)?;
     if !directory.is_dir() {
         return Err(WorkspaceError::NotADirectory { path: directory });
     }
@@ -245,23 +267,24 @@ pub fn list_directory(root: &Path, relative: &Path) -> Result<Vec<DirectoryEntry
         if is_hidden(&path) {
             continue;
         }
-        // `fs::metadata` follows symlinks; broken links are skipped.
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if metadata.is_dir() {
-            directories.push(DirectoryEntry {
-                name,
-                path,
-                is_directory: true,
-            });
-        } else if metadata.is_file() && is_markdown(&path) {
-            files.push(DirectoryEntry {
-                name,
-                path,
-                is_directory: false,
-            });
+        let kind = if metadata.is_symlink() {
+            let Ok(target) = resolve_existing(&root, &path) else {
+                continue;
+            };
+            let Ok(target) = fs::symlink_metadata(target) else {
+                continue;
+            };
+            target.file_type()
+        } else {
+            metadata.file_type()
+        };
+        if kind.is_dir() {
+            directories.push(DirectoryEntry::new(path, true, Some(&metadata)));
+        } else if kind.is_file() && is_markdown(&path) {
+            files.push(DirectoryEntry::new(path, false, Some(&metadata)));
         }
     }
     let by_name = |left: &DirectoryEntry, right: &DirectoryEntry| {
@@ -529,6 +552,54 @@ fn scan_markdown(
     Ok(result)
 }
 
+fn creation_error(path: &Path, source: io::Error) -> WorkspaceError {
+    let path = path.to_owned();
+    if source.kind() == io::ErrorKind::AlreadyExists {
+        WorkspaceError::AlreadyExists { path }
+    } else {
+        WorkspaceError::Io { path, source }
+    }
+}
+
+pub fn create_directory(root: &Path, relative: &Path) -> Result<DirectoryEntry, WorkspaceError> {
+    // Inspect the raw path before Path::components normalizes away empty
+    // and current-directory components. Only existing parents are allowed.
+    let name = relative
+        .to_str()
+        .ok_or_else(|| WorkspaceError::InvalidName {
+            name: relative.display().to_string(),
+        })?;
+    for part in name.split(std::path::is_separator) {
+        if part == ".." {
+            return Err(WorkspaceError::OutsideRoot {
+                path: relative.into(),
+            });
+        }
+        validate_entry_name(part)?;
+        if part.trim().is_empty()
+            || part.contains(['\\', ':'])
+            || part.chars().any(char::is_control)
+        {
+            return Err(WorkspaceError::InvalidName { name: part.into() });
+        }
+    }
+    let root = canonical_root(root)?;
+    let target = resolve_new_target(&root, relative)?;
+    // A visible alias may point into a hidden directory.
+    if target
+        .ancestors()
+        .skip(1)
+        .take_while(|parent| *parent != root)
+        .any(is_hidden)
+    {
+        return Err(WorkspaceError::InvalidName { name: name.into() });
+    }
+    // A single mkdir refuses existing files, directories and dangling symlinks.
+    fs::create_dir(&target).map_err(|error| creation_error(&target, error))?;
+    let metadata = fs::symlink_metadata(&target).ok();
+    Ok(DirectoryEntry::new(target, true, metadata.as_ref()))
+}
+
 pub fn create_markdown_file(
     root: &Path,
     relative: &Path,
@@ -538,27 +609,19 @@ pub fn create_markdown_file(
             path: relative.to_path_buf(),
         });
     }
-    let target = resolve_new_target(root, relative)?;
+    let target = resolve_new_target(&canonical_root(root)?, relative)?;
     // `create_new` is atomic: no exists-then-write race, and it refuses to
     // follow a symlink (even a dangling one) at the target path.
-    fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&target)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => WorkspaceError::AlreadyExists {
-                path: target.clone(),
-            },
-            _ => WorkspaceError::Io {
-                path: target.clone(),
-                source: error,
-            },
-        })?;
-    Ok(DirectoryEntry {
-        name: target.file_name().unwrap().to_string_lossy().into_owned(),
-        path: target,
-        is_directory: false,
-    })
+        .map_err(|error| creation_error(&target, error))?;
+    Ok(DirectoryEntry::new(
+        target,
+        false,
+        file.metadata().ok().as_ref(),
+    ))
 }
 
 /// Validates an entry name for a rename: non-empty, not hidden (no leading
@@ -605,11 +668,11 @@ pub fn rename_to_name(source: &Path, to_name: &str) -> Result<DirectoryEntry, Wo
         path: source.to_path_buf(),
         source: error,
     })?;
-    Ok(DirectoryEntry {
-        name: to_name.into(),
-        is_directory: target.is_dir(),
-        path: target,
-    })
+    let metadata = fs::symlink_metadata(&target).ok();
+    let is_directory = metadata
+        .as_ref()
+        .is_some_and(|m| m.is_dir() || (m.is_symlink() && target.is_dir()));
+    Ok(DirectoryEntry::new(target, is_directory, metadata.as_ref()))
 }
 
 /// Whether `target` names the same entry as `source`. A case-insensitive

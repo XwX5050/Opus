@@ -6,13 +6,15 @@ import { observeSelection } from "../editor/selectionUpdates";
 import Answer from "./Answer";
 import Glyph, { type GlyphName } from "./AssistantGlyph";
 import Composer from "./Composer";
-import { applyChange, captureContext, makePrompt, PromptError, selectionPreview, type Reference } from "./content";
+import { applyChange, captureContext, makeReferencePrompt, PromptError, selectionPreview, type Reference } from "./content";
 import { referenceReader, type Sources } from "./References";
 import { useReferenceIndex } from "./referenceIndex";
 import type { AssistantPreferences, ModelChoice } from "./types";
 import { useModels } from "./useModels";
-import { blank, latestModelTurn, useConversations, type Draft } from "./useConversations";
+import { blank, latestModelTurn, useConversations, type Draft, type Turn } from "./useConversations";
 import "./assistant.css";
+
+const pageSize = 30;
 
 interface Props extends Sources {
   title: string;
@@ -60,16 +62,17 @@ export default function AssistantPanel(props: Props) {
   const { provider } = preferences;
   const models = useModels(port, visible && !blocked, preferences, onChoice);
   const index = useReferenceIndex(port, props.workspace, visible);
-  const book = useConversations(port, tabIds, props.workspace, provider);
+  const book = useConversations(port, tabIds, props.workspace, provider, props.documents);
   const [history, setHistory] = useState(false);
+  const [page, setPage] = useState<{ chatId: string; limit: number; bottom: number }>();
   const [message, setMessage] = useState("");
   const [selection, setSelection] = useState<string | null>(null);
   const hasSelection = selection !== null;
   const field = useRef<HTMLElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const currentTab = book.chats.filter(chat => chat.tab === tabId && chat.provider === provider);
-  const chat = currentTab[0];
+  const conversations = book.chats.filter(chat => chat.provider === provider);
+  const chat = conversations[0];
   const draft = book.drafts.get(tabId) ?? blank;
   const last = chat?.turns.at(-1);
   const busy = last?.status === "streaming";
@@ -79,6 +82,12 @@ export default function AssistantPanel(props: Props) {
   const scope = standalone ? "none" : draft.scope !== "auto" ? draft.scope
     : hasSelection ? "selection" : detached ? "none" : "document";
   const chatId = chat?.id;
+  const limit = page && page.chatId === chatId ? page.limit : pageSize;
+  const documentPath = () => standalone ? null : props.documents().find(doc => doc.id === tabId)?.path;
+  const currentPath = documentPath();
+  const unavailable = !book.ready || blocked || (!standalone && !editor) || currentPath === undefined;
+  const sameSource = (turn: Turn, path: string | null | undefined) =>
+    turn.target?.tab === tabId && turn.target.path === path;
 
   useLayoutEffect(() => {
     if (!editor || !visible) {
@@ -96,7 +105,6 @@ export default function AssistantPanel(props: Props) {
   useLayoutEffect(() => {
     setMessage("");
     setHistory(false);
-    follow.current = true;
   }, [tabId, provider, visible, focusRequest]);
 
   // Opening from a selection is an explicit request to narrow the scope,
@@ -108,8 +116,8 @@ export default function AssistantPanel(props: Props) {
   }, [focusRequest]);
 
   useEffect(() => {
-    if (visible && !blocked && !focusRequest.aborted) field.current?.focus({ preventScroll: true });
-  }, [visible, focusRequest]);
+    if (visible && book.ready && !blocked && !focusRequest.aborted) field.current?.focus({ preventScroll: true });
+  }, [visible, focusRequest, book.ready]);
 
   useLayoutEffect(() => {
     const el = feed.current;
@@ -131,23 +139,42 @@ export default function AssistantPanel(props: Props) {
     if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [last]);
 
+  useLayoutEffect(() => {
+    setPage(undefined);
+  }, [chatId, history, visible]);
+
+  // Prepending older replies must leave the previously visible text in place.
+  useLayoutEffect(() => {
+    const el = feed.current;
+    if (el && page && page.chatId === chatId) el.scrollTop = el.scrollHeight - page.bottom;
+  }, [page]);
+
   if (!visible) return null;
 
   const change = (delta: Partial<Draft>) => {
-    const pin = draft.scope === "auto" && hasSelection && !!delta.text;
-    book.updateDraft(tabId, pin ? { scope: "selection", ...delta } : delta);
+    // Another tab or provider can change the last turn while this draft waits.
+    const pin = draft.scope === "auto" && scope !== "document" && !!delta.text;
+    book.updateDraft(tabId, pin ? { scope, ...delta } : delta);
     setMessage("");
   };
-  const prepare = (text: string, skills: Draft["skills"] = []) => {
-    change({ text, skills });
+  const prepare = (text: string) => {
+    change({ text, skills: [] });
+    field.current?.focus();
+  };
+  const draftEmpty = !draft.text && !draft.skills.length && !draft.references.length;
+  const retry = (turn: Turn) => {
+    if (!draftEmpty || unavailable || !sameSource(turn, documentPath())) return;
+    // Honor both the original restriction and any narrower choice made since.
+    const retryScope = scope === "none" || turn.scope === "none" ? "none"
+      : scope === "selection" || turn.scope === "selection" ? "selection" : draft.scope;
+    change({ ...blank, text: turn.question, skills: turn.skills ?? [], scope: retryScope });
     field.current?.focus();
   };
   const capture = () => captureContext(editor?.state ?? EditorState.create(), scope, title, translated, editable && !!editor);
   const fits = (file: Reference) => {
     try {
-      // Other attachments may never be requested. The exact aggregate
-      // is checked once the assistant has selected the references it needs.
-      makePrompt(draft.text.trim(), capture(), [file], chat?.turns.filter(t => t.status === "done" || t.status === "applied") ?? []);
+      // The CLI receives requested pages in subsequent messages.
+      makeReferencePrompt([file], []);
       return true;
     } catch (error) {
       if (error instanceof PromptError) return false;
@@ -155,9 +182,9 @@ export default function AssistantPanel(props: Props) {
     }
   };
   const send = () => {
-    if (busy || blocked || models.loading || (!standalone && !editor) || editor?.compositionStarted) return;
+    if (unavailable || book.saveFailed || busy || models.loading || editor?.compositionStarted || currentPath !== documentPath()) return;
     try {
-      book.send(tabId, provider, chat, draft, capture(), models, referenceReader(props, draft.references));
+      book.send(tabId, provider, chat, draft, capture(), models, referenceReader(props, draft.references), currentPath);
       follow.current = true;
       setMessage("");
       field.current?.focus();
@@ -180,18 +207,25 @@ export default function AssistantPanel(props: Props) {
           aria-pressed={history} onClick={() => setHistory(!history)}>
           <Glyph icon="history" size={18} />
         </button>
-        <button type="button" className="icon-button" aria-label="新对话" title="新对话"
+        <button type="button" className="icon-button" aria-label="新对话" title="新对话" disabled={!book.ready}
           onClick={() => { setHistory(false); book.fresh(tabId, provider); setMessage(""); field.current?.focus(); }}>
           <Glyph icon="add" size={20} />
         </button>
       </header>
 
+      {(book.loadFailed || book.saveFailed) && (
+        <div role="alert" className="assistant-problem">
+          {book.loadFailed ? "无法读取本机对话记录，已暂停发送以保护原对话。" : "本机对话记录未保存，已暂停发送。请重试后再退出。"}
+          <button type="button" onClick={book.retryHistory}>重试</button>
+        </div>
+      )}
+      {book.releaseFailed && <div role="alert" className="assistant-problem">本机助手的会话关联未能移除。</div>}
       {history ? (
         <div className="assistant-history">
           <h3>最近对话</h3>
-          <p>{standalone ? "仅在本次使用期间保留对话" : "Opus 仅在此标签打开期间保留对话"}</p>
-          {!currentTab.some(c => c.turns.length) && <p>还没有对话</p>}
-          {currentTab.filter(c => c.turns.length > 0).map(c => (
+          <p>同一助手在所有文档中共用对话，重启后可继续。删除只清除 Opus 本机记录。</p>
+          {!conversations.some(c => c.turns.length) && <p>还没有对话</p>}
+          {conversations.filter(c => c.turns.length > 0).map(c => (
             <div key={c.id}>
               <button type="button" aria-current={c.id === chatId || undefined}
                 onClick={() => { book.select(c); setHistory(false); }}>
@@ -211,6 +245,15 @@ export default function AssistantPanel(props: Props) {
               const el = event.currentTarget;
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
             }}>
+            {chat && chat.turns.length > limit && (
+              <div className="assistant-answer-actions">
+                <button type="button" onClick={() => {
+                  const el = feed.current!;
+                  follow.current = false;
+                  setPage({ chatId: chat.id, limit: limit + pageSize, bottom: el.scrollHeight - el.scrollTop });
+                }}>查看更早的消息</button>
+              </div>
+            )}
             {(!chat || !last) ? (
               <div className="assistant-start">
                 <h3>{scope === "none" || !editor?.state.doc.length ? "从一个想法开始" :
@@ -222,18 +265,20 @@ export default function AssistantPanel(props: Props) {
                     <Glyph icon={item.icon} /><span>{item.label}</span><Glyph icon="arrow" size={14} />
                   </button>)}
               </div>
-            ) : chat.turns.map(turn => (
+            ) : chat.turns.slice(-limit).map(turn => (
               <Answer key={turn.id} turn={turn} editor={editor}
-                editable={editable && !blocked} onError={setMessage}
-                onRetry={() => prepare(turn.question, turn.skills)}
+                editable={editable && !translated && !unavailable && sameSource(turn, currentPath)}
+                onError={setMessage}
+                onRetry={draftEmpty && !unavailable && sameSource(turn, currentPath) ? () => retry(turn) : undefined}
                 onReview={review => book.patch(chat.id, turn.id, { review })}
                 onApply={edit => {
-                  if (!editable || blocked || !editor || !applyChange(editor, edit)) {
+                  if (!editable || translated || unavailable || !editor ||
+                      !sameSource(turn, documentPath()) || !applyChange(editor, edit)) {
                     setMessage("原文已变化或正在输入，请确认后重试。");
                     return;
                   }
                   setMessage("");
-                  book.patch(chat.id, turn.id, { status: "applied", context: undefined, review: undefined });
+                  book.patch(chat.id, turn.id, { status: "applied", context: undefined, target: undefined, review: undefined });
                 }}
               />
             ))}
@@ -246,7 +291,7 @@ export default function AssistantPanel(props: Props) {
             modelTurn={models.loading ? undefined : latestModelTurn(chat, models.choice?.model)}
             index={index} scope={scope}
             models={models} standalone={standalone} selection={selection}
-            translated={translated} busy={busy} blocked={blocked || (!standalone && !editor)}
+            translated={translated} busy={busy} blocked={unavailable || book.saveFailed}
             onSend={send} onStop={() => chat && book.stop(chat)}
             onError={setMessage} onEscape={() => editor?.focus()} />
         </>

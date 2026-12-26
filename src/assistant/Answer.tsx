@@ -78,7 +78,7 @@ interface Props {
   editable: boolean;
   onApply: (change: Change) => void;
   onReview: (action?: ReviewAction) => void;
-  onRetry: () => void;
+  onRetry?: () => void;
   onError: (message: string) => void;
 }
 
@@ -116,6 +116,9 @@ export default function Answer({ turn, editor, editable, onApply, onReview, onRe
     <article className="assistant-turn">
       <div className="assistant-question">{questionText(turn)}</div>
       {caption && <small className="assistant-question-caption" title={caption}>{caption}</small>}
+      {turn.restored && (status === "done" || status === "applied") && <small className="assistant-recovery" role="status">
+        已用本机问答恢复上下文，先前的附件原文需重新引用。
+      </small>}
       {response}
       {status !== "streaming" && (
         <div className="assistant-answer-actions">
@@ -136,7 +139,7 @@ export default function Answer({ turn, editor, editable, onApply, onReview, onRe
               )}
             </>
           )}
-          {(status === "failed" || status === "stopped") && (
+          {onRetry && (status === "failed" || status === "stopped") && (
             <button type="button" onClick={onRetry}><Glyph icon="retry" size={14} />重新编辑</button>
           )}
         </div>

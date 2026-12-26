@@ -482,7 +482,7 @@ test("folds the title, keeps it folded across outline republications, and restor
   );
 });
 
-test("uses neutral selection on file/outline rows and icon-only outline header", async ({
+test("marks the active file with bold text and a dot while keeping the outline selection filled", async ({
   page,
 }) => {
   await seed(page, {
@@ -499,15 +499,16 @@ test("uses neutral selection on file/outline rows and icon-only outline header",
 
   const selectedFile = page.getByRole("treeitem", { name: "a.md" });
   await expect(selectedFile).toHaveAttribute("aria-selected", "true");
-  const fileStyle = await selectedFile.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return {
-      background: style.backgroundColor,
-      boxShadow: style.boxShadow,
-    };
+  await expect(selectedFile).toHaveCSS("box-shadow", "none");
+  await expect(selectedFile).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(selectedFile.locator(".file-tree-name")).toHaveCSS("font-weight", "600");
+  const dot = await selectedFile.locator(".file-tree-file-spacer").evaluate((spacer) => {
+    const style = getComputedStyle(spacer, "::before");
+    return { width: parseFloat(style.width), height: parseFloat(style.height), fill: style.backgroundColor };
   });
-  expect(fileStyle.boxShadow).toBe("none");
-  expect(fileStyle.background).toBe("rgb(61, 61, 61)");
+  expect(dot.width).toBeGreaterThan(0);
+  expect(dot.width).toBe(dot.height);
+  expect(dot.fill).not.toBe("rgba(0, 0, 0, 0)");
 
   const contrast = await page.evaluate(() => {
     const canvas = getComputedStyle(document.querySelector(".editor-area")!).backgroundColor;

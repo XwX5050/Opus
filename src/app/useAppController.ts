@@ -14,6 +14,7 @@ import {
   DEFAULT_SIDEBAR_PREFERENCES,
   normalizeOutlinePreferences,
   normalizeSidebarPreferences,
+  normalizeWorkspaceFolders,
   type DiskEvent,
   type DocumentSnapshot,
   type OpenedFile,
@@ -27,8 +28,18 @@ import {
   decideDiskEvent,
   findTabByPath,
   isReadCommitCurrent,
+  parentPathKey,
   readCurrentDiskVersion,
 } from "../document/externalChanges";
+import {
+  bookmarkPathKey,
+  isBookmarkPathUnder,
+  moveBookmarkPath,
+  moveBookmarks,
+  normalizeBookmarks,
+  removeBookmarksUnder,
+  type Bookmark,
+} from "../workspace/bookmarks";
 import { createSaveFlow, type SaveFailure, type SaveFlow } from "../document/saveFlow";
 import { createDraftScheduler, type DraftScheduler } from "../recovery/draftScheduler";
 import { restoreDraft as runRestoreDraft } from "../recovery/restoreDraft";
@@ -62,6 +73,14 @@ export type EventSubscriber = (
 
 export type CloseChoice = "save" | "discard" | "cancel";
 
+type WorkspaceChange =
+  | { kind: "choose" }
+  | { kind: "open"; path: string }
+  | { kind: "restore"; path: string; legacy: boolean }
+  | { kind: "close" };
+
+type ScopeTarget = { target: string; kind: "document" | "workspace" };
+
 export type { TabTranslation } from "./useTabTranslations";
 
 /**
@@ -90,6 +109,21 @@ const RESTORE_DRAFT_WRITE_FAILED_MESSAGE =
 
 /** Path-key platform, resolved once from the webview user agent. */
 const PATH_PLATFORM = detectPathPlatform();
+const EMPTY_FOLDERS: readonly string[] = [];
+
+/** Keep the most recent spelling when a move or session merge creates aliases. */
+const uniqueRecent = (items: readonly RecentItem[]): readonly RecentItem[] => {
+  const seen = new Set<string>();
+  const recent: RecentItem[] = [];
+  for (const item of items) {
+    const key = bookmarkPathKey(item.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recent.push(item);
+    if (recent.length === 10) break;
+  }
+  return recent;
+};
 
 /**
  * Returns the map with `id` moved to `mode`, storing only non-default modes
@@ -142,6 +176,10 @@ export function useAppController(
   const [saveError, setSaveError] = useState<SaveFailure | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceRoot | null>(null);
   const [recent, setRecent] = useState<ReadonlyArray<RecentItem>>([]);
+  const [bookmarks, setBookmarks] = useState<readonly Bookmark[]>([]);
+  // Undefined is a legacy session. An explicitly empty list must stay empty
+  // even if the user left the forgotten workspace open at shutdown.
+  const [workspaceFolders, setWorkspaceFolders] = useState<readonly string[]>();
   const [theme, setThemeState] =
     useState<ThemePreference>(DEFAULT_THEME_PREFERENCE);
   const [accentColor, setAccentColor] = useState<string>();
@@ -173,8 +211,13 @@ export function useAppController(
   const [recoveryDrafts, setRecoveryDrafts] =
     useState<ReadonlyArray<RecoveryDraftInfo> | null>(null);
   const workspacePathRef = useRef<string | null>(null);
-  // Stable consumer IDs (tab IDs) that currently hold an asset scope.
-  const acquiredScopeIds = useRef(new Set<string>());
+  const workspaceRequest = useRef(0);
+  const workspaceAnchor = useRef<{ path: string | null; pending: boolean }>({
+    path: null, pending: false,
+  });
+  // Stable tab/workspace consumer IDs can be reused after a close. Each
+  // acquire owns its own registration, including when the target is the same.
+  const acquiredScopes = useRef(new Map<string, ScopeTarget>());
   // Per-consumer disk-watch bookkeeping: the exact target each consumer
   // currently watches, mirroring the backend's per-consumer refcount. Tracked
   // by value so a retarget (rename, move, save-as) can tell whether the
@@ -182,12 +225,11 @@ export function useAppController(
   // unwatch issued after another handler already retargeted the same consumer
   // would drop the fresh watch, since the backend releases every watch the
   // consumer holds on one unwatch call.
-  const watchedTargets = useRef(
-    new Map<string, { target: string; kind: "document" | "workspace" }>(),
-  );
-  // Session saves are suppressed until the persisted session has been loaded,
-  // so a slow load can never be overwritten by the empty launch state.
-  const sessionLoadedRef = useRef(false);
+  const watchedTargets = useRef(new Map<string, ScopeTarget>());
+  // Save only after restore, so a slow workspace open cannot commit a partial
+  // folder migration. A failed read must not itself write an empty session.
+  const [sessionLoaded, setSessionLoaded] = useState(false);
+  const loadedSessionPort = useRef<DocumentPort | null>(null);
   // Bumped on every explicit user open (Finder/drag-drop open events, file
   // picker, new document, reopen). If any explicit open has happened by the
   // time session restore finishes, that document keeps focus instead of the
@@ -239,18 +281,24 @@ export function useAppController(
     });
   }, []);
 
-  const acquireDocumentScope = useCallback((tab: DocumentSnapshot) => {
-    if (tab.path === null || acquiredScopeIds.current.has(tab.id)) return;
-    const path = tab.path;
-    acquiredScopeIds.current.add(tab.id);
-    enqueueScopeOperation(tab.id, async () => {
+  const acquireScope = useCallback((id: string, target: string, kind: ScopeTarget["kind"]) => {
+    if (acquiredScopes.current.has(id)) return;
+    const record = { target, kind };
+    acquiredScopes.current.set(id, record);
+    enqueueScopeOperation(id, async () => {
       try {
-        await port.acquireDocumentScope(tab.id, path);
+        if (kind === "workspace") await port.acquireWorkspaceScope(id, target);
+        else await port.acquireDocumentScope(id, target);
       } catch {
-        acquiredScopeIds.current.delete(tab.id);
+        // A late failure cannot unregister a new acquire after close/reopen.
+        if (acquiredScopes.current.get(id) === record) acquiredScopes.current.delete(id);
       }
     });
   }, [enqueueScopeOperation, port]);
+
+  const acquireDocumentScope = useCallback((tab: DocumentSnapshot) => {
+    if (tab.path !== null) acquireScope(tab.id, tab.path, "document");
+  }, [acquireScope]);
 
   // Disk watches follow the same consumer discipline as asset scopes: one
   // watch per tab id (or `workspace:<path>`), acquired on genuine opens,
@@ -261,7 +309,7 @@ export function useAppController(
   const watchConsumer = useCallback((
     id: string,
     target: string,
-    kind: "document" | "workspace",
+    kind: ScopeTarget["kind"],
   ) => {
     const current = watchedTargets.current.get(id);
     if (current?.target === target && current.kind === kind) return;
@@ -285,7 +333,7 @@ export function useAppController(
   }, [enqueueScopeOperation, port]);
 
   const releaseScope = useCallback((id: string) => {
-    const hadScope = acquiredScopeIds.current.delete(id);
+    const hadScope = acquiredScopes.current.delete(id);
     const hadWatch = watchedTargets.current.delete(id);
     if (!hadScope && !hadWatch) return;
     // The scope release is enqueued first so cross-consumer ordering of
@@ -332,12 +380,22 @@ export function useAppController(
   }, [enqueueScopeOperation, port]);
 
   const rememberRecent = useCallback((item: RecentItem) => {
-    setRecent((current) => [
-      item,
-      ...current.filter(
-        (entry) => normalizePathKey(entry.path, PATH_PLATFORM) !== normalizePathKey(item.path, PATH_PLATFORM),
-      ),
-    ].slice(0, 10));
+    setRecent((current) => uniqueRecent([item, ...current]));
+    if (item.kind === "folder") {
+      setWorkspaceFolders((current) =>
+        normalizeWorkspaceFolders([item.path, ...(current ?? [])]),
+      );
+    }
+  }, []);
+
+  const forgetWorkspace = useCallback((path: string) => {
+    const key = bookmarkPathKey(path);
+    setWorkspaceFolders((current) =>
+      (current ?? []).filter((folder) => bookmarkPathKey(folder) !== key),
+    );
+    setRecent((current) => current.filter((entry) =>
+      entry.kind !== "folder" || bookmarkPathKey(entry.path) !== key,
+    ));
   }, []);
 
   // Live UI edits clamp to the nearest valid value; stored data is repaired
@@ -719,67 +777,87 @@ export function useAppController(
     })();
   }, [acquireDocumentScope, dispatch, watchConsumer, port]);
 
-  /**
-   * Renames the document behind a tab in place. `newBaseName` carries no
-   * extension: the original extension and directory of the tab's path are
-   * kept. On success the tab follows to the canonical path returned by the
-   * backend regardless of its status, and recent entries pointing at the old
-   * path are re-pointed the same way disk moves update paths. The disk watch
-   * is retargeted under the same consumer id — unwatch the old path, then
-   * watch the new one, serialized through the consumer's operation chain — so
-   * later external modifications of the new path still reach the tab. On
-   * failure nothing is committed and the error propagates to the caller.
-   */
+  // Path metadata also covers closed documents and previously opened roots.
+  // A rename can be reported by both the port and its watcher.
+  const moveSidebarPaths = useCallback((from: string, to: string) => {
+    if (from === to) return;
+    setBookmarks((current) => moveBookmarks(current, from, to));
+    setWorkspaceFolders((current) =>
+      current?.some((folder) => isBookmarkPathUnder(folder, from))
+        ? normalizeWorkspaceFolders(current.map((folder) => moveBookmarkPath(folder, from, to)))
+        : current,
+    );
+    setRecent((current) =>
+      current.some((entry) => isBookmarkPathUnder(entry.path, from))
+        ? uniqueRecent(current.map((entry) => ({
+            ...entry,
+            path: moveBookmarkPath(entry.path, from, to),
+          })))
+        : current,
+    );
+  }, []);
+
+  // An explicit rename, including an ancestor directory, follows the file
+  // without reopening it. Keep the live buffer, tab id and draft ownership.
+  const followRename = useCallback((tab: DocumentSnapshot, newPath: string) => {
+    const oldPath = tab.path;
+    if (oldPath === null || oldPath === newPath || tab.pendingSave) return;
+    const collision = findTabByPath(stateRef.current, newPath, PATH_PLATFORM);
+    if (collision && collision.id !== tab.id) return;
+    const next = dispatch({
+      type: "tabRenamed",
+      id: tab.id,
+      path: newPath,
+      title: titleFromPath(newPath, PATH_PLATFORM),
+    });
+    if (normalizePathKey(oldPath, PATH_PLATFORM) === normalizePathKey(newPath, PATH_PLATFORM)) return;
+    releaseWatch(tab.id, oldPath);
+    if (parentPathKey(oldPath, PATH_PLATFORM) !== parentPathKey(newPath, PATH_PLATFORM)) {
+      releaseScope(tab.id);
+      const moved = next.tabs.find((candidate) => candidate.id === tab.id);
+      if (moved) acquireDocumentScope(moved);
+    }
+    watchConsumer(tab.id, newPath, "document");
+  }, [acquireDocumentScope, dispatch, releaseScope, releaseWatch, watchConsumer]);
+
+  const workspaceEntryMoved = useCallback((from: string, to: string) => {
+    if (!mountedRef.current) return;
+    moveSidebarPaths(from, to);
+    for (const tab of stateRef.current.tabs) {
+      if (tab.path !== null) followRename(tab, moveBookmarkPath(tab.path, from, to));
+    }
+  }, [followRename, moveSidebarPaths]);
+
+  const workspaceEntryTrashed = useCallback((path: string) => {
+    if (!mountedRef.current) return;
+    setBookmarks((current) => removeBookmarksUnder(current, path));
+    setWorkspaceFolders((current) =>
+      current?.filter((folder) => !isBookmarkPathUnder(folder, path)),
+    );
+    setRecent((current) => current.filter((entry) => !isBookmarkPathUnder(entry.path, path)));
+  }, []);
+
   const renameDocument = useCallback(async (tabId: string, newBaseName: string) => {
     const tab = stateRef.current.tabs.find((candidate) => candidate.id === tabId);
     if (!tab || tab.path === null) {
       throw new Error(`No open document for tab: ${tabId}`);
     }
-    const oldPath = tab.path;
-    const newPath = await port.renameDocument(oldPath, newBaseName);
-    const stillOpen = stateRef.current.tabs.some(
-      (candidate) => candidate.id === tabId,
-    );
-    dispatch({
-      type: "tabRenamed",
-      id: tabId,
-      path: newPath,
-      title: titleFromPath(newPath, PATH_PLATFORM),
-    });
-    setRecent((current) =>
-      current.map((entry) =>
-        normalizePathKey(entry.path, PATH_PLATFORM) ===
-        normalizePathKey(oldPath, PATH_PLATFORM)
-          ? { ...entry, path: newPath }
-          : entry,
-      ),
-    );
-    if (!stillOpen) {
-      // The tab was closed while the rename was in flight; its close already
-      // released the watch under the tab's consumer id, so nothing to retarget.
-      return;
-    }
-    if (
-      normalizePathKey(newPath, PATH_PLATFORM) ===
-      normalizePathKey(oldPath, PATH_PLATFORM)
-    ) {
-      // Renamed onto the current name: nothing moved, keep the existing watch.
-      return;
-    }
-    // The backend's own rename may already have surfaced as a disk moved
-    // event that retargeted the watch; releaseWatch only unwatches when the
-    // recorded watch still targets the old path, so the fresh watch survives.
-    releaseWatch(tabId, oldPath);
-    watchConsumer(tabId, newPath, "document");
-  }, [dispatch, port, releaseWatch, watchConsumer]);
+    const generation = lifecycleGenerationRef.current;
+    const newPath = await port.renameDocument(tab.path, newBaseName);
+    if (!isCurrent(generation)) return;
+    moveSidebarPaths(tab.path, newPath);
+    // A close, Save As or an earlier watcher echo may have retargeted the tab.
+    const current = stateRef.current.tabs.find((candidate) => candidate.id === tabId);
+    if (current?.path === tab.path) followRename(current, newPath);
+  }, [followRename, isCurrent, moveSidebarPaths, port]);
 
   // Release every still-held scope and watch when the controller unmounts,
   // keeping the same acquire-then-release serialization as tab closes.
   useEffect(() => {
-    const acquired = acquiredScopeIds.current;
+    const acquired = acquiredScopes.current;
     const watched = watchedTargets.current;
     return () => {
-      for (const id of new Set([...acquired, ...watched.keys()])) {
+      for (const id of new Set([...acquired.keys(), ...watched.keys()])) {
         releaseScope(id);
       }
     };
@@ -788,62 +866,77 @@ export function useAppController(
   // Workspace scopes use a stable `workspace:<path>` consumer ID, distinct
   // from the tab ID scheme, and follow the same discipline as tabs: acquire
   // only for a genuinely new workspace, serialize operations per consumer.
-  const acquireWorkspaceScope = useCallback((root: WorkspaceRoot) => {
-    const consumerId = `workspace:${root.path}`;
-    if (acquiredScopeIds.current.has(consumerId)) return;
-    acquiredScopeIds.current.add(consumerId);
-    enqueueScopeOperation(consumerId, async () => {
-      try {
-        await port.acquireWorkspaceScope(consumerId, root.path);
-      } catch {
-        acquiredScopeIds.current.delete(consumerId);
-      }
-    });
-  }, [enqueueScopeOperation, port]);
-
-  const openWorkspaceRoot = useCallback((root: WorkspaceRoot) => {
+  const openWorkspaceRoot = useCallback((root: WorkspaceRoot, remember: boolean) => {
+    if (remember) rememberRecent({ path: root.path, kind: "folder" });
     if (workspacePathRef.current === root.path) return;
     const previous = workspacePathRef.current;
     workspacePathRef.current = root.path;
     if (previous) releaseScope(`workspace:${previous}`);
     if (mountedRef.current) setWorkspace(root);
-    acquireWorkspaceScope(root);
-    watchConsumer(`workspace:${root.path}`, root.path, "workspace");
-    rememberRecent({ path: root.path, kind: "folder" });
-  }, [acquireWorkspaceScope, releaseScope, rememberRecent, watchConsumer]);
+    const consumerId = `workspace:${root.path}`;
+    acquireScope(consumerId, root.path, "workspace");
+    watchConsumer(consumerId, root.path, "workspace");
+  }, [acquireScope, releaseScope, rememberRecent, watchConsumer]);
 
-  const openWorkspace = useCallback(async () => {
+  // All four operations also mutate the single backend workspace anchor.
+  // A late success must neither steal focus nor silently redirect subsequent
+  // tree commands away from the visible workspace.
+  const changeWorkspace = useCallback(async (change: WorkspaceChange) => {
     const generation = lifecycleGenerationRef.current;
-    setError(null);
+    const sequence = ++workspaceRequest.current;
+    const current = () => isCurrent(generation) && sequence === workspaceRequest.current;
+    const anchor = workspaceAnchor.current;
+    anchor.pending = true;
+    if (change.kind === "open" || change.kind === "choose") setError(null);
     try {
-      const root = await port.chooseWorkspace();
-      if (root && isCurrent(generation)) openWorkspaceRoot(root);
+      if (change.kind === "close") {
+        await port.closeWorkspace();
+        anchor.path = null;
+      } else {
+        const root = change.kind === "choose"
+          ? await port.chooseWorkspace()
+          : await port.openWorkspacePath(change.path);
+        if (root) {
+          anchor.path = root.path;
+          if (current()) openWorkspaceRoot(root, change.kind !== "restore" || change.legacy);
+        }
+      }
     } catch (caught) {
-      if (isCurrent(generation)) setError(errorMessage(caught));
+      if (current() && change.kind !== "close") {
+        setError(change.kind === "restore"
+          ? `无法打开上次会话中的文件夹：${change.path}`
+          : errorMessage(caught));
+      }
+    }
+
+    if (current()) anchor.pending = false;
+    while (isCurrent(generation) && !anchor.pending && anchor.path !== workspacePathRef.current) {
+      const desired = workspacePathRef.current;
+      try {
+        if (desired === null) await port.closeWorkspace();
+        else await port.openWorkspacePath(desired);
+        anchor.path = desired;
+      } catch {
+        // Anchor recovery is best-effort. A mismatched root fails closed.
+        break;
+      }
     }
   }, [isCurrent, openWorkspaceRoot, port]);
 
-  const openWorkspacePath = useCallback(async (path: string) => {
-    const generation = lifecycleGenerationRef.current;
-    setError(null);
-    try {
-      const root = await port.openWorkspacePath(path);
-      if (isCurrent(generation)) openWorkspaceRoot(root);
-    } catch (caught) {
-      if (isCurrent(generation)) setError(errorMessage(caught));
-    }
-  }, [isCurrent, openWorkspaceRoot, port]);
+  const openWorkspace = useCallback(() =>
+    changeWorkspace({ kind: "choose" }), [changeWorkspace]);
+
+  const openWorkspacePath = useCallback((path: string) =>
+    changeWorkspace({ kind: "open", path }), [changeWorkspace]);
 
   const closeWorkspace = useCallback(() => {
     const previous = workspacePathRef.current;
-    if (!previous) return;
+    if (!previous && !workspaceAnchor.current.pending) return;
     workspacePathRef.current = null;
     setWorkspace(null);
-    releaseScope(`workspace:${previous}`);
-    // Best-effort: clear the backend workspace anchor so later workspace
-    // commands with the stale root are rejected.
-    void port.closeWorkspace().catch(() => {});
-  }, [port, releaseScope]);
+    if (previous) releaseScope(`workspace:${previous}`);
+    void changeWorkspace({ kind: "close" });
+  }, [changeWorkspace, releaseScope]);
 
   useEffect(() => {
     if (!subscribeToEvents) return;
@@ -905,6 +998,9 @@ export function useAppController(
   }, [dispatch]);
 
   const handleDiskEvent = useCallback((event: DiskEvent) => {
+    // Bookmarks can point to files that have no open tab. A missing event
+    // alone does not establish a move or an explicit request to forget one.
+    if (event.kind === "moved") moveSidebarPaths(event.from, event.to);
     const decision = decideDiskEvent(stateRef.current, event, PATH_PLATFORM);
     switch (decision.kind) {
       case "ignore":
@@ -950,7 +1046,7 @@ export function useAppController(
         return;
       }
     }
-  }, [acquireDocumentScope, dispatch, releaseScope, releaseWatch, reloadFromDisk, watchConsumer]);
+  }, [acquireDocumentScope, dispatch, moveSidebarPaths, releaseScope, releaseWatch, reloadFromDisk, watchConsumer]);
 
   useEffect(() => {
     let disposed = false;
@@ -1013,29 +1109,35 @@ export function useAppController(
     const generation = lifecycleGenerationRef.current;
     void (async () => {
       let session: PersistedSession | null = null;
+      let readable = true;
       try {
         session = await port.loadSession();
       } catch {
-        // A broken session store must never block startup.
+        // Keep editing and draft recovery available, but never replace an
+        // unreadable session with an incomplete set of bookmarks or settings.
+        readable = false;
+        if (isCurrent(generation)) setError("无法读取上次会话。本次更改的书签、设置和打开记录仅在当前窗口有效。");
       }
       if (!isCurrent(generation)) return;
-      sessionLoadedRef.current = true;
       if (session) {
         // Recent entries recorded while the session was still loading
         // (Finder opens, drag-drop) must survive: merge instead of replacing,
         // so the persisted history is applied without clobbering newer items.
-        setRecent((current) => {
-          const merged = [...current];
-          for (const entry of session.recent) {
-            if (!merged.some(
-              (existing) =>
-                normalizePathKey(existing.path, PATH_PLATFORM) === normalizePathKey(entry.path, PATH_PLATFORM),
-            )) {
-              merged.push(entry);
-            }
-          }
-          return merged.slice(0, 10);
-        });
+        setRecent((current) => uniqueRecent([...current, ...session.recent]));
+        const folders = session.workspaceFolders === undefined
+          ? session.recent.filter((item) => item.kind === "folder").map((item) => item.path)
+          : normalizeWorkspaceFolders(session.workspaceFolders);
+        if (session.workspaceFolders !== undefined || folders.length) {
+          setWorkspaceFolders((current) =>
+            normalizeWorkspaceFolders([...(current ?? []), ...folders]),
+          );
+        }
+        if (session.bookmarks !== undefined) {
+          const restored = normalizeBookmarks(session.bookmarks);
+          setBookmarks((current) =>
+            current.length ? normalizeBookmarks([...current, ...restored]) : restored,
+          );
+        }
         setThemeState(normalizeThemePreference(session.theme));
         setAccentColor(normalizeAccentColor(session.accentColor));
         setEditorPreferencesState(
@@ -1061,15 +1163,12 @@ export function useAppController(
       // A workspace the user explicitly opened during the launch window
       // (folder picker, drag-drop, recent entry) wins over the persisted
       // one — restore only fills the gap when no workspace is open yet.
-      if (session?.workspacePath && workspacePathRef.current === null) {
-        try {
-          const root = await port.openWorkspacePath(session.workspacePath);
-          if (isCurrent(generation)) openWorkspaceRoot(root);
-        } catch {
-          if (isCurrent(generation)) {
-            setError(`无法打开上次会话中的文件夹：${session.workspacePath}`);
-          }
-        }
+      if (session?.workspacePath && workspaceRequest.current === 0) {
+        await changeWorkspace({
+          kind: "restore",
+          path: session.workspacePath,
+          legacy: session.workspaceFolders === undefined,
+        });
       }
       // Restored tabs must never steal focus from a document the user
       // explicitly opened at launch (Finder double-click, drag-drop, argv).
@@ -1085,12 +1184,15 @@ export function useAppController(
           }
         }
       }
+      if (!isCurrent(generation)) return;
       if (session?.activePath && explicitOpenVersionRef.current === 0) {
         const tab = findTabByPath(stateRef.current, session.activePath, PATH_PLATFORM);
         if (tab) dispatch({ type: "activate", id: tab.id });
       }
+      loadedSessionPort.current = readable ? port : null;
+      if (readable) setSessionLoaded(true);
     })();
-  }, [addOpenedFiles, dispatch, isCurrent, openWorkspaceRoot, port]);
+  }, [addOpenedFiles, changeWorkspace, dispatch, isCurrent, port]);
 
   // Persist the session (recent items, tab order, active tab, workspace,
   // theme, editor and sidebar preferences) whenever any of them change.
@@ -1100,10 +1202,12 @@ export function useAppController(
     state.tabs.find((tab) => tab.id === state.activeId)?.path ?? null;
   const sessionWorkspacePath = workspace?.path ?? null;
   useEffect(() => {
-    if (!sessionLoadedRef.current) return;
+    if (!sessionLoaded || loadedSessionPort.current !== port) return;
     const tabs = stateRef.current.tabs;
     void port.saveSession({
       recent,
+      ...(workspaceFolders !== undefined && { workspaceFolders }),
+      ...(bookmarks.length > 0 && { bookmarks }),
       openPaths: tabs
         .map((tab) => tab.path)
         .filter((path): path is string => path !== null),
@@ -1122,7 +1226,10 @@ export function useAppController(
     });
   }, [
     port,
+    sessionLoaded,
     recent,
+    workspaceFolders,
+    bookmarks,
     sessionTabKey,
     sessionActivePath,
     sessionWorkspacePath,
@@ -1318,16 +1425,12 @@ export function useAppController(
   }, [port]);
 
   const openRecent = useCallback(async (item: RecentItem) => {
+    if (item.kind === "folder") return openWorkspacePath(item.path);
     const generation = lifecycleGenerationRef.current;
     setError(null);
     try {
-      if (item.kind === "file") {
-        const opened = await port.openPath(item.path);
-        if (isCurrent(generation)) addOpenedFiles([opened]);
-      } else {
-        const root = await port.openWorkspacePath(item.path);
-        if (isCurrent(generation)) openWorkspaceRoot(root);
-      }
+      const opened = await port.openPath(item.path);
+      if (isCurrent(generation)) addOpenedFiles([opened]);
     } catch (caught) {
       if (!isCurrent(generation)) return;
       // Only a confirmed not_found removes the entry; transient errors keep it.
@@ -1340,7 +1443,7 @@ export function useAppController(
       }
       setError(errorMessage(caught));
     }
-  }, [addOpenedFiles, isCurrent, openWorkspaceRoot, port]);
+  }, [addOpenedFiles, isCurrent, openWorkspacePath, port]);
 
   return {
     state,
@@ -1350,6 +1453,12 @@ export function useAppController(
     dismissError,
     saveError,
     workspace,
+    workspaceFolders: workspaceFolders ?? EMPTY_FOLDERS,
+    forgetWorkspace,
+    workspaceEntryMoved,
+    workspaceEntryTrashed,
+    bookmarks,
+    setBookmarks,
     recent,
     theme,
     accentColor,

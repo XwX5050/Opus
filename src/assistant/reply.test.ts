@@ -23,7 +23,7 @@ describe("assistant reply contract", () => {
       captureContext(state, "selection", "译文.md", true),
       captureContext(state, "none", "", false, false),
     ]) {
-      expect(makePrompt("改一下", ctx, [], [])).not.toContain("<opus-");
+      expect(makePrompt("改一下", ctx)).not.toContain("<opus-");
       expect(() => parseReply("<opus-insert>新文字</opus-insert>", ctx)).toThrow("invalidProposal");
       expect(proposal(ctx, "新文字", "replace")).toBeNull();
     }

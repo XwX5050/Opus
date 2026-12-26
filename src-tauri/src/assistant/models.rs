@@ -4,12 +4,13 @@ use super::{Failure, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
     pub model: String,
     pub effort: Option<String>,
     // None keeps clients without speed selection compatible.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
 }
 
@@ -41,7 +42,7 @@ impl Reply {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id.trim() == id
@@ -293,9 +294,8 @@ impl Catalog {
     }
 }
 
-// ACP may group model entries by vendor. Ignore modes, permissions and any
-// other controls even if a server advertises them alongside its models.
-fn entries(control: &Value) -> impl Iterator<Item = &Value> {
+// Select controls can group their entries, for example by model vendor.
+pub(super) fn entries(control: &Value) -> impl Iterator<Item = &Value> {
     array(&control["options"]).iter().flat_map(|v| {
         v["options"]
             .as_array()
@@ -305,11 +305,20 @@ fn entries(control: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) fn option<'a>(session: &'a Value, kind: &str) -> Option<&'a Value> {
-    array(&session["configOptions"]).iter().find(|v| {
+    session["configOptions"].get(option_index(session, kind)?)
+}
+
+pub(super) fn option_index(session: &Value, kind: &str) -> Option<usize> {
+    array(&session["configOptions"]).iter().position(|v| {
         let id = v["id"].as_str().unwrap_or("");
         let category = v["category"].as_str().unwrap_or("");
-        if v["type"] != "select" || !valid_id(id) || id == "mode" || category == "mode" {
+        if v["type"] != "select" || !valid_id(id) {
             return false;
+        }
+        // The native adapter can request plan mode. The model catalog
+        // must never expose a mode as a model or thinking selector.
+        if category == "mode" || id == "mode" {
+            return kind == "mode" && id != "model" && matches!(category, "" | "mode");
         }
         match kind {
             "model" => category == "model" || (category.is_empty() && id == "model"),

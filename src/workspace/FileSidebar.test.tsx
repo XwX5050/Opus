@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DocumentPortError } from "../document/DocumentPort";
 import { MemoryDocumentPort } from "../document/memoryDocumentPort";
 import type { OpenedFile } from "../document/types";
-import FileSidebar from "./FileSidebar";
+import FileSidebar, { type FileSidebarProps } from "./FileSidebar";
 
 const root = { path: "/notes", title: "notes" };
 
@@ -31,6 +31,7 @@ const renderSidebar = (
   port = makePort(),
   onOpenFile = vi.fn(),
   activePath: string | null = null,
+  props: Partial<FileSidebarProps> = {},
 ) => {
   const view = render(
     <FileSidebar
@@ -39,6 +40,7 @@ const renderSidebar = (
       onOpenFile={onOpenFile}
       onCloseWorkspace={vi.fn()}
       activePath={activePath}
+      {...props}
     />,
   );
   return { port, onOpenFile, ...view };
@@ -50,7 +52,7 @@ const rowNames = () => rows().map((row) => row.getAttribute("aria-label"));
 const selectRowAction = async (
   user: ReturnType<typeof userEvent.setup>,
   row: HTMLElement,
-  name: "重命名" | "移到废纸篓",
+  name: "重命名" | "移到废纸篓" | "新建文件夹" | "新建笔记" | "加入书签" | "移除书签",
 ) => {
   expect(within(row).queryByRole("button", { name })).not.toBeInTheDocument();
   await user.pointer({ keys: "[MouseRight]", target: row });
@@ -193,6 +195,7 @@ describe("FileSidebar", () => {
         makePort(),
         onOpenFile,
         "/notes/alpha.md",
+        { autoReveal: true },
       );
       const alpha = await screen.findByRole("treeitem", { name: "alpha.md" });
       await waitFor(() =>
@@ -207,6 +210,7 @@ describe("FileSidebar", () => {
           onOpenFile={onOpenFile}
           onCloseWorkspace={vi.fn()}
           activePath="/notes/Beta.markdown"
+          autoReveal
         />,
       );
       const beta = screen.getByRole("treeitem", { name: "Beta.markdown" });
@@ -296,6 +300,10 @@ describe("FileSidebar", () => {
     expect(alpha.querySelector(".file-tree-chevron")).not.toBeInTheDocument();
     expect(alpha.style.getPropertyValue("--tree-depth")).toBe("0");
     expect(alpha.querySelector(".file-tree-name")).toHaveAttribute("title", "alpha.md");
+    expect(alpha).toHaveTextContent(/^alpha$/);
+    expect(screen.getByRole("treeitem", { name: "Beta.markdown" })).toHaveTextContent(/^Beta$/);
+    expect(drafts).toHaveAttribute("data-entry-path", "/notes/drafts");
+    expect(drafts.querySelector("[title]")).toBeNull();
 
     await user.click(drafts);
     const child = await screen.findByRole("treeitem", { name: "gamma.md" });
@@ -373,9 +381,9 @@ describe("FileSidebar", () => {
     renderSidebar();
     await screen.findByRole("treeitem", { name: "alpha.md" });
 
-    await user.pointer({ keys: "[MouseRight]", target: screen.getByText("notes") });
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("tree") });
     await user.click(
-      within(await screen.findByRole("menu")).getByRole("menuitem", { name: "新建文件" }),
+      within(await screen.findByRole("menu")).getByRole("menuitem", { name: "新建笔记" }),
     );
     const input = screen.getByRole("textbox", { name: "文件名" });
     await user.type(input, "new-note.md{Enter}");
@@ -419,7 +427,7 @@ describe("FileSidebar", () => {
     expect(within(menu).getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "移到废纸篓" })).toBeInTheDocument();
     expect(
-      within(menu).queryByRole("menuitem", { name: "在此新建文件" }),
+      within(menu).queryByRole("menuitem", { name: "新建笔记" }),
     ).not.toBeInTheDocument();
   });
 
@@ -473,9 +481,9 @@ describe("FileSidebar", () => {
       target: screen.getByRole("treeitem", { name: "drafts" }),
     });
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "在此新建文件" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "新建笔记" })).toBeInTheDocument();
 
-    await user.click(within(menu).getByRole("menuitem", { name: "在此新建文件" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "新建笔记" }));
 
     // The inline input appears inside the directory and creates there.
     const input = screen.getByRole("textbox", { name: "文件名" });
@@ -496,32 +504,34 @@ describe("FileSidebar", () => {
     }));
     const folder = await screen.findByRole("treeitem", { name: "last" });
     await user.pointer({ keys: "[MouseRight]", target: folder });
-    await user.click(await screen.findByRole("menuitem", { name: "在此新建文件" }));
-    const row = screen.getByRole("treeitem", { name: "新建文件" });
+    await user.click(await screen.findByRole("menuitem", { name: "新建笔记" }));
+    const row = screen.getByRole("treeitem", { name: "新建笔记" });
     expect(row.style.getPropertyValue("--tree-depth")).toBe("1");
     expect(row).toHaveAttribute("aria-level", "2");
     await user.type(within(row).getByRole("textbox"), "end.md{Enter}");
     expect(await screen.findByRole("treeitem", { name: "end.md" })).toHaveAttribute("aria-level", "2");
   });
 
-  it("moves the workspace actions from the header into the title's context menu", async () => {
+  it("offers a toolbar and a tree whitespace menu without a workspace header", async () => {
     const user = userEvent.setup();
     renderSidebar();
     await screen.findByRole("treeitem", { name: "alpha.md" });
 
-    // The header shows only the workspace title; both actions live in its
-    // right-click menu.
-    expect(screen.queryByRole("button", { name: "新建文件" })).not.toBeInTheDocument();
+    expect(screen.queryByText("notes")).not.toBeInTheDocument();
+    expect(screen.getByRole("toolbar", { name: "文件列表工具" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建笔记" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建文件夹" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭文件夹" })).not.toBeInTheDocument();
 
-    await user.pointer({ keys: "[MouseRight]", target: screen.getByText("notes") });
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("tree") });
 
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "新建文件" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "新建笔记" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "新建文件夹" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "关闭文件夹" })).toBeInTheDocument();
   });
 
-  it("closes the workspace through the title's context menu", async () => {
+  it("closes the workspace through the tree whitespace menu", async () => {
     const user = userEvent.setup();
     const onCloseWorkspace = vi.fn();
     render(
@@ -533,7 +543,7 @@ describe("FileSidebar", () => {
       />,
     );
 
-    await user.pointer({ keys: "[MouseRight]", target: screen.getByText("notes") });
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("tree") });
     await user.click(
       within(await screen.findByRole("menu")).getByRole("menuitem", { name: "关闭文件夹" }),
     );
@@ -632,12 +642,16 @@ describe("FileSidebar", () => {
 
     // A file created outside the app appears after a changed event.
     const created = await port.createMarkdownFile("/notes", "delta.md");
-    port.emitDiskEvent({ kind: "changed", path: created.path, modifiedUnixMs: 1, version: "v1" });
+    await act(async () => {
+      port.emitDiskEvent({ kind: "changed", path: created.path, modifiedUnixMs: 1, version: "v1" });
+    });
     await screen.findByRole("treeitem", { name: "delta.md" }, { timeout: DISK_EVENT_TIMEOUT_MS });
 
     // A file deleted outside the app disappears after a missing event.
     port.removeFile("/notes/alpha.md");
-    port.emitDiskEvent({ kind: "missing", path: "/notes/alpha.md" });
+    await act(async () => {
+      port.emitDiskEvent({ kind: "missing", path: "/notes/alpha.md" });
+    });
     await waitFor(
       () =>
         expect(screen.queryByRole("treeitem", { name: "alpha.md" })).not.toBeInTheDocument(),
@@ -646,7 +660,9 @@ describe("FileSidebar", () => {
 
     // A rename reported as moved updates both sides of the listing.
     const renamed = await port.renameEntry("/notes", "Beta.markdown", "renamed.md");
-    port.emitDiskEvent({ kind: "moved", from: "/notes/Beta.markdown", to: renamed.path });
+    await act(async () => {
+      port.emitDiskEvent({ kind: "moved", from: "/notes/Beta.markdown", to: renamed.path });
+    });
     await screen.findByRole(
       "treeitem",
       { name: "renamed.md" },
@@ -717,9 +733,9 @@ describe("FileSidebar", () => {
     const { port } = renderSidebar();
     await screen.findByRole("treeitem", { name: "alpha.md" });
 
-    await user.pointer({ keys: "[MouseRight]", target: screen.getByText("notes") });
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("tree") });
     await user.click(
-      within(await screen.findByRole("menu")).getByRole("menuitem", { name: "新建文件" }),
+      within(await screen.findByRole("menu")).getByRole("menuitem", { name: "新建笔记" }),
     );
     const input = screen.getByRole("textbox", { name: "文件名" });
     await user.type(input, "sub/deep.md{Enter}");
@@ -755,7 +771,7 @@ describe("FileSidebar", () => {
     await user.click(screen.getByRole("treeitem", { name: "drafts" }));
     const draftsRow = screen.getByRole("treeitem", { name: "drafts" });
     await selectRowAction(user, draftsRow, "重命名");
-    const input = screen.getByRole("textbox", { name: "文件名" });
+    const input = screen.getByRole("textbox", { name: "文件夹名" });
     await user.clear(input);
     await user.type(input, "published{Enter}");
 
@@ -774,5 +790,567 @@ describe("FileSidebar", () => {
       () => expect(screen.getByRole("treeitem", { name: "gamma.md" })).toBeInTheDocument(),
       { timeout: DISK_EVENT_TIMEOUT_MS },
     );
+  });
+});
+
+const sidebarProps = (port = makePort()) => ({
+  root, port, onOpenFile: vi.fn(), onCloseWorkspace: vi.fn(),
+});
+
+describe("file tools and context actions", () => {
+  it("creates a note in the root, appends .md to a bare name and opens the result once", async () => {
+    const user = userEvent.setup();
+    const { onOpenFile } = renderSidebar();
+    await user.click(await screen.findByRole("treeitem", { name: "drafts" }));
+    await user.click(screen.getByRole("button", { name: "新建笔记" }));
+    expect(screen.getByRole("textbox", { name: "文件名" })).toHaveFocus();
+    await user.keyboard("第一篇{Enter}");
+    expect(await screen.findByRole("treeitem", { name: "第一篇.md" })).toHaveAttribute("aria-level", "1");
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("/notes/第一篇.md");
+  });
+
+  it("creates nested folders and an explicitly suffixed note in the chosen folder", async () => {
+    const user = userEvent.setup();
+    const { onOpenFile } = renderSidebar();
+    await user.click(screen.getByRole("button", { name: "新建文件夹" }));
+    expect(screen.getByRole("textbox", { name: "文件夹名" })).toHaveFocus();
+    await user.keyboard("top.md{Enter}");
+    const top = await screen.findByRole("treeitem", { name: "top.md" });
+    expect(top).toHaveTextContent("top.md");
+    await selectRowAction(user, top, "新建文件夹");
+    await user.keyboard("nested{Enter}");
+    const folder = await screen.findByRole("treeitem", { name: "nested" });
+    expect(folder).toHaveAttribute("aria-level", "2");
+    expect(onOpenFile).not.toHaveBeenCalled();
+    await selectRowAction(user, folder, "新建笔记");
+    await user.keyboard("title.MARKDOWN{Enter}");
+    const note = await screen.findByRole("treeitem", { name: "title.MARKDOWN" });
+    expect(note).toHaveAttribute("aria-level", "3");
+    expect(note).toHaveTextContent(/^title$/);
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("/notes/top.md/nested/title.MARKDOWN");
+  });
+
+  it("preserves files on collision and allows correcting a duplicate name in place", async () => {
+    const user = userEvent.setup();
+    const { port, onOpenFile } = renderSidebar();
+    port.updateFile("/notes/alpha.md", "keep this", "original");
+    await user.click(screen.getByRole("button", { name: "新建笔记" }));
+    await user.keyboard("alpha{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("已存在");
+    expect((await port.openPath("/notes/alpha.md")).text).toBe("keep this");
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await user.keyboard(" 2{Enter}");
+    await screen.findByRole("treeitem", { name: "alpha 2.md" });
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("/notes/alpha 2.md");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("rejects Windows paths, hidden names and traversal before requesting creation", async () => {
+    const user = userEvent.setup();
+    const { port } = renderSidebar();
+    const create = vi.spyOn(port, "createDirectory");
+    await user.click(screen.getByRole("button", { name: "新建文件夹" }));
+    const input = screen.getByRole("textbox");
+    for (const name of ["..", "C:folder", "folder\\child", "folder/child", ".hidden", "  "]) {
+      await user.clear(input);
+      await user.keyboard(name + "{Enter}");
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    }
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("updates file and directory bookmarks, reporting moves and removals only after success", async () => {
+    const user = userEvent.setup();
+    const onBookmark = vi.fn();
+    const onMoved = vi.fn();
+    const onTrashed = vi.fn();
+    const { port } = renderSidebar(makePort(), vi.fn(), null, {
+      onBookmark, onMoved, onTrashed, isBookmarked: (path) => path === "/notes/drafts",
+    });
+    const drafts = await screen.findByRole("treeitem", { name: "drafts" });
+    await selectRowAction(user, drafts, "移除书签");
+    expect(onBookmark).toHaveBeenCalledWith("/notes/drafts", true);
+    const alpha = screen.getByRole("treeitem", { name: "alpha.md" });
+    await selectRowAction(user, alpha, "加入书签");
+    expect(onBookmark).toHaveBeenCalledWith("/notes/alpha.md", false);
+    await selectRowAction(user, alpha, "重命名");
+    await user.keyboard("Beta.markdown{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("已存在");
+    expect(onMoved).not.toHaveBeenCalled();
+    await user.clear(screen.getByRole("textbox"));
+    await user.keyboard("renamed{Enter}");
+    expect(onMoved).toHaveBeenCalledExactlyOnceWith("/notes/alpha.md", "/notes/renamed.md");
+    port.trashFailure = new DocumentPortError("io", "trash failed");
+    await selectRowAction(user, drafts, "移到废纸篓");
+    expect(onTrashed).not.toHaveBeenCalled();
+    port.trashFailure = null;
+    await selectRowAction(user, drafts, "移到废纸篓");
+    expect(onTrashed).toHaveBeenCalledExactlyOnceWith("/notes/drafts");
+  });
+
+  it("forwards toolbar preferences and reorders existing listings without touching disk", async () => {
+    const user = userEvent.setup();
+    const props = { ...sidebarProps(), onSort: vi.fn(), onAutoReveal: vi.fn() };
+    const view = render(<FileSidebar {...props} />);
+    await screen.findByRole("treeitem", { name: "drafts" });
+    await user.click(screen.getByRole("button", { name: "排序" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "文件名降序" }));
+    expect(props.onSort).toHaveBeenCalledWith("nameDesc");
+    await user.click(screen.getByRole("button", { name: "自动显示当前文件" }));
+    expect(props.onAutoReveal).toHaveBeenCalledWith(true);
+    view.rerender(<FileSidebar {...props} sort="nameDesc" autoReveal />);
+    expect(rowNames()).toEqual(["drafts", "archive", "Beta.markdown", "alpha.md"]);
+    expect(props.port.listCalls).toHaveLength(1);
+  });
+
+  it("drops the sort and context portals when the file panel is hidden", async () => {
+    const user = userEvent.setup();
+    const props = sidebarProps();
+    const view = render(<FileSidebar {...props} />);
+    const drafts = await screen.findByRole("treeitem", { name: "drafts" });
+    await user.pointer({ keys: "[MouseRight]", target: drafts });
+    expect(screen.getByRole("menu")).toBeVisible();
+    view.rerender(<FileSidebar {...props} visible={false} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    view.rerender(<FileSidebar {...props} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "排序" }));
+    expect(screen.getByRole("menu")).toBeVisible();
+    view.rerender(<FileSidebar {...props} visible={false} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(props.port.listCalls).toHaveLength(1);
+  });
+
+  it("does not open a late create result after switching workspaces and returning", async () => {
+    const user = userEvent.setup();
+    const props = sidebarProps();
+    const create = props.port.createMarkdownFile.bind(props.port);
+    let resolve!: () => void;
+    const hold = new Promise<void>((release) => { resolve = release; });
+    vi.spyOn(props.port, "createMarkdownFile").mockImplementationOnce(async (...args) => {
+      await hold;
+      return create(...args);
+    });
+    const view = render(<FileSidebar {...props} />);
+    await user.click(screen.getByRole("button", { name: "新建笔记" }));
+    await user.keyboard("delayed{Enter}");
+    const other = { path: "/other", title: "other" };
+    const port = new MemoryDocumentPort(new Map(), { workspace: other });
+    view.rerender(<FileSidebar {...props} port={port} root={other} />);
+    view.rerender(<FileSidebar {...props} />);
+    await screen.findByRole("treeitem", { name: "alpha.md" });
+    await act(async () => resolve());
+    expect(props.onOpenFile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("treeitem", { name: "delayed.md" })).toBeNull();
+  });
+});
+
+describe("file tree reveal", () => {
+  const deepPort = () => new MemoryDocumentPort(new Map([
+    ["/notes/a/b/one.md", file("/notes/a/b/one.md")],
+    ["/notes/a/b/two.md", file("/notes/a/b/two.md")],
+    ["/notes/z/unused.md", file("/notes/z/unused.md")],
+  ]), { workspace: root });
+
+  it("loads only the active ancestors without stealing focus or undoing a manual collapse", async () => {
+    const user = userEvent.setup();
+    const props = { ...sidebarProps(deepPort()), autoReveal: true, activePath: "/notes/a/b/one.md" };
+    const renderTree = (activePath: string) => (
+      <><input aria-label="编辑器" autoFocus /><FileSidebar {...props} activePath={activePath} /></>
+    );
+    const view = render(renderTree(props.activePath));
+    const selected = await screen.findByRole("treeitem", { name: "one.md" });
+    expect(selected).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("textbox", { name: "编辑器" })).toHaveFocus();
+    expect(props.port.listCalls.map(({ relative }) => relative)).toEqual(["", "a", "a/b"]);
+    const parent = screen.getByRole("treeitem", { name: "a" });
+    await user.click(parent);
+    view.rerender(renderTree(props.activePath));
+    expect(parent).toHaveAttribute("aria-expanded", "false");
+    view.rerender(renderTree("/notes/a/b/two.md"));
+    expect(await screen.findByRole("treeitem", { name: "two.md" })).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(parent).toHaveAttribute("aria-expanded", "false");
+    await user.click(parent);
+    expect(screen.getByRole("treeitem", { name: "b" })).toHaveAttribute("aria-expanded", "false");
+    expect(props.port.listCalls).toHaveLength(3);
+  });
+
+  it("expands, scrolls and focuses a bookmarked folder, then reveals a file without opening it", async () => {
+    const scroll = stubScrollIntoView();
+    const props = sidebarProps(deepPort());
+    try {
+      const view = render(<FileSidebar {...props} revealFolder={{ path: "/notes/a/b" }} />);
+      const folder = await screen.findByRole("treeitem", { name: "b" });
+      await waitFor(() => expect(folder).toHaveFocus());
+      expect(folder).toHaveAttribute("aria-expanded", "true");
+      expect(scroll.calls.at(-1)?.element).toBe(folder);
+      view.rerender(<FileSidebar {...props} revealFolder={{ path: "/notes/a/b/two.md", file: true }} />);
+      const note = await screen.findByRole("treeitem", { name: "two.md" });
+      await waitFor(() => expect(note).toHaveFocus());
+      expect(scroll.calls.at(-1)?.element).toBe(note);
+      expect(note).toHaveAttribute("aria-selected", "false");
+      expect(props.onOpenFile).not.toHaveBeenCalled();
+    } finally {
+      scroll.restore();
+    }
+  });
+
+  it("never lists an outside path, a path with traversal or a nonexistent folder from a reveal request", async () => {
+    const props = sidebarProps(deepPort());
+    const view = render(<FileSidebar {...props} autoReveal activePath="/notes-other/a/b/one.md" />);
+    await screen.findByRole("treeitem", { name: "a" });
+    view.rerender(<FileSidebar {...props} revealFolder={{ path: "/notes/../notes/a" }} />);
+    view.rerender(<FileSidebar {...props} revealFolder={{ path: "/notes/missing" }} />);
+    expect(props.port.listCalls).toEqual([{ root: root.path, relative: "" }]);
+  });
+
+  it("uses native Windows rows with slash-separated relative requests and matching keyboard parents", async () => {
+    const user = userEvent.setup();
+    const workspace = { path: "C:\\Notes", title: "Notes" };
+    const path = "C:\\Notes\\one\\two\\three.md";
+    const port = new MemoryDocumentPort(new Map([[path, file(path)]]), {
+      workspace, pathPlatform: "windows",
+    });
+    renderSidebar(port, vi.fn(), "c:/notes/one/two/three.md", { root: workspace, autoReveal: true });
+    const note = await screen.findByRole("treeitem", { name: "three.md" });
+    expect(note).toHaveAttribute("aria-selected", "true");
+    expect(port.listCalls.map(({ relative }) => relative)).toEqual(["", "one", "one/two"]);
+    note.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("treeitem", { name: "two" })).toHaveFocus();
+    await selectRowAction(user, screen.getByRole("treeitem", { name: "two" }), "新建笔记");
+    await user.keyboard("four{Enter}");
+    expect(await screen.findByRole("treeitem", { name: "four.md" })).toHaveAttribute("aria-level", "3");
+  });
+});
+
+describe("concurrent explorer actions", () => {
+  it("keeps a focused rename input when a sibling's disk change reloads the same listing", async () => {
+    const user = userEvent.setup();
+    const { port } = renderSidebar();
+    await selectRowAction(user, await screen.findByRole("treeitem", { name: "alpha.md" }), "重命名");
+    const field = screen.getByRole("textbox");
+    await user.keyboard("unfinished");
+    const sibling = await port.createMarkdownFile(root.path, "sibling.md");
+    await act(async () => {
+      port.emitDiskEvent({ kind: "changed", path: sibling.path, version: "v1", modifiedUnixMs: 1 });
+    });
+    await screen.findByRole("treeitem", { name: "sibling.md" });
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("unfinished");
+  });
+
+  it("closes a stale menu as soon as its file disappears from the refreshed listing", async () => {
+    const user = userEvent.setup();
+    const { port } = renderSidebar();
+    const row = await screen.findByRole("treeitem", { name: "alpha.md" });
+    await user.pointer({ keys: "[MouseRight]", target: row });
+    expect(screen.getByRole("menu")).toBeVisible();
+    await act(async () => {
+      port.removeFile("/notes/alpha.md");
+      port.emitDiskEvent({ kind: "missing", path: "/notes/alpha.md" });
+    });
+    expect(row).not.toBeInTheDocument();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps a newer creation usable when an earlier create finishes late", async () => {
+    const user = userEvent.setup();
+    const { port, onOpenFile } = renderSidebar();
+    const create = port.createMarkdownFile.bind(port);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(port, "createMarkdownFile").mockImplementationOnce(async (...args) => {
+      await hold;
+      return create(...args);
+    });
+    const button = screen.getByRole("button", { name: "新建笔记" });
+    await user.click(button);
+    await user.keyboard("first{Enter}");
+    await user.click(button);
+    await user.keyboard("second");
+    await act(async () => release());
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    expect(screen.getByRole("textbox")).toHaveValue("second");
+    expect(onOpenFile).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("/notes/second.md");
+    expect(rowNames()).toContain("first.md");
+  });
+
+  it("cancels focus when an explicit reveal is withdrawn during loading", async () => {
+    const props = sidebarProps();
+    const list = props.port.listDirectory.bind(props.port);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(props.port, "listDirectory").mockImplementationOnce(async (...args) => {
+      await hold;
+      return list(...args);
+    });
+    const view = render(<FileSidebar {...props} revealFolder={{ path: "/notes/drafts" }} />);
+    view.rerender(<FileSidebar {...props} visible={false} />);
+    await act(async () => release());
+    view.rerender(<FileSidebar {...props} />);
+    const drafts = screen.getByRole("treeitem", { name: "drafts" });
+    expect(drafts).not.toHaveFocus();
+    expect(drafts).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("quick switcher and editor integration", () => {
+  it("asks the shell to focus a note created in the tree without changing ordinary row opens", async () => {
+    const user = userEvent.setup();
+    const onOpenCreatedNote = vi.fn();
+    const { onOpenFile } = renderSidebar(makePort(), vi.fn(), null, { onOpenCreatedNote });
+    await user.click(screen.getByRole("button", { name: "新建笔记" }));
+    await user.keyboard("first{Enter}");
+    expect(onOpenCreatedNote).toHaveBeenCalledExactlyOnceWith("/notes/first.md");
+    expect(onOpenFile).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("treeitem", { name: "alpha.md" }));
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("/notes/alpha.md");
+    expect(onOpenCreatedNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("merges quick switcher creations into a collapsed cache without moving focus or opening the pane", async () => {
+    const user = userEvent.setup();
+    const props = sidebarProps();
+    const view = render(<FileSidebar {...props} />);
+    const folder = await screen.findByRole("treeitem", { name: "drafts" });
+    await user.click(folder);
+    await screen.findByRole("treeitem", { name: "gamma.md" });
+    await user.click(folder);
+    const created = await props.port.createMarkdownFile(root.path, "drafts/quick.md");
+    view.rerender(<FileSidebar {...props} visible={false} createdEntry={created} />);
+    expect(screen.queryByRole("tree")).toBeNull();
+    view.rerender(<FileSidebar {...props} createdEntry={{ ...created }} />);
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(props.onOpenFile).not.toHaveBeenCalled();
+    await user.click(folder);
+    expect(screen.getAllByRole("treeitem", { name: "quick.md" })).toHaveLength(1);
+    expect(props.port.listCalls).toHaveLength(2);
+    expect(folder).toHaveFocus();
+  });
+
+  it("scrolls to a newly active quick switcher entry before a delayed watch notification", async () => {
+    const props = sidebarProps();
+    const scroll = stubScrollIntoView();
+    try {
+      const view = render(<FileSidebar {...props} autoReveal />);
+      await screen.findByRole("treeitem", { name: "alpha.md" });
+      const created = await props.port.createMarkdownFile(root.path, "new.md");
+      view.rerender(<FileSidebar {...props} activePath={created.path} autoReveal createdEntry={created} />);
+      const note = screen.getByRole("treeitem", { name: "new.md" });
+      expect(note).toHaveAttribute("aria-selected", "true");
+      expect(scroll.calls.at(-1)?.element).toBe(note);
+      expect(props.port.listCalls).toHaveLength(1);
+      view.rerender(<FileSidebar {...props} createdEntry={{
+        ...created, name: "outside.md", path: "/notes-other/outside.md",
+      }} />);
+      expect(screen.queryByRole("treeitem", { name: "outside.md" })).toBeNull();
+    } finally {
+      scroll.restore();
+    }
+  });
+});
+
+it("does not activate a delayed creation if the user returned to typing in the current editor", async () => {
+  const user = userEvent.setup();
+  const props = sidebarProps();
+  const create = props.port.createMarkdownFile.bind(props.port);
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  vi.spyOn(props.port, "createMarkdownFile").mockImplementationOnce(async (...args) => {
+    await hold;
+    return create(...args);
+  });
+  render(<><input aria-label="编辑器" /><FileSidebar {...props} activePath="/notes/alpha.md" /></>);
+  await user.click(screen.getByRole("button", { name: "新建笔记" }));
+  await user.keyboard("late{Enter}");
+  const editor = screen.getByRole("textbox", { name: "编辑器" });
+  await user.type(editor, "keep writing");
+  await act(async () => release());
+  expect(screen.getByRole("treeitem", { name: "late.md" })).toBeInTheDocument();
+  expect(props.onOpenFile).not.toHaveBeenCalled();
+  expect(editor).toHaveFocus();
+});
+
+describe("collapse and expand all", () => {
+  const tool = (name: "全部折叠" | "全部展开") => screen.getByRole("button", { name });
+  const treePort = () => new MemoryDocumentPort(new Map([
+    ["/notes/a/b/c/nested.md", file("/notes/a/b/c/nested.md")],
+    ["/notes/z/second.md", file("/notes/z/second.md")],
+  ]), { workspace: root });
+
+  it("starts with collapse, then expands every lazy level and reuses the cache", async () => {
+    const user = userEvent.setup();
+    const { port, onOpenFile } = renderSidebar(treePort());
+    await screen.findByRole("treeitem", { name: "a" });
+    expect(port.listCalls).toHaveLength(1);
+    await user.click(tool("全部折叠"));
+    expect(tool("全部展开")).toHaveFocus();
+    await user.click(tool("全部展开"));
+    await screen.findByRole("treeitem", { name: "nested.md" });
+    expect(rowNames()).toEqual(["a", "b", "c", "nested.md", "z", "second.md"]);
+    expect(port.listCalls.map(({ relative }) => relative).sort()).toEqual(["", "a", "a/b", "a/b/c", "z"]);
+    expect(tool("全部折叠")).toHaveFocus();
+    await user.click(tool("全部折叠"));
+    expect(rowNames()).toEqual(["a", "z"]);
+    await user.click(tool("全部展开"));
+    expect(rowNames()).toContain("nested.md");
+    expect(port.listCalls).toHaveLength(5);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("uses the visible folder state after manual expansion and collapse", async () => {
+    const user = userEvent.setup();
+    renderSidebar(treePort());
+    const folder = await screen.findByRole("treeitem", { name: "a" });
+    await user.click(tool("全部折叠"));
+    await user.click(folder);
+    expect(tool("全部折叠")).toBeInTheDocument();
+    await user.click(screen.getByRole("treeitem", { name: "b" }));
+    await user.click(folder);
+    expect(tool("全部展开")).toBeInTheDocument();
+    await user.click(tool("全部展开"));
+    await screen.findByRole("treeitem", { name: "nested.md" });
+  });
+
+  it("interrupts recursive discovery even when an old listing resolves after collapse", async () => {
+    const user = userEvent.setup();
+    const port = treePort();
+    const list = port.listDirectory.bind(port);
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(port, "listDirectory").mockImplementation(async (base, relative) => {
+      if (relative === "a") await delayed;
+      return list(base, relative);
+    });
+    renderSidebar(port);
+    await screen.findByRole("treeitem", { name: "a" });
+    await user.click(tool("全部折叠"));
+    await user.click(tool("全部展开"));
+    expect(spy).toHaveBeenCalledWith(root.path, "a");
+    await user.click(tool("全部折叠"));
+    await act(async () => release());
+    expect(rowNames()).toEqual(["a", "z"]);
+    expect(spy).not.toHaveBeenCalledWith(root.path, "a/b");
+    expect(tool("全部展开")).toBeInTheDocument();
+    await user.click(screen.getByRole("treeitem", { name: "a" }));
+    expect(screen.getByRole("treeitem", { name: "b" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("continues other branches on failure and resumes the failed branch on explicit retry", async () => {
+    const user = userEvent.setup();
+    const port = treePort();
+    const list = port.listDirectory.bind(port);
+    let attempts = 0;
+    vi.spyOn(port, "listDirectory").mockImplementation(async (base, relative) => {
+      if (relative === "a" && ++attempts === 1) throw new Error("inaccessible");
+      return list(base, relative);
+    });
+    renderSidebar(port);
+    await screen.findByRole("treeitem", { name: "a" });
+    await user.click(tool("全部折叠"));
+    await user.click(tool("全部展开"));
+    await screen.findByRole("treeitem", { name: "second.md" });
+    expect(attempts).toBe(1);
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("treeitem", { name: "nested.md" });
+    expect(attempts).toBe(2);
+    expect(tool("全部折叠")).toBeInTheDocument();
+  });
+});
+
+describe("recursive expansion during asynchronous listings", () => {
+  const expand = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    await user.click(screen.getByRole("button", { name: "全部展开" }));
+  };
+
+  it("keeps four reads in flight at most and cancels queued siblings on a second collapse", async () => {
+    const user = userEvent.setup();
+    const directories = Array.from({ length: 32 }, (_, index) => root.path + "/folder" + index);
+    const port = new MemoryDocumentPort(new Map(), { workspace: root, directories });
+    const list = port.listDirectory.bind(port);
+    const releases: Array<() => void> = [];
+    const requests: string[] = [];
+    vi.spyOn(port, "listDirectory").mockImplementation(async (base, relative) => {
+      if (relative) {
+        requests.push(relative);
+        await new Promise<void>((resolve) => { releases.push(resolve); });
+      }
+      return list(base, relative);
+    });
+    renderSidebar(port);
+    await screen.findByRole("treeitem", { name: "folder31" });
+    await expand(user);
+    expect(requests).toEqual(["folder0", "folder1", "folder2", "folder3"]);
+    await act(async () => releases.shift()!());
+    expect(requests).toHaveLength(5);
+    expect(releases).toHaveLength(4);
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    await act(async () => releases.splice(0).forEach((release) => release()));
+    expect(requests).toHaveLength(5);
+    expect(rows().every((row) => row.getAttribute("aria-expanded") === "false")).toBe(true);
+  });
+
+  it("retires pending branches when a different workspace opens", async () => {
+    const user = userEvent.setup();
+    const port = new MemoryDocumentPort(new Map(), {
+      workspace: root, directories: ["/notes/old/sub"],
+    });
+    const list = port.listDirectory.bind(port);
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(port, "listDirectory").mockImplementation(async (base, relative) => {
+      if (relative === "old") await delayed;
+      return list(base, relative);
+    });
+    const view = renderSidebar(port);
+    await screen.findByRole("treeitem", { name: "old" });
+    await expand(user);
+    const other = { path: "/other", title: "other" };
+    const next = new MemoryDocumentPort(new Map(), { workspace: other, directories: ["/other/new"] });
+    view.rerender(<FileSidebar {...sidebarProps(next)} root={other} />);
+    await screen.findByRole("treeitem", { name: "new" });
+    await act(async () => release());
+    expect(rowNames()).toEqual(["new"]);
+    expect(next.listCalls).toEqual([{ root: other.path, relative: "" }]);
+    expect(spy).not.toHaveBeenCalledWith(root.path, "old/sub");
+    expect(screen.getByRole("button", { name: "全部折叠" })).toBeInTheDocument();
+  });
+
+  it("retains native Windows spellings, file extensions and natural order when opening every branch", async () => {
+    const user = userEvent.setup();
+    const workspace = { path: "C:\\Notes", title: "Notes" };
+    const paths = ["C:\\Notes\\日记\\第10页\\A.MARKDOWN", "C:\\Notes\\日记\\第2页\\B.Md"];
+    const port = new MemoryDocumentPort(new Map(paths.map((path) => [path, file(path)])), {
+      workspace, pathPlatform: "windows",
+    });
+    renderSidebar(port, vi.fn(), null, { root: workspace });
+    await screen.findByRole("treeitem", { name: "日记" });
+    await expand(user);
+    await screen.findByRole("treeitem", { name: "A.MARKDOWN" });
+    expect(rowNames()).toEqual(["日记", "第2页", "B.Md", "第10页", "A.MARKDOWN"]);
+    expect(rows().map((row) => row.textContent)).toEqual(["日记", "第2页", "B", "第10页", "A"]);
+    expect(port.listCalls.map((call) => call.relative)).toEqual(["", "日记", "日记/第2页", "日记/第10页"]);
+  });
+
+  it("keeps decomposed macOS paths intact under a composed workspace name", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    const user = userEvent.setup();
+    const workspace = { path: "/notes/Café", title: "Café" };
+    const path = "/notes/Cafe\u0301/été/A\u030Angström/书.md";
+    const port = new MemoryDocumentPort(new Map([[path, file(path)]]), { workspace, pathPlatform: "macos" });
+    renderSidebar(port, vi.fn(), null, { root: workspace });
+    await screen.findByRole("treeitem", { name: "été" });
+    await expand(user);
+    await screen.findByRole("treeitem", { name: "书.md" });
+    expect(port.listCalls.map((call) => call.relative)).toEqual(["", "été", "été/A\u030Angström"]);
   });
 });

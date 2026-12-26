@@ -2,220 +2,200 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { detectPathPlatform } from "../document/platform";
-import type {
-  DocumentPort,
-  WorkspaceRoot,
-} from "../document/DocumentPort";
 import {
-  collectWorkspaceFiles,
+  DocumentPortError,
+  type DirectoryEntry,
+  type DocumentPort,
+  type ReferenceFiles,
+  type WorkspaceRoot,
+} from "../document/DocumentPort";
+import { detectPathPlatform } from "../document/platform";
+import {
   highlightSegments,
-  normalizeNewMarkdownPath,
+  indexSwitcherFiles,
   quickSwitcherShortcuts,
-  splitDisplayPath,
+  switcherOptions,
+  visibleSwitcherPath,
+  type SwitcherOption,
 } from "./fileSwitcher";
 import "./searchViews.css";
+import "./fileQuickSwitcher.css";
 
 interface FileQuickSwitcherProps {
   readonly open: boolean;
   readonly port: DocumentPort;
   readonly workspace: WorkspaceRoot | null;
   readonly additionalPaths: ReadonlyArray<string>;
-  onOpenFile(path: string): Promise<unknown>;
+  onOpenFile(path: string, stillWanted: () => boolean): Promise<unknown>;
+  onReveal?(path: string): void;
+  onCreated?(entry: DirectoryEntry): void;
+  isBookmarked?(path: string): boolean;
+  onBookmark?(path: string): void;
+  onOpenFolder?(): void;
   onClose(): void;
 }
 
-type SwitcherOption =
-  | {
-      readonly kind: "open";
-      readonly path: string;
-      readonly relative: string;
-      readonly label: string;
-    }
-  | { readonly kind: "create"; readonly relative: string; readonly label: string };
+const outside = (event: ReactPointerEvent<HTMLDialogElement>): boolean => {
+  const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+};
 
-export default function FileQuickSwitcher({
-  open,
-  port,
-  workspace,
-  additionalPaths,
-  onOpenFile,
-  onClose,
+export default function FileQuickSwitcher(props: FileQuickSwitcherProps) {
+  // Keep pending reads and creation results tied to one invocation and root.
+  return props.open ? <SwitcherDialog key={props.workspace?.path} {...props} /> : null;
+}
+
+function SwitcherDialog({
+  port, workspace, additionalPaths, onOpenFile, onClose,
+  onReveal, onBookmark, isBookmarked, onOpenFolder, onCreated,
 }: FileQuickSwitcherProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const outsidePressRef = useRef(false);
-  const additionalPathsRef = useRef(additionalPaths);
-  const sequenceRef = useRef(0);
+  const current = useRef(false);
   const [query, setQuery] = useState("");
-  const [paths, setPaths] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [inventory, setInventory] = useState<ReferenceFiles | null>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
-  const titleId = useId();
-  const inputId = useId();
+  const [menu, setMenu] = useState<Extract<SwitcherOption, { kind: "open" }> | null>(null);
   const listId = useId();
-  additionalPathsRef.current = additionalPaths;
+  const platform = detectPathPlatform();
+  const root = workspace?.path;
+  const loading = !!root && inventory === undefined;
+  const unavailable = inventory === null;
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    current.current = true;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    inputRef.current?.focus();
+    return () => {
+      current.current = false;
+      dialog.close?.();
+    };
+  }, []);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      if (typeof dialog.showModal === "function") dialog.showModal();
-      else dialog.setAttribute("open", "");
-      inputRef.current?.focus();
-    } else if (!open && dialog.open) {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const sequence = ++sequenceRef.current;
-    setQuery("");
-    setError(null);
-    setActiveIndex(0);
-    setMoreOpen(false);
-    setLoading(true);
-    const root = workspace?.path ?? null;
-    void (async () => {
-      try {
-        const workspacePaths = root ? await collectWorkspaceFiles(port, root) : [];
-        if (sequenceRef.current !== sequence) return;
-        setPaths([...new Set([...additionalPathsRef.current, ...workspacePaths])]);
-      } catch (caught) {
-        if (sequenceRef.current !== sequence) return;
-        setPaths([...additionalPathsRef.current]);
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        if (sequenceRef.current === sequence) setLoading(false);
-      }
-    })();
-  }, [open, port, workspace?.path]);
-
-  const relativeOf = (path: string): string => {
-    if (!workspace) return path;
-    const root = workspace.path.replaceAll("\\", "/").replace(/\/$/, "");
-    const normalized = path.replaceAll("\\", "/");
-    return normalized.startsWith(`${root}/`)
-      ? normalized.slice(root.length + 1)
-      : path;
-  };
-
-  const shortcuts = useMemo(
-    () => quickSwitcherShortcuts(detectPathPlatform() === "macos"),
-    [],
-  );
-
-  const options = useMemo<SwitcherOption[]>(() => {
-    const folded = query.trim().toLocaleLowerCase();
-    const filtered = paths
-      .filter((path) => relativeOf(path).toLocaleLowerCase().includes(folded))
-      .slice(0, 50)
-      .map((path): SwitcherOption => {
-        const relative = relativeOf(path);
-        return {
-          kind: "open",
-          path,
-          relative,
-          label: workspace ? `${workspace.title}/${relative}` : path,
-        };
-      });
-    const relative = normalizeNewMarkdownPath(query);
-    if (!workspace || !relative) return filtered;
-    const exists = paths.some(
-      (path) => relativeOf(path).toLocaleLowerCase() === relative.toLocaleLowerCase(),
+    if (!root) return;
+    let cancelled = false;
+    void port.listReferenceFiles(root).then(
+      files => { if (!cancelled) setInventory(files); },
+      () => { if (!cancelled) setInventory(null); },
     );
-    if (!exists) {
-      filtered.push({
-        kind: "create",
-        relative,
-        label: `创建 ${workspace.title}/${relative}`,
-      });
-    }
-    return filtered;
-  }, [paths, query, workspace]);
+    return () => { cancelled = true; };
+  }, [port, root]);
+
+  const files = useMemo(
+    () => indexSwitcherFiles(workspace, additionalPaths, inventory?.paths ?? [], platform),
+    [workspace, additionalPaths, inventory, platform],
+  );
+  const options = useMemo(
+    () => switcherOptions(files, query, workspace, !!inventory),
+    [files, query, inventory, workspace],
+  );
+  const selected = options[activeIndex];
+  const [openHint, createHint, menuHint] = quickSwitcherShortcuts(platform === "macos");
 
   useEffect(() => {
-    setActiveIndex((current) => Math.min(current, Math.max(0, options.length - 1)));
+    setActiveIndex(index => Math.min(index, Math.max(0, options.length - 1)));
   }, [options.length]);
 
   useEffect(() => {
     if (activeIndex >= 6) setMoreOpen(true);
-    if (options.length === 0) return;
-    document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({
-      block: "nearest",
-    });
-  }, [activeIndex, listId, moreOpen, options.length]);
+    if (selected && !menu) {
+      document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [activeIndex, listId, moreOpen, selected, menu]);
 
-  const activate = async (option: SwitcherOption | undefined) => {
+  const activate = async (option?: SwitcherOption) => {
     if (!option || busy) return;
     setError(null);
     setBusy(true);
     try {
+      let path: string;
       if (option.kind === "create") {
-        if (!workspace) return;
-        const entry = await port.createMarkdownFile(workspace.path, option.relative);
-        await onOpenFile(entry.path);
+        if (!root) return;
+        const entry = await port.createMarkdownFile(root, option.relative);
+        if (!current.current) return;
+        path = entry.path;
+        onCreated?.(entry);
+        setInventory(index => index && { ...index, paths: [...index.paths, option.relative] });
       } else {
-        await onOpenFile(option.path);
+        path = option.path;
       }
-      onClose();
+      const result = await onOpenFile(path, () => current.current);
+      if (!current.current) return;
+      if (result === null) setError("无法打开文件，请确认文件仍然存在。");
+      else onClose();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      if (!current.current) return;
+      if (caught instanceof DocumentPortError && caught.code === "conflict") {
+        setError("同名文件或文件夹已存在，请换个名称。");
+      } else if (option.kind === "create") {
+        setError("无法创建文件，请确认所在文件夹已存在并允许写入。");
+      } else {
+        setError("无法打开文件，请检查文件路径和读取权限。");
+      }
     } finally {
-      setBusy(false);
+      if (current.current) setBusy(false);
     }
   };
 
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setActiveIndex(0);
+    setMoreOpen(false);
+    setMenu(null);
+    setError(null);
+  };
+
+  const dismissMenu = () => {
+    setMenu(null);
+    inputRef.current?.focus();
+  };
+  const cancel = () => menu ? dismissMenu() : onClose();
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || busy) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (options.length === 0) return;
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActiveIndex((current) => (current + delta + options.length) % options.length);
+      setActiveIndex(index => (index + delta + options.length) % options.length);
+      return;
+    }
+    const box = event.currentTarget;
+    if (event.key === "ArrowRight" && selected?.kind === "open" &&
+        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        box.selectionStart === box.value.length && box.selectionEnd === box.value.length) {
+      event.preventDefault();
+      setMenu(selected);
       return;
     }
     if (event.key !== "Enter") return;
     event.preventDefault();
-    if (event.shiftKey) {
-      void activate(options.find((option) => option.kind === "create"));
-    } else {
-      void activate(options[activeIndex] ?? options[0]);
-    }
+    if (event.shiftKey) void activate(options.find(option => option.kind === "create"));
+    else if (selected?.kind === "open" || !(event.metaKey || event.ctrlKey)) void activate(selected);
   };
 
-  const isOutsideDialog = (event: ReactPointerEvent<HTMLDialogElement>): boolean => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    );
-  };
-
-  const renderHighlighted = (text: string) =>
-    highlightSegments(text, query).map((segment, segmentIndex) =>
-      segment.match ? (
-        <mark key={segmentIndex}>{segment.text}</mark>
-      ) : (
-        <Fragment key={segmentIndex}>{segment.text}</Fragment>
-      ),
-    );
+  const highlightQuery = query.replace(/\.(?:md|markdown)$/i, "");
+  const highlight = (text: string) => highlightSegments(text, highlightQuery)
+    .map((segment, i) => segment.match
+      ? <mark key={i}>{segment.text}</mark>
+      : <Fragment key={i}>{segment.text}</Fragment>);
 
   const renderOption = (option: SwitcherOption, index: number) => {
-    const { dir, name } = splitDisplayPath(option.relative);
+    const { name, dir } = visibleSwitcherPath(option, workspace);
     return (
       <div
         id={`${listId}-${index}`}
@@ -225,100 +205,171 @@ export default function FileQuickSwitcher({
         aria-label={option.label}
         title={option.label}
         className="file-switcher-option"
-        onMouseDown={(event) => event.preventDefault()}
+        onMouseDown={event => event.preventDefault()}
         onMouseMove={() => setActiveIndex(index)}
         onClick={() => void activate(option)}
+        onContextMenu={event => {
+          if (busy || option.kind !== "open") return;
+          event.preventDefault();
+          setActiveIndex(index);
+          setMenu(option);
+        }}
       >
-        {option.kind === "create" && (
-          <span className="file-switcher-option-badge">创建</span>
-        )}
-        <span className="file-switcher-option-name">{renderHighlighted(name)}</span>
-        {dir && (
-          <span className="file-switcher-option-dir">{renderHighlighted(dir)}</span>
-        )}
+        <span className="file-switcher-option-name">{highlight(name)}</span>
+        <span className="file-switcher-option-dir"><bdi dir="ltr">{highlight(dir)}</bdi></span>
       </div>
     );
+  };
+
+  const copyPath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      if (current.current) setError("复制路径失败，请检查剪贴板权限。");
+    }
   };
 
   return (
     <dialog
       ref={dialogRef}
       className="file-switcher-dialog"
-      aria-labelledby={titleId}
+      aria-label="快速切换"
       aria-busy={busy}
-      onClose={onClose}
-      onPointerDown={(event) => {
-        outsidePressRef.current = isOutsideDialog(event);
+      onCancel={event => { event.preventDefault(); cancel(); }}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
       }}
-      onPointerUp={(event) => {
-        if (outsidePressRef.current && isOutsideDialog(event) && !busy) onClose();
+      onPointerDown={event => { outsidePressRef.current = outside(event); }}
+      onPointerUp={event => {
+        if (outsidePressRef.current && outside(event)) onClose();
         outsidePressRef.current = false;
       }}
-      onPointerCancel={() => {
-        outsidePressRef.current = false;
-      }}
-      {...({ closedby: "any" } as Record<string, string>)}
+      onPointerCancel={() => { outsidePressRef.current = false; }}
     >
-      <h2 id={titleId} className="visually-hidden">文件</h2>
       <div className="file-switcher-input-row">
-        <label className="visually-hidden" htmlFor={inputId}>切换或创建文件</label>
         <input
           ref={inputRef}
-          id={inputId}
           type="text"
-          autoFocus
           autoComplete="off"
           spellCheck={false}
-          disabled={busy}
+          readOnly={busy}
           placeholder="输入以切换或创建文件…"
           value={query}
           role="combobox"
-          aria-expanded={open}
+          aria-label="切换或创建文件"
+          aria-expanded={!menu && options.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={options.length > 0 ? `${listId}-${activeIndex}` : undefined}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setActiveIndex(0);
-            setMoreOpen(false);
-          }}
+          aria-activedescendant={!menu && selected ? `${listId}-${activeIndex}` : undefined}
+          onChange={event => updateQuery(event.target.value)}
+          onFocus={() => setMenu(null)}
           onKeyDown={onKeyDown}
         />
       </div>
       <div className="file-switcher-body">
-        {loading && <div className="file-switcher-state">正在读取文件列表…</div>}
-        {error && <div role="alert" className="file-switcher-state">{error}</div>}
-        {!loading && options.length === 0 && (
-          <div className="file-switcher-state">没有匹配的文件</div>
+        {loading && <div role="status" className="file-switcher-state">正在读取文件列表…</div>}
+        {unavailable && (
+          <div role="alert" className="file-switcher-state">无法读取文件列表，可切换到已打开或最近使用的文件。</div>
         )}
-        {options.length > 0 && (
+        {error && <div role="alert" className="file-switcher-state">{error}</div>}
+        {!loading && !unavailable && !error && !options.length && (
+          <div className="file-switcher-state">
+            {!workspace && !query ? "没有最近打开的文件" : "没有匹配的文件"}
+            {!workspace && onOpenFolder && (
+              <button type="button" onClick={() => { onClose(); onOpenFolder(); }}>打开文件夹</button>
+            )}
+          </div>
+        )}
+        <div hidden={!!menu || !options.length}>
           <div id={listId} role="listbox" aria-label="文件列表" className="file-switcher-list">
             {options.slice(0, 6).map(renderOption)}
             {options.length > 6 && (
               <details
                 className="file-switcher-more"
                 open={moreOpen}
-                onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+                onToggle={event => {
+                  setMoreOpen(event.currentTarget.open);
+                  if (!event.currentTarget.open && activeIndex >= 6) setActiveIndex(0);
+                }}
               >
                 <summary>更多…</summary>
-                {/* Keep option indices global so ids, aria-selected and
-                    aria-activedescendant agree across the disclosure. */}
                 {options.slice(6).map((option, index) => renderOption(option, index + 6))}
               </details>
             )}
           </div>
-        )}
-      </div>
-      <div className="file-switcher-footer" aria-hidden="true">
-        {shortcuts.map((shortcut) => (
-          <span
-            key={`${shortcut.key}:${shortcut.label}`}
-            className="file-switcher-shortcut"
+        </div>
+        {menu && (
+          <div
+            className="file-switcher-menu"
+            role="menu"
+            aria-label="搜索菜单"
+            onKeyDown={event => {
+              if (event.key === "ArrowLeft" || event.key === "Tab") {
+                event.preventDefault();
+                dismissMenu();
+                return;
+              }
+              const items = Array.from(event.currentTarget.querySelectorAll("button"));
+              const i = items.indexOf(event.target as HTMLButtonElement);
+              const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              items[(next + items.length) % items.length].focus();
+            }}
           >
-            <kbd>{shortcut.key}</kbd>
-            {shortcut.label}
-          </span>
-        ))}
+            <button type="button" role="menuitem" autoFocus tabIndex={-1}
+              onClick={() => { dismissMenu(); void activate(menu); }}>
+              在新标签页中打开
+            </button>
+            {menu.relative && onReveal && (
+              <button type="button" role="menuitem" tabIndex={-1}
+                onClick={() => { onClose(); onReveal(menu.path); }}>
+                在文件夹中显示
+              </button>
+            )}
+            {onBookmark && (
+              <button type="button" role="menuitem" tabIndex={-1}
+                onClick={() => { dismissMenu(); onBookmark(menu.path); }}>
+                {isBookmarked?.(menu.path) ? "移除书签" : "加入书签"}
+              </button>
+            )}
+            <button type="button" role="menuitem" tabIndex={-1}
+              onClick={() => { dismissMenu(); void copyPath(menu.path); }}>
+              复制路径
+            </button>
+          </div>
+        )}
+        {inventory?.truncated && <div role="status" className="file-switcher-state">文件较多，仅显示部分文件</div>}
+      </div>
+      <div className="file-switcher-footer">
+        {menu ? (
+          <button type="button" className="file-switcher-shortcut" onClick={dismissMenu}>
+            <kbd>←</kbd>返回文件列表
+          </button>
+        ) : (
+          <>
+            {selected?.kind === "open" && (
+              <span className="file-switcher-shortcut"><kbd>{openHint.key}</kbd>{openHint.label}</span>
+            )}
+            {inventory && (
+              <span className="file-switcher-shortcut"><kbd>{createHint.key}</kbd>{createHint.label}</span>
+            )}
+            {selected?.kind === "open" && (
+              <button
+                type="button"
+                className="file-switcher-shortcut"
+                aria-label={menuHint.label}
+                aria-haspopup="menu"
+                onClick={() => setMenu(selected)}
+              >
+                <kbd>{menuHint.key}</kbd>{menuHint.label}
+              </button>
+            )}
+          </>
+        )}
       </div>
     </dialog>
   );

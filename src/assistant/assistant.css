@@ -415,6 +415,21 @@
   line-height: 1.55;
 }
 .assistant-panel > .assistant-problem { padding: 0 var(--space-4); }
+.assistant-panel > .assistant-problem button {
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  padding: var(--space-1);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.assistant-recovery {
+  display: block;
+  margin-bottom: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-size-small);
+  line-height: 1.5;
+}
 .assistant-answer-actions, .assistant-review-actions {
   display: flex;
   align-items: center;

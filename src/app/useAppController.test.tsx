@@ -58,6 +58,9 @@ class InspectableControllerPort implements DocumentPort {
   async saveClipboardImage() { return null; }
   async listAssistantSkills() { return []; }
   async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async loadAssistantHistory() { return []; }
+  async saveAssistantHistory() {}
+  async releaseAssistant() {}
   async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
@@ -74,6 +77,7 @@ class InspectableControllerPort implements DocumentPort {
       async searchWorkspace() { return { matches: [], truncated: false }; }
   async listTranslationModels() { return []; }
   async createMarkdownFile(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
+  async createDirectory(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameEntry(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameDocument(): Promise<string> { throw new DocumentPortError("io", "not supported"); }
   async trashEntry() {}
@@ -119,6 +123,9 @@ class ScopeAwareControllerPort implements DocumentPort {
   async saveClipboardImage() { return null; }
   async listAssistantSkills() { return []; }
   async listAssistantModels() { return { currentModel: "", models: [] }; }
+  async loadAssistantHistory() { return []; }
+  async saveAssistantHistory() {}
+  async releaseAssistant() {}
   async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); }
   async translateSegments(_settings: TranslationSettings, segments: string[]) {
     return segments.map(pseudoTranslate);
@@ -144,6 +151,7 @@ class ScopeAwareControllerPort implements DocumentPort {
       async searchWorkspace() { return { matches: [], truncated: false }; }
   async listTranslationModels() { return []; }
   async createMarkdownFile(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
+  async createDirectory(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameEntry(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); }
   async renameDocument(): Promise<string> { throw new DocumentPortError("io", "not supported"); }
   async trashEntry() {}
@@ -321,6 +329,9 @@ describe("useAppController", () => {
       async saveClipboardImage() { return null; },
       async listAssistantSkills() { return []; },
       async listAssistantModels() { return { currentModel: "", models: [] }; },
+      async loadAssistantHistory() { return []; },
+      async saveAssistantHistory() {},
+      async releaseAssistant() {},
       async runAssistant(): Promise<string> { throw new Error("unexpected assistant request"); },
       async translateSegments() { return []; },
       async acquireDocumentScope() {},
@@ -335,6 +346,7 @@ describe("useAppController", () => {
       async searchWorkspace() { return { matches: [], truncated: false }; },
       async listTranslationModels() { return []; },
       async createMarkdownFile(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); },
+      async createDirectory(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); },
       async renameEntry(): Promise<DirectoryEntry> { throw new DocumentPortError("io", "not supported"); },
       async renameDocument(): Promise<string> { throw new DocumentPortError("io", "not supported"); },
       async trashEntry() {},

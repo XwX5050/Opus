@@ -51,10 +51,18 @@ export interface ReferenceFiles {
   readonly truncated: boolean;
 }
 
+export interface ReferenceReadOptions {
+  /** Read at most the first 8 KiB of the file, ending on a UTF-8 boundary. */
+  readonly preview?: boolean;
+}
+
 export interface DirectoryEntry {
   readonly name: string;
   readonly path: string;
   readonly isDirectory: boolean;
+  /** Some filesystems do not expose one or both timestamps. */
+  readonly modifiedUnixMs?: number;
+  readonly createdUnixMs?: number;
 }
 
 export interface WorkspaceSearchMatch {
@@ -86,6 +94,11 @@ export interface DocumentPort {
   listAssistantSkills(provider: import("../assistant/types").Provider): Promise<readonly import("../assistant/types").AssistantSkill[]>;
   /** Model metadata only. No active document or chat history is supplied. */
   listAssistantModels(request: import("../assistant/types").ModelQuery): Promise<import("../assistant/types").ModelCatalog>;
+  /** Only the local chat identity and completed, displayable turns cross IPC. */
+  loadAssistantHistory(): Promise<import("../assistant/types").SavedChat[]>;
+  saveAssistantHistory(chats: import("../assistant/types").SavedChat[]): Promise<void>;
+  /** Delete a conversation's local native binding and stop its worker. */
+  releaseAssistant(conversationId: string): Promise<void>;
   /** Explicit user prompt. The native side owns all CLI discovery and credentials. */
   runAssistant(request: import("../assistant/types").AssistantRequest): Promise<string>;
   chooseAndOpenFiles(): Promise<ReadonlyArray<OpenedFile>>;
@@ -104,10 +117,12 @@ export interface DocumentPort {
   /** Workspace-relative Markdown paths only. The inventory never reads note bodies. */
   listReferenceFiles(root: string): Promise<ReferenceFiles>;
   /** Recheck the current workspace and path before reading one explicitly selected note. */
-  readReference(root: string, relative: string): Promise<string>;
+  readReference(root: string, relative: string, options?: ReferenceReadOptions): Promise<string>;
   /** Searches saved Markdown lines under the currently opened workspace root. */
   searchWorkspace(root: string, query: string, signal?: AbortSignal): Promise<WorkspaceSearchResult>;
   createMarkdownFile(root: string, relative: string): Promise<DirectoryEntry>;
+  /** Creates a single directory beneath an existing workspace parent. */
+  createDirectory(root: string, relative: string): Promise<DirectoryEntry>;
   renameEntry(root: string, from: string, toName: string): Promise<DirectoryEntry>;
   /**
    * Renames an open document in place: `newBaseName` is a base name without

@@ -98,6 +98,7 @@ pub fn run() {
             document_commands::read_reference,
             document_commands::search_workspace,
             document_commands::cancel_workspace_search,
+            document_commands::create_directory,
             document_commands::create_markdown_file,
             document_commands::rename_entry,
             document_commands::rename_document,
@@ -113,6 +114,9 @@ pub fn run() {
             assistant::assistant_skills,
             assistant::run_assistant,
             assistant::cancel_assistant,
+            assistant::release_assistant,
+            assistant::archive::load_assistant_history,
+            assistant::archive::save_assistant_history,
             translate::translate_segments,
             translate::cancel_translation,
             translate::list_translation_models,
@@ -226,6 +230,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(move |handle, event| {
+        // An updater relaunch can bypass the main window close handler.
+        if matches!(event, tauri::RunEvent::Exit) {
+            handle.state::<assistant::Runs>().stop_all();
+        }
         if let tauri::RunEvent::WindowEvent {
             ref label,
             event: tauri::WindowEvent::Destroyed,

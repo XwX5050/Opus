@@ -1,12 +1,16 @@
-//! A turn owns its CLI, working directory and stream. Only a fixed provider,
-//! validated model selection, run ID and approved text cross the boundary.
+//! A conversation owns its CLI, isolated working directory and native session.
+//! Each invocation owns just the IPC stream, a cancellation token and a turn.
+pub mod archive;
 mod models;
 use models::{Catalog, Choice, Reply, Task};
 mod process;
 mod protocol;
+mod sessions;
 mod skills;
 mod usage;
 use usage::ContextUsage;
+#[cfg(all(test, unix))]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 
@@ -106,6 +110,9 @@ pub enum Failure {
     Invalid,
     Selection,
     FastUnavailable,
+    ResumeUnavailable,
+    RecoveryTooLong,
+    Storage,
     SkillUnavailable,
     Protocol,
     Provider,
@@ -120,19 +127,30 @@ pub enum Failure {
 }
 
 #[derive(Default)]
-pub struct Runs(Mutex<Registry>);
+pub struct Runs {
+    registry: Mutex<Registry>,
+    families: process::Families,
+}
 
 #[derive(Default)]
 struct Registry {
-    active: HashMap<String, oneshot::Sender<()>>,
+    active: HashMap<String, Running>,
+    chats: VecDeque<sessions::Slot>,
+    removed: VecDeque<String>,
     // Cancellation can win the race with registration over IPC.
     cancelled: VecDeque<String>,
+}
+
+struct Running {
+    stop: oneshot::Sender<()>,
+    chat: Option<String>,
 }
 
 struct Turn<'a> {
     runs: &'a Runs,
     id: &'a str,
     cancel: oneshot::Receiver<()>,
+    reference_followup: bool,
 }
 
 impl Drop for Turn<'_> {
@@ -143,7 +161,7 @@ impl Drop for Turn<'_> {
 
 impl Runs {
     fn lock(&self) -> MutexGuard<'_, Registry> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.registry.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn start<'a>(&'a self, id: &'a str) -> Result<Turn<'a>, Failure> {
@@ -158,11 +176,18 @@ impl Runs {
             return Err(Failure::Busy);
         }
         let (sender, cancel) = oneshot::channel();
-        registry.active.insert(id.to_owned(), sender);
+        registry.active.insert(
+            id.to_owned(),
+            Running {
+                stop: sender,
+                chat: None,
+            },
+        );
         Ok(Turn {
             runs: self,
             id,
             cancel,
+            reference_followup: false,
         })
     }
 
@@ -171,8 +196,8 @@ impl Runs {
             return;
         }
         let mut registry = self.lock();
-        if let Some(sender) = registry.active.remove(id) {
-            let _ = sender.send(());
+        if let Some(running) = registry.active.remove(id) {
+            let _ = running.stop.send(());
         }
         if registry.cancelled.len() >= 128 {
             registry.cancelled.pop_front();
@@ -181,9 +206,13 @@ impl Runs {
     }
 
     pub fn stop_all(&self) {
-        for (_, sender) in self.lock().active.drain() {
-            let _ = sender.send(());
+        // No task is guaranteed another poll when the host is exiting.
+        self.families.stop_all();
+        let mut registry = self.lock();
+        for (_, running) in registry.active.drain() {
+            let _ = running.stop.send(());
         }
+        registry.chats.clear();
     }
 }
 
@@ -197,12 +226,14 @@ pub fn cancel_assistant(runs: tauri::State<'_, Runs>, run_id: String) {
 pub enum AssistantEvent {
     Text(String),
     Usage(ContextUsage),
+    Restored { restored: bool },
 }
 
 #[derive(Serialize)]
 pub struct AssistantReply {
     text: String,
     usage: Option<ContextUsage>,
+    restored: bool,
 }
 
 fn assistant_home(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
@@ -232,6 +263,8 @@ pub async fn run_assistant(
     app: tauri::AppHandle,
     runs: tauri::State<'_, Runs>,
     run_id: String,
+    conversation_id: String,
+    reference_followup: Option<bool>,
     provider: Provider,
     prompt: String,
     selection: Option<Choice>,
@@ -244,7 +277,9 @@ pub async fn run_assistant(
     if prompt.trim().is_empty() {
         return Err(Failure::Invalid);
     }
+    archive::validate_id(&conversation_id)?;
     let mut turn = runs.start(&run_id)?;
+    turn.reference_followup = reference_followup.unwrap_or(false);
     let home = assistant_home(&app);
     let paths = process::search_paths(home.as_deref());
     let prompt = if let Some(ids) = skill_ids.filter(|ids| !ids.is_empty()) {
@@ -260,22 +295,52 @@ pub async fn run_assistant(
         prompt
     };
     let mut usage = None;
-    let text = process::execute(
-        provider,
-        &paths,
-        Task::Chat(&prompt, selection.unwrap_or_default()),
-        &mut turn.cancel,
-        |event| {
-            if let AssistantEvent::Usage(sample) = &event {
-                usage = Some(*sample);
-            }
-            on_delta.send(event).map_err(|_| Failure::Cancelled)
-        },
-    )
-    .await?
-    .text()?;
+    let mut restored = false;
+    let store = archive::Store::for_app(&app)?;
+    let text = runs
+        .submit(
+            turn,
+            &conversation_id,
+            provider,
+            &paths,
+            Some(&store),
+            &prompt,
+            selection.unwrap_or_default(),
+            |event| {
+                if let AssistantEvent::Usage(sample) = &event {
+                    usage = Some(*sample);
+                } else if let AssistantEvent::Restored { .. } = &event {
+                    restored = true;
+                }
+                on_delta.send(event).map_err(|_| Failure::Cancelled)
+            },
+        )
+        .await?;
     // The invocation result may arrive before the last channel event.
-    Ok(AssistantReply { text, usage })
+    Ok(AssistantReply {
+        text,
+        usage,
+        restored,
+    })
+}
+
+#[tauri::command]
+pub async fn release_assistant(
+    app: tauri::AppHandle,
+    runs: tauri::State<'_, Runs>,
+    conversation_id: String,
+) -> Result<(), Failure> {
+    archive::validate_id(&conversation_id)?;
+    let store = archive::Store::for_app(&app)?;
+    let pending = runs.release(&conversation_id);
+    // A turn may already be finishing its durable binding. Let it settle
+    // before removing the link, so it cannot resurrect the deleted chat.
+    if let Some(slot) = pending {
+        slot.close().await;
+    }
+    tokio::task::spawn_blocking(move || store.unbind(&conversation_id))
+        .await
+        .map_err(|_| Failure::Storage)?
 }
 
 /// Reads just the chosen CLI's capabilities. This command never receives a
@@ -290,13 +355,14 @@ pub async fn assistant_models(
 ) -> Result<Catalog, Failure> {
     let mut turn = runs.start(&run_id)?;
     let paths = process::search_paths(app.path().home_dir().ok().as_deref());
-    process::execute(
-        provider,
-        &paths,
-        Task::Models(model),
-        &mut turn.cancel,
-        |_| Ok(()),
-    )
-    .await?
-    .models()
+    runs.families
+        .execute(
+            provider,
+            &paths,
+            Task::Models(model),
+            &mut turn.cancel,
+            |_| Ok(()),
+        )
+        .await?
+        .models()
 }

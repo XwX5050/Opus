@@ -108,6 +108,9 @@ mod tests {
             "assistant_skills",
             "run_assistant",
             "cancel_assistant",
+            "load_assistant_history",
+            "save_assistant_history",
+            "release_assistant",
             "show_audience",
         ] {
             assert!(!allowed(AUDIENCE, command));

@@ -14,6 +14,7 @@ import type {
   WorkspaceSearchMatch,
   WorkspaceSearchResult,
 } from "../document/DocumentPort";
+import { BookmarkIcon } from "./icons";
 import "./searchViews.css";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -23,6 +24,10 @@ interface WorkspaceSearchProps {
   readonly workspace: WorkspaceRoot | null;
   readonly dedicated?: boolean;
   readonly autoFocus?: boolean;
+  readonly initialQuery?: string;
+  onQueryChange?(query: string): void;
+  onBookmark?(query: string): void;
+  isBookmarked?(query: string): boolean;
   onOpenResult(match: WorkspaceSearchMatch): void;
 }
 
@@ -64,23 +69,27 @@ export default function WorkspaceSearch({
   workspace,
   dedicated = false,
   autoFocus = false,
+  initialQuery = "",
+  onQueryChange,
+  onBookmark,
+  isBookmarked,
   onOpenResult,
 }: WorkspaceSearchProps) {
   const root = workspace?.path ?? null;
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
+  const bookmarked = isBookmarked?.(query.trim()) ?? false;
   const [state, setState] = useState<SearchState>({ phase: "idle" });
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const sequenceRef = useRef(0);
   const pendingRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const containerRef = useRef<HTMLElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const resultsId = useId();
 
-  // Collapsing keeps the search and its query mounted. Focus it again once
-  // the sidebar is visible and no longer inert.
+  // Focus only a visible search, after the sidebar has left its inert state.
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus]);
@@ -156,7 +165,7 @@ export default function WorkspaceSearch({
   }, [activeIndex, open, resultsId]);
 
   const openMatch = (match: WorkspaceSearchMatch) => {
-    setOpen(false);
+    if (!dedicated) setOpen(false);
     onOpenResult(match);
   };
 
@@ -195,11 +204,10 @@ export default function WorkspaceSearch({
   };
 
   return (
-    <search
+    <div role="search"
       className={`workspace-search${dedicated ? " workspace-search-dedicated" : ""}`}
       ref={containerRef}
     >
-      {dedicated && <div className="workspace-search-title"><h2>搜索</h2></div>}
       <form onSubmit={onSubmit} className="workspace-search-form">
         <label className="visually-hidden" htmlFor={inputId}>工作区全文搜索</label>
         <input
@@ -225,11 +233,20 @@ export default function WorkspaceSearch({
           }}
           onChange={(event) => {
             setQuery(event.target.value);
+            onQueryChange?.(event.target.value);
             setActiveIndex(0);
           }}
           onKeyDown={onKeyDown}
         />
-        <button type="submit" className="icon-button workspace-search-submit" aria-label="搜索" disabled={!root || !query.trim()}>
+        {onBookmark && root && query.trim() && (
+          <button type="button" className="icon-button search-bookmark"
+            aria-label={bookmarked ? "移除搜索书签" : "将搜索加入书签"}
+            title={bookmarked ? "移除搜索书签" : "将搜索加入书签"}
+            aria-pressed={bookmarked} onClick={() => onBookmark(query.trim())}>
+            <BookmarkIcon filled={bookmarked} />
+          </button>
+        )}
+        <button type="submit" className="icon-button workspace-search-submit" aria-label={dedicated ? "执行搜索" : "搜索"} disabled={!root || !query.trim()}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <circle cx="11" cy="11" r="6.5" />
             <path d="m16 16 4 4" />
@@ -284,6 +301,6 @@ export default function WorkspaceSearch({
           )}
         </div>
       )}
-    </search>
+    </div>
   );
 }

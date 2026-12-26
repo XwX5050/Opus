@@ -4,6 +4,17 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  // Keep the renderer stable across changes to the on-demand switcher and
+  // sidebar chunks. Otherwise their shared React imports pull it into index.
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "react-dom", test: /[\\/]node_modules[\\/]react-dom[\\/]/ }],
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,

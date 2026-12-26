@@ -7,9 +7,9 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 ## Features
 
 - Horizontal document tabs with unsaved-change protection and session restore
-- Persistent folder explorer with lazy file-tree loading and saved-content full-text search
-- Persistent file and search controls, a collapsible explorer and a compact recent-files view
-- An optional [right-sidebar writing assistant](docs/assistant.md) with streaming responses, Markdown references and undoable edit previews
+- A [collapsible sidebar](#finding-and-organizing-notes) with a file tree, full-text search and grouped bookmarks
+- Quick switching between open, recent and workspace notes
+- An optional [writing assistant](docs/assistant.md) with ongoing conversations across notes and restarts, Markdown references and undoable edit previews
 - Document translation with cancellable progress, optional live reading and a read-only translated view
 - Editing and read-only reading modes in one CodeMirror editor
 - Fullscreen focused reading and step-by-step presentations, with bilingual comparison, speaker notes and a separate audience window
@@ -17,6 +17,46 @@ Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for d
 - Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery
 - Light, dark, and system appearance with a customizable accent color
 - Lossless UTF-8 BOM and LF/CRLF preservation with atomic saves
+
+## Finding and organizing notes
+
+Click **打开快速切换** at the top of the left rail, even with the sidebar
+collapsed. Type part of a filename or path. Each result shows the filename
+above its folder so you can distinguish notes with the same name. Click
+outside the dialog to dismiss it. Use ↑ and ↓ to select a result and
+Enter to activate it. Cmd+Enter on macOS or Ctrl+Enter on Windows/Linux
+opens a file in a new tab or switches to its existing tab.
+
+With a folder open, type a new path such as `drafts/Ideas` and press
+Shift+Enter to create `drafts/Ideas.md` in the existing `drafts` folder.
+For an existing file, press → at the end of the input for actions such as
+**复制路径**. Press Esc to leave the menu or close the dialog.
+
+Use **展开侧栏** in the title bar to return to **文件列表**.
+
+- Hover over the five dots or press Tab to reach the toolbar. Create a note
+  or folder at the root, or right-click a subfolder to create one inside it.
+  **排序** sorts by name, modification time or creation time in either
+  direction. **自动显示当前文件** follows the active tab in the tree.
+  **全部折叠** closes all branches. Click the same button again, now
+  **全部展开**, to open all folders, including nested ones. You can
+  collapse them again while they load.
+- Hover over a folder to count its immediate notes and subfolders. Hold
+  Cmd or Ctrl while hovering over a note to preview it, including unsaved
+  edits in an open tab.
+- Choose **搜索** to search saved Markdown text in the open folder. Click
+  the bookmark button beside a query to save it. Right-click a file or
+  folder in the tree and choose **加入书签** to save a shortcut.
+- In **书签**, open a note, reveal a folder or rerun a saved search.
+  Use the row menu to rename, reorder or group bookmarks. Each workspace
+  has its own bookmarks. Bookmarks for standalone files appear under
+  **独立文件** when a workspace is open.
+
+Hover beside **设置** at the bottom of the sidebar or press Tab to reach
+**切换文件夹**. Use it to open, switch or close folders.
+**管理文件夹… → 从列表移除** clears a folder's history entry in the switcher
+and on the welcome screen. The active folder stays open and remains visible
+in the switcher. Files on disk, tabs, recent files and bookmarks stay intact.
 
 ## Choosing an accent
 
@@ -29,8 +69,20 @@ and keeps your other preferences.
 
 Choose Codex, Claude Code, Antigravity, Kimi Code, Gemini CLI or OpenCode in
 **设置 → 侧边聊天**. Install and sign in through the desired CLI. Click the
-speech bubble below search on the left or press **Cmd+K** or **Ctrl+K**.
+speech bubble below **打开快速切换** on the left or press **Cmd+K** or **Ctrl+K**.
 The chat opens on the right. **大纲** returns to the document outline.
+
+Each assistant keeps its own active conversation across tabs, the welcome
+screen and app restarts. Ask about a passage in one note, open another
+and ask how the two compare. Check **发送范围** before each send. Use
+**最近对话** to return to an earlier chat.
+
+Opus saves completed questions and answers locally. The CLI and its
+service may retain earlier notes, reference pages and skill text.
+**不附正文** omits the active note from the new message. Earlier context
+can still influence replies. Choose **新对话** to start fresh. Deleting
+a chat removes only Opus's local record. See [what is saved and how chat
+resumes](docs/assistant.md#data-boundaries).
 
 Opus reads the selected CLI's models when the chat opens. Use the button
 below the message field to adjust reasoning effort with the slider.
@@ -40,10 +92,8 @@ On supported Codex models, click the outlined lightning bolt inside the
 picker to enable Fast. A solid bolt then appears beside the model name.
 Click either bolt to turn it off. Fast may use more of your allowance. The setting
 resets when you switch models or assistants, or restart Opus.
-Hover over or click the ring beside Send to check the selected model's
+Hover over or click the ring beside **发送** to check the selected model's
 reported context usage. A dashed ring means no percentage is available.
-Only sending a message shares the chosen note content with the CLI and
-its configured service. The welcome screen also supports independent chat.
 
 Select a passage for a focused question. Open a folder and use **@** to
 reference Markdown files below it. Opus sends their relative paths first.
