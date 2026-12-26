@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 const seed = async (page: Page, theme?: "dark" | "light") => {
@@ -118,6 +119,7 @@ test("uses visual theme cards, soft rounded controls, and adjacent numeric units
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await seed(page);
+  await setVisualMedia(page);
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "设置" });
 
@@ -203,6 +205,7 @@ test("keeps cohesive surface contrast and zero overflow in both themes", async (
   for (const theme of ["dark", "light"] as const) {
     await page.setViewportSize({ width: 1280, height: 720 });
     await seed(page, theme);
+    await setVisualMedia(page);
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "设置" });
 

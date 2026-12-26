@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 const file = "/notes/核对报告.md";
@@ -66,6 +67,7 @@ for (const theme of ["light", "dark"] as const) {
 
   test("glass menus show only the pointer or keyboard target in " + theme, async ({ page }) => {
     await seed(page, theme);
+    await setVisualMedia(page);
     await selectSentence(page);
     await rightClickLine(page);
     expect(await labels(page)).toEqual(withSelection);

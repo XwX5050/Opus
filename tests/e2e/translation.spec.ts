@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 /**
@@ -104,6 +105,7 @@ for (const mode of ["editing", "reading"] as const) {
       session: { ...sessionWithTranslation(path), theme: mode === "editing" ? "light" : "dark" },
     });
     await seedTranslationKey(page);
+    await setVisualMedia(page);
     await expect(editorContent(page)).toContainText(source);
     if (mode === "reading") await page.getByRole("button", { name: "编辑模式" }).click();
     await page.evaluate(expected => {
@@ -420,21 +422,8 @@ test("cancels live reading from the editor menu without leaving translated text 
   await expect(page.getByRole("button", { name: "翻译文档", exact: true })).toBeVisible();
 });
 
-// macOS runners can request reduced transparency independently of motion.
-// Pin both preferences so the host's accessibility settings cannot select
-// the other rendering path. Playwright has no reduced-transparency option.
-const setTranslationMedia = async (page: Page, transparency: "reduce" | "no-preference") => {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setEmulatedMedia", {
-    features: [
-      { name: "prefers-reduced-transparency", value: transparency },
-      { name: "prefers-reduced-motion", value: "no-preference" },
-    ],
-  });
-};
-
 test("blurs one viewport and reveals the completed translation top to bottom once", async ({ page }) => {
-  await setTranslationMedia(page, "no-preference");
+  await setVisualMedia(page);
   const progress = await startSlowTranslation(page);
   const veil = page.locator(".translation-veil");
   await expect(veil).toBeVisible();
@@ -473,7 +462,7 @@ test("blurs one viewport and reveals the completed translation top to bottom onc
 });
 
 test("uses an opaque canvas instead of blur with reduced transparency", async ({ page }) => {
-  await setTranslationMedia(page, "reduce");
+  await setVisualMedia(page, { transparency: "reduce" });
   const progress = await startSlowTranslation(page);
   const veil = page.locator(".translation-veil");
   const canvas = await page.locator(".editor-area").evaluate((el) => getComputedStyle(el).backgroundColor);

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 const path = "/notes/观察笔记.md";
@@ -30,6 +31,7 @@ async function expectAcrylic(panel: Locator) {
 
 for (const theme of ["light", "dark"] as const) {
   test("recovery has no outer focus ring and keeps keyboard focus visible in " + theme, async ({ page, browserName }) => {
+    await setVisualMedia(page);
     await seed(page, theme, true);
     const panel = page.getByRole("dialog", { name: "恢复未保存的更改" });
     await expect(panel).toBeFocused();
@@ -52,6 +54,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 test("keeps the presentation tooltip concise and uses acrylic on document tools", async ({ page }) => {
+  await setVisualMedia(page);
   await seed(page, "light");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("展开右侧栏").click();
@@ -70,6 +73,7 @@ test("keeps the presentation tooltip concise and uses acrylic on document tools"
 });
 
 test("uses acrylic on the folder switcher, folder management and sort menus", async ({ page }) => {
+  await setVisualMedia(page);
   await seed(page, "dark");
   const tools = page.getByRole("toolbar", { name: "文件列表工具" });
   await tools.hover();
@@ -87,10 +91,7 @@ test("uses acrylic on the folder switcher, folder management and sort menus", as
 
 test("uses a solid dialog when transparency is reduced", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Media emulation requires CDP");
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setEmulatedMedia", {
-    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
-  });
+  await setVisualMedia(page, { transparency: "reduce" });
   await seed(page, "dark", true);
   const dialog = page.getByRole("dialog", { name: "恢复未保存的更改" });
   await expect(dialog).toHaveCSS("backdrop-filter", "none");

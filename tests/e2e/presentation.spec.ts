@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 const name = "/docs/lecture.md";
@@ -71,6 +72,7 @@ test("starts with the visible caret, walks list steps and keeps the same paragra
 
 test("focused reading distinguishes the current paragraph and can restore the entire text", async ({ page }) => {
   await seed(page, "# 阅读测试\n\n第一段\n\n第二段\n\n第三段");
+  await setVisualMedia(page, { motion: "reduce" });
   await page.getByText("第二段", { exact: true }).click();
   await key(page, "ControlOrMeta+Shift+e");
   const line = (text: string) => shown(page).locator(".cm-line", { hasText: text });

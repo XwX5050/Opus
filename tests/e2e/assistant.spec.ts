@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { setVisualMedia } from "./visualMedia";
 import type { E2eFixtureSpec } from "../../src/app/e2e";
 
 const path = "/notes/海岸.md";
@@ -404,6 +405,7 @@ async function expectUsageInsideInput(page: Page) {
 
 test("shows a dark, centered context summary and keeps the exact sample accessible", async ({ page }) => {
   await seed(page);
+  await setVisualMedia(page, { motion: "reduce" });
   await shortcut(page);
   const ring = meter(page);
   const tip = page.getByRole("tooltip");
@@ -522,6 +524,7 @@ test("keeps the last reported sample across turns until the next report replaces
 
 test("a reference follow-up retains the last sample until fresh counters arrive and ignores late events", async ({ page }) => {
   await seed(page, "dark");
+  await setVisualMedia(page, { motion: "reduce" });
   await shortcut(page);
   await input(page).fill("读一下 @日记");
   await page.getByRole("option", { name: /日记.md/ }).click();
