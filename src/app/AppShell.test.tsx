@@ -745,14 +745,14 @@ describe("AppShell", () => {
     const tools = () => within(rightSidebarActions());
 
     expect(tools().getByRole("button", { name: "大纲", pressed: true })).toBeVisible();
-    expect(rail.getByRole("button", { name: "AI 助手", pressed: false })).toBeVisible();
-    await user.click(tools().getByRole("button", { name: "AI 助手", pressed: false }));
+    expect(rail.getByRole("button", { name: "Ask Opus", pressed: false })).toBeVisible();
+    await user.click(tools().getByRole("button", { name: "Ask Opus", pressed: false }));
 
-    const assistant = await screen.findByRole("region", { name: "文档助手" }, { timeout: 3000 });
-    expect(within(assistant).getByRole("heading", { name: "AI 助手" })).toBeVisible();
+    const assistant = await screen.findByRole("region", { name: "Ask Opus" }, { timeout: 3000 });
+    expect(within(assistant).getByRole("heading", { name: "Ask Opus" })).toBeVisible();
     expect(within(assistant).queryByRole("button", { name: "大纲" })).not.toBeInTheDocument();
-    expect(tools().getByRole("button", { name: "AI 助手", pressed: true })).toBeVisible();
-    expect(rail.getByRole("button", { name: "AI 助手", pressed: true })).toBeVisible();
+    expect(tools().getByRole("button", { name: "Ask Opus", pressed: true })).toBeVisible();
+    expect(rail.getByRole("button", { name: "Ask Opus", pressed: true })).toBeVisible();
     expect(tools().getByRole("button", { name: "翻译文档" })).toBeVisible();
     expect(tools().getByRole("button", { name: "演示模式" })).toBeVisible();
     expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
@@ -761,8 +761,8 @@ describe("AppShell", () => {
     await user.click(tools().getByRole("button", { name: "大纲", pressed: false }));
     expect(await screen.findByRole("treeitem", { name: "Alpha" })).toBeVisible();
     expect(tools().getByRole("button", { name: "大纲", pressed: true })).toBeVisible();
-    expect(tools().getByRole("button", { name: "AI 助手", pressed: false })).toBeVisible();
-    expect(screen.queryByRole("region", { name: "文档助手" })).not.toBeInTheDocument();
+    expect(tools().getByRole("button", { name: "Ask Opus", pressed: false })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Ask Opus" })).not.toBeInTheDocument();
   });
 
   it("opens two files as tabs and focuses an equivalent path instead of duplicating it", async () => {
@@ -2226,7 +2226,7 @@ describe("AppShell conflict and save-failure dialogs", () => {
       const rail = screen.getByRole("navigation", { name: "活动栏" });
       expect(within(screen.getByRole("complementary", { name: "侧栏" })).getByRole("button", { name: "设置" })).toBeVisible();
       expect(within(rail).getByRole("button", { name: "打开快速切换" })).toBeVisible();
-      expect(within(rail).getByRole("button", { name: "AI 助手" })).toBeVisible();
+      expect(within(rail).getByRole("button", { name: "Ask Opus" })).toBeVisible();
       expect(screen.getByRole("button", { name: "编辑模式" })).toBeVisible();
       expect(within(header).queryByRole("button", { name: "翻译文档" })).toBeNull();
       await user.click(within(header).getByRole("button", { name: "展开右侧栏" }));
@@ -2712,11 +2712,11 @@ describe("AppShell context menus and document title", () => {
 
     select(0, 4);
     open();
-    expect(menuItems()).toEqual(["撤销", "剪切", "复制", "粘贴", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"]);
+    expect(menuItems()).toEqual(["撤销", "剪切", "复制", "粘贴", "全选", "添加书签（所选内容）", "Ask Opus", "翻译所选内容"]);
     close();
     await user.click(screen.getByRole("button", { name: "编辑模式" }));
     open();
-    expect(menuItems()).toEqual(["复制", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"]);
+    expect(menuItems()).toEqual(["复制", "全选", "添加书签（所选内容）", "Ask Opus", "翻译所选内容"]);
     close();
     select(2);
     open();

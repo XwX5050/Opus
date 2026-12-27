@@ -8,7 +8,7 @@ import Composer from "./Composer";
 import { applyChange, captureContext, captureTableQuote, makeReferencePrompt, PromptError, selectionPreview, type Context, type Reference, type TableQuote } from "./content";
 import { referenceReader, type Sources } from "./References";
 import { useReferenceIndex } from "./referenceIndex";
-import type { AssistantPreferences, ModelChoice } from "./types";
+import { assistantTitle, type AssistantPreferences, type ModelChoice } from "./types";
 import { useModels } from "./useModels";
 import { blank, latestModelTurn, useConversations, type Draft, type Turn } from "./useConversations";
 import "./assistant.css";
@@ -19,6 +19,7 @@ interface Props extends Sources {
   title: string;
   tabIds: string;
   visible: boolean;
+  resizing?: boolean;
   editable: boolean;
   translated: boolean;
   blocked: boolean;
@@ -70,7 +71,13 @@ export default function AssistantPanel(props: Props) {
   const hasSelection = selection !== null;
   const field = useRef<HTMLElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const pendingStart = useRef<number | undefined>(undefined);
   const follow = useRef(true);
+  const pinnedTop = useRef<number | undefined>(undefined);
+  const pinToEnd = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    pinnedTop.current = el.scrollTop;
+  };
   const conversations = book.chats.filter(chat => chat.provider === provider);
   const chat = conversations[0];
   const draft = book.drafts.get(tabId) ?? blank;
@@ -129,21 +136,74 @@ export default function AssistantPanel(props: Props) {
     const el = feed.current;
     if (!el || history) return;
     follow.current = true;
-    el.scrollTop = el.scrollHeight;
+    pinToEnd(el);
     // WebKit otherwise leaves the last lines behind the expanding composer.
     // Keep the reader's position when they have scrolled up.
-    if (typeof ResizeObserver !== "function") return;
-    const resize = new ResizeObserver(() => {
-      if (follow.current) el.scrollTop = el.scrollHeight;
-    });
-    resize.observe(el);
-    return () => resize.disconnect();
+    const repin = () => { if (follow.current) pinToEnd(el); };
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(repin) : null;
+    resize?.observe(el);
+    if (el.lastElementChild) resize?.observe(el.lastElementChild);
+    // WebKit can clamp scrollTop while KaTeX replaces a placeholder.
+    // Repin the batch before that scroll event looks like a manual scroll.
+    let queued = false;
+    const mathReady = () => {
+      if (queued || !follow.current) return;
+      queued = true;
+      queueMicrotask(() => {
+        if (queued) repin();
+        queued = false;
+      });
+    };
+    el.addEventListener("opus-math-ready", mathReady);
+    return () => {
+      queued = false;
+      resize?.disconnect();
+      el.removeEventListener("opus-math-ready", mathReady);
+    };
   }, [chatId, history, visible, last?.id]);
 
   useLayoutEffect(() => {
     const el = feed.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [last]);
+    const finished = last?.status === "done" && pendingStart.current === last.id;
+    pendingStart.current = el && last?.status === "streaming" ? last.id : undefined;
+    if (!el) return;
+    // Scroll only the chat, once per successful visible turn. The browser
+    // clamps short replies to the bottom so the question stays in view.
+    const answer = finished && el.lastElementChild?.querySelector(".assistant-markdown, .assistant-review");
+    if (answer) {
+      const inset = parseFloat(getComputedStyle(el).paddingTop) || 0;
+      el.scrollTop += answer.getBoundingClientRect().top - el.getBoundingClientRect().top - inset;
+      pinnedTop.current = el.scrollTop;
+      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+    } else if (follow.current) pinToEnd(el);
+  }, [history, visible, chatId, last?.id, last?.status, last?.answer]);
+
+  useLayoutEffect(() => {
+    const el = feed.current;
+    if (!el || !props.resizing || history) return;
+    // Measure once before the first width change. Let the browser skip
+    // distant replies and their table observers while preserving scroll range.
+    const viewport = el.getBoundingClientRect();
+    const turns = Array.from(el.querySelectorAll<HTMLElement>(".assistant-turn"),
+      turn => ({ turn, rect: turn.getBoundingClientRect() }));
+    const distant = turns.filter(({ rect }) => rect.bottom < viewport.top || rect.top > viewport.bottom);
+    if (!distant.length) return;
+    const anchor = turns.find(({ rect }) => rect.bottom >= viewport.top)?.turn;
+    for (const { turn, rect } of distant) {
+      turn.style.containIntrinsicBlockSize = rect.height + "px";
+      turn.style.contentVisibility = "auto";
+    }
+    return () => {
+      // Rewrapping earlier messages changes the visible turn's offset.
+      const top = !follow.current && anchor ? anchor.getBoundingClientRect().top : null;
+      for (const { turn } of distant) {
+        turn.style.removeProperty("content-visibility");
+        turn.style.removeProperty("contain-intrinsic-block-size");
+      }
+      if (follow.current) pinToEnd(el);
+      else if (anchor && top !== null) el.scrollTop += anchor.getBoundingClientRect().top - top;
+    };
+  }, [props.resizing, chatId, history, visible]);
 
   useLayoutEffect(() => {
     setPage(undefined);
@@ -196,7 +256,8 @@ export default function AssistantPanel(props: Props) {
   const send = () => {
     if (unavailable || book.saveFailed || busy || models.loading || editor?.compositionStarted || currentPath !== documentPath()) return;
     try {
-      book.send(tabId, provider, chat, draft, capture(), models, referenceReader(props, draft.references), currentPath);
+      pendingStart.current = book.send(tabId, provider, chat, draft, capture(), models,
+        referenceReader(props, draft.references), currentPath);
       follow.current = true;
       setMessage("");
       field.current?.focus();
@@ -205,13 +266,13 @@ export default function AssistantPanel(props: Props) {
     }
   };
   return (
-    <section className="assistant-panel" aria-label="文档助手"
+    <section className="assistant-panel" aria-label={assistantTitle}
       onContextMenu={event => event.stopPropagation()}
       onKeyDown={event => {
         if (event.key === "Escape" && history) { event.preventDefault(); setHistory(false); }
       }}>
       <header className="assistant-toolbar">
-        <h2>AI 助手</h2>
+        <h2>{assistantTitle}</h2>
         <button type="button" className="icon-button" aria-label="最近对话" title="最近对话"
           aria-pressed={history} onClick={() => setHistory(!history)}>
           <Glyph icon="history" size={18} />
@@ -228,11 +289,11 @@ export default function AssistantPanel(props: Props) {
           <button type="button" onClick={book.retryHistory}>重试</button>
         </div>
       )}
-      {book.releaseFailed && <div role="alert" className="assistant-problem">本机助手的会话关联未能移除。</div>}
+      {book.releaseFailed && <div role="alert" className="assistant-problem">未能移除本机的会话关联。</div>}
       {history ? (
         <div className="assistant-history">
           <h3>最近对话</h3>
-          <p>同一助手在所有文档中共用对话，重启后可继续。删除只清除 Opus 本机记录。</p>
+          <p>同一 Agent 的对话可跨文档继续，重启后也可恢复。删除仅清除 Opus 在本机保存的记录。</p>
           {!conversations.some(c => c.turns.length) && <p>还没有对话</p>}
           {conversations.filter(c => c.turns.length > 0).map(c => (
             <div key={c.id}>
@@ -252,6 +313,10 @@ export default function AssistantPanel(props: Props) {
           <div className="assistant-feed" ref={feed}
             onScroll={event => {
               const el = event.currentTarget;
+              // An automatic scroll can arrive after the composer grew but
+              // before ResizeObserver had a chance to pin the new bottom.
+              if (el.scrollTop === pinnedTop.current) return;
+              pinnedTop.current = undefined;
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
             }}>
             {chat && chat.turns.length > limit && (

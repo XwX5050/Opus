@@ -103,13 +103,11 @@ export default function Answer({ turn, editor, editable, onApply, onReview, onRe
     response = <Thinking turnId={turn.id} />;
   } else if (status === "failed") {
     response = <p className="assistant-problem" role="alert">{turn.error}</p>;
-  } else if (status === "streaming" || status === "stopped") {
-    response = answer && <div className="assistant-partial">{answer}</div>;
   } else if (change && action) {
     response = <Review label={reviewLabel(turn.scope, action)} change={change} current={!!editor && editor.state.doc.eq(change.doc)}
       onApply={() => onApply(change)} onDismiss={() => onReview()} />;
   } else {
-    response = <AnswerMarkdown text={answer} />;
+    response = answer && <AnswerMarkdown text={answer} partial={status === "streaming" || status === "stopped"} />;
   }
 
   return (

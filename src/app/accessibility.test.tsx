@@ -76,7 +76,7 @@ describe("accessibility: roles and names", () => {
     expect(quickSwitch).not.toHaveAttribute("aria-pressed");
     expect(quickSwitch).toHaveAttribute("aria-haspopup", "dialog");
     expect(quickSwitch).toHaveAttribute("aria-expanded", "false");
-    expect(within(rail).getByRole("button", { name: "AI 助手" })).toBeVisible();
+    expect(within(rail).getByRole("button", { name: "Ask Opus" })).toBeVisible();
     expect(within(rail).queryByRole("button", { name: /^(文件|文件列表|搜索|书签)$/ })).not.toBeInTheDocument();
     expect(within(rail).queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
     expect(within(rail).queryByRole("button", { name: "收起侧栏" })).not.toBeInTheDocument();

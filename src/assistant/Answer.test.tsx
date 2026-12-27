@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 import Answer from "./Answer";
 import type { Turn } from "./useConversations";
@@ -85,6 +85,48 @@ it("clears the waiting state on cancel, failure or apply and keeps feedback with
   rerender(reply({ status: "applied", answer: "新段落" }));
   expect(container.querySelector(".assistant-answer-actions")).toHaveTextContent("已应用");
   expect(container.querySelector(".assistant-question + .assistant-markdown")).toHaveTextContent("新段落");
+});
+
+it("formats an unfinished reply as it arrives and keeps completed blocks mounted", async () => {
+  const start = "## 方法\n\n**步骤一**，计算 $x^2$。\n\n";
+  const { container, rerender } = render(reply({ answer: start + "- 第一项" }));
+  const heading = screen.getByRole("heading", { name: "方法" });
+  const strong = container.querySelector(".cm-live-preview-strong");
+  expect(strong).toHaveTextContent("步骤一");
+  expect(screen.getByRole("listitem")).toHaveTextContent("第一项");
+  expect(screen.queryByRole("button")).toBeNull();
+  await waitFor(() => expect(container.querySelector(".katex")).toBeInTheDocument());
+  const math = container.querySelector(".katex");
+  const table = start + "- 第一项\n- 第二项\n\n| 名称 | 值 |\n| --- | --- |\n| x | 4 |";
+  rerender(reply({ answer: table }));
+  expect(screen.getByRole("table")).toHaveTextContent("x4");
+  const final = table + "\n| y | 6 |\n\n> 结束";
+  rerender(reply({ answer: final }));
+  expect(screen.getAllByRole("row")).toHaveLength(3);
+  expect(container.querySelector("blockquote")).toHaveTextContent("结束");
+  expect(screen.getByRole("heading")).toBe(heading);
+  expect(container.querySelector(".cm-live-preview-strong")).toBe(strong);
+  expect(container.querySelector(".katex")).toBe(math);
+  rerender(reply({ answer: final, status: "done" }));
+  expect(screen.getByRole("heading")).toBe(heading);
+  expect(container.querySelector(".katex")).toBe(math);
+  expect(container.querySelector(".assistant-partial")).toBeNull();
+  expect(screen.getByRole("button", { name: "复制" })).toBeEnabled();
+});
+
+it("shows code immediately, colors the closed fence and accepts a different final answer", async () => {
+  const open = "```js\nconst value = '<img src=x>';";
+  const { container, rerender } = render(<div className="assistant-panel">{reply({ answer: open })}</div>);
+  const code = container.querySelector("pre code")!;
+  expect(code).toHaveTextContent("const value");
+  expect(code.children).toHaveLength(0);
+  const more = open + "\n```\n\nKeep going";
+  rerender(<div className="assistant-panel">{reply({ answer: more })}</div>);
+  await waitFor(() => expect(code.querySelector("span")).toHaveTextContent("const"));
+  expect(container.querySelector("img")).toBeNull();
+  rerender(<div className="assistant-panel">{reply({ status: "done", answer: "# 最终答复" })}</div>);
+  expect(screen.getByRole("heading")).toHaveTextContent("最终答复");
+  expect(container.querySelector("pre")).toBeNull();
 });
 
 it("reports recovery only after the local transcript was successfully used", () => {

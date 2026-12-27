@@ -32,7 +32,7 @@ covers setup and checks.
 
 ## Workspace and search
 
-- `app/AppShell.tsx` puts **打开快速切换** and **AI 助手** on the activity
+- `app/AppShell.tsx` puts **打开快速切换** and **Ask Opus** on the activity
   rail. Expanding the sidebar from the title bar or changing roots selects
   **文件列表**. `workspace/WorkspaceSidebar.tsx` preserves the tree and query
   across visits to **搜索** and **书签** within one root. Only the visible
@@ -103,7 +103,7 @@ covers setup and checks.
   active tab while the menu is open so a completed background translation
   updates both the label and presentation availability.
   The expanded right pane exposes translation, presentation, outline and
-  assistant controls in the title bar. The activity rail also opens chat.
+  Ask Opus controls in the title bar. The activity rail also opens chat.
 - During a reading-column drag, preview the width on CodeMirror's content
   element, title, status bar and handles once per frame. Changing inherited
   root variables here would invalidate styles throughout large tables.
@@ -168,7 +168,7 @@ covers setup and checks.
 
 ## Side chat
 
-- Choose the agent in settings. `assistant/useModels.ts` calls
+- Choose the agent in **设置 → Ask Opus**. `assistant/useModels.ts` calls
   `DocumentPort.listAssistantModels` only while chat is visible. Discard stale
   results and cancel pending autofocus on newer input. Keep model and effort
   IDs per provider. Fast is opt-in, in memory only, and resets on provider,
@@ -188,6 +188,10 @@ covers setup and checks.
   tabs and the welcome screen. Preserve the owner while the side panel is
   hidden. Drafts and edit targets stay with their source tabs. Check the
   tab, path, current editor and captured text before applying a proposal.
+- During a chat width drag, `AssistantPanel` measures offscreen turns once
+  and uses their heights with `content-visibility: auto`. The browser can
+  skip reflowing their Markdown and tables. Release and cancellation clear
+  these hints and restore the visible turn or the bottom of the feed.
 - `DocumentPort.runAssistant` carries a stable local conversation ID and a
   unique run ID. Rust's `assistant/sessions.rs` serializes turns on a live
   CLI and isolates its working directory from the notes. Bound input and
@@ -202,11 +206,20 @@ covers setup and checks.
   Label the previous sample while awaiting an update. Never add samples
   or infer window capacity from prompt limits or account totals.
 - Render replies as inert Markdown without raw HTML or remote fetches.
+  Batch visible text once per frame. During an append-only stream, reuse
+  Lezer fragments and unchanged blocks, including completed table rows.
+  Recheck inline delimiters before retaining typeset math. Parse the final
+  validated reply independently. Replies over 49,152 UTF-16 code units use
+  literal text. Only a successful visible turn scrolls to its answer start.
+  Share document card styles for code, blockquotes and standalone comments.
+  `AnswerCode` loads only recognized bundled grammars for visible examples
+  and renders syntax spans with the editor palette. Leave code plain above
+  8,192 characters or 512 highlighted spans per block.
   Keep ordinary replies separate from complete proposals in `assistant/reply.ts`.
   The editor owns the target. Reject incomplete, stale and read-only edits.
   Preserve explicit review and single-step undo.
 
-Check the [assistant guide](assistant.md) before changing CLI protocols,
+Check the [Ask Opus guide](assistant.md) before changing CLI protocols,
 context accounting, reference access, prompt limits or proposal handling.
 
 ## Translation and credentials

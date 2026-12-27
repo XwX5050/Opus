@@ -343,7 +343,7 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  const ask = async (question: string, expected: string, selector = ".assistant-markdown") => {
+  const ask = async (question: string, expected: string, selector = ".assistant-markdown:not(.assistant-partial)") => {
     await typeQuestion(question);
     (await waitFor(() => find('.assistant-send[aria-label="发送"]:enabled'))).click();
     await waitFor(() => {
@@ -356,7 +356,7 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
     });
   };
   const openAssistant = async () => {
-    (await waitFor(() => find('.activity-rail [aria-label="AI 助手"]'))).click();
+    (await waitFor(() => find('.activity-rail [aria-label="Ask Opus"]'))).click();
     return waitFor(() => find(".assistant-model-button:enabled"));
   };
   const waitForArchive = async (turns: number) => {
@@ -479,7 +479,7 @@ const runAssistant = async (host: NativeE2eHost, transport: NativeE2eTransport) 
   await waitForTabText(host, newTab.id, doc => doc.text === "OPUS-OTHER-DOCUMENT");
   await waitFor(() => find(".assistant-turn .assistant-question"));
   await ask("OPUS-RECALL", "OPUS-CONTINUED");
-  await ask("OPUS-WAIT", "OPUS-PARTIAL", ".assistant-partial");
+  await ask("OPUS-WAIT", "OPUS-PARTIAL", ".assistant-partial .cm-live-preview-strong");
   (await waitFor(() => find('.assistant-send[aria-label="停止生成"]'))).click();
   await waitFor(() => find('.assistant-turn:last-child [role="status"]')?.textContent === "已停止");
   await ask("OPUS-RECALL", "OPUS-CONTINUED");

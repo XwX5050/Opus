@@ -194,7 +194,7 @@ test("opens the quick switcher directly without changing search, bookmarks or a 
   await expect(quickSwitch).toHaveAccessibleName("打开快速切换");
   await expect(quickSwitch).not.toHaveAttribute("aria-pressed");
   await expect(quickSwitch).toHaveAttribute("aria-haspopup", "dialog");
-  await expect(actions.last()).toHaveAccessibleName("AI 助手");
+  await expect(actions.last()).toHaveAccessibleName("Ask Opus");
 
   const dialog = page.getByRole("dialog", { name: "快速切换" });
   const openAndDismiss = async () => {

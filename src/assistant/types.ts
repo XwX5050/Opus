@@ -1,3 +1,6 @@
+export const assistantTitle = "Ask Opus";
+export const assistantInputLabel = `给 ${assistantTitle} 发消息`;
+
 export const assistants = {
   codex: { name: "Codex", command: "codex" },
   claude: { name: "Claude Code", command: "claude" },
@@ -144,11 +147,11 @@ export function assistantError(error: unknown) {
   switch (error) {
     case "invalidProposal": return "改稿格式不完整或超出当前范围，请确认范围后重新生成。";
     case "skillUnavailable": return "选中的技能已更改或不可用，请移除后用 / 重新选择。";
-    case "unavailable": return "未能启动助手。请在「设置 → 侧边聊天」中确认所选工具已安装。";
-    case "auth": return "请先在终端登录「设置 → 侧边聊天」中选用的工具，再重试。";
+    case "unavailable": return `无法启动「设置 → ${assistantTitle}」中选择的 Agent。请确认已安装对应的命令行工具。`;
+    case "auth": return `请先在终端登录「设置 → ${assistantTitle}」中选择的命令行工具，再重试。`;
     case "limit": return "暂时达到用量或速率限制，请稍后重试。";
     case "contextTooLong": return "内容超出当前模型的输入上限。请缩小正文或引用范围，也可以新建对话减少历史内容。";
-    case "referenceRequest": return "助手请求的引用无效。请重新选择需要的文件再试。";
+    case "referenceRequest": return "Agent 请求的引用无效。请重新选择需要的文件再试。";
     case "referenceRead": return "无法读取引用，请确认文件仍在当前工作区中。";
     case "selection": return "当前模型或思考程度已不可用，请刷新模型列表并重新选择。";
     case "fastUnavailable": return "当前模型未能启用 Fast 模式，请关闭 Fast 或刷新模型列表后重试。";
@@ -157,8 +160,8 @@ export function assistantError(error: unknown) {
     case "empty": return "没有收到正文，请换个问法重试。";
     case "tooLarge": case "truncated": return "回复过长或不完整，请选一小段再试。";
     case "storage": return "无法读写本机对话记录，请检查磁盘空间和访问权限后重试。";
-    case "resumeUnavailable": return "暂时无法恢复原会话。请检查助手的登录状态和版本后重试，或点击「新对话」。";
-    case "recoveryTooLong": return "助手无法恢复原会话，完整历史也超过了单次恢复上限。请检查助手版本或点击「新对话」。";
+    case "resumeUnavailable": return "暂时无法恢复原会话。请检查所选 Agent 的登录状态和版本后重试，或点击「新对话」。";
+    case "recoveryTooLong": return "无法恢复原会话，完整历史也超过了单次恢复上限。请检查所选 Agent 的版本或点击「新对话」。";
     case "protocol": return "连接意外中断，请检查本机命令行工具的版本。";
     case "cancelled": return "本次请求已停止。";
     default: return "请求未完成，请检查本机命令行工具的配置后重试。";

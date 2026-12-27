@@ -208,9 +208,9 @@ test("the chat panel stays flush with the window on the first reduced-motion dra
     session: sessionWith("/docs/width.md"),
   });
   await page.getByRole("navigation", { name: "活动栏" })
-    .getByRole("button", { name: "AI 助手" }).click();
-  await expect(page.getByRole("textbox",{name:"给助手发消息"})).toBeVisible();
-  const slider = page.getByRole("slider",{name:"调整助手宽度"});
+    .getByRole("button", { name: "Ask Opus" }).click();
+  await expect(page.getByRole("textbox",{name:"给 Ask Opus 发消息"})).toBeVisible();
+  const slider = page.getByRole("slider",{name:"调整 Ask Opus 宽度"});
   const handle = await slider.boundingBox();
   if (!handle) throw new Error("assistant not open");
   const x = handle.x + handle.width / 2;

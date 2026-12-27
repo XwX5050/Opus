@@ -7,7 +7,7 @@ import { publishSelection } from "../editor/selectionUpdates";
 import AssistantPanel from "./AssistantPanel";
 import { defaultAssistant, type Provider, type SavedChat } from "./types";
 
-const input = () => screen.getByLabelText("给助手发消息");
+const input = () => screen.getByLabelText("给 Ask Opus 发消息");
 const scope = () => screen.getByLabelText("发送范围");
 const button = (name: string) => screen.getByRole("button", { name });
 const retry = () => screen.queryByRole("button", { name: "重新编辑" });

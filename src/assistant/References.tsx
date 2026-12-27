@@ -5,6 +5,7 @@ import { detectPathPlatform } from "../document/platform";
 import Glyph from "./AssistantGlyph";
 import { relativeKey, type useReferenceIndex } from "./referenceIndex";
 import type { ReferenceLink } from "./content";
+import { assistantTitle } from "./types";
 
 export interface Sources {
   tabId: string;
@@ -67,7 +68,7 @@ export default function References({ source, index, attached, query, cursor, onP
   return (
     <div className="assistant-menu assistant-references" role="listbox" id="assistant-references" aria-label="引用笔记">
       {!items.length && <p>{!workspace ? "请先打开文件夹，再引用工作区中的笔记。"
-        : index === undefined ? "正在查找笔记…" : !index ? "无法列出工作区文件，请重新打开助手。"
+        : index === undefined ? "正在查找笔记…" : !index ? `无法列出工作区文件，请重新打开 ${assistantTitle}。`
         : "没有匹配的笔记"}</p>}
       {items.map((item, i) => (
         <button type="button" key={item.path} role="option" aria-selected={i === active} title={item.path}

@@ -365,7 +365,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.assistant-question, .assistant-partial, .assistant-diff { white-space: pre-wrap; }
+.assistant-question, .assistant-diff { white-space: pre-wrap; }
 /* The indicator occupies the first answer line. Only the letterforms
    change tone, so the first streamed word takes over in place. */
 .assistant-thinking {

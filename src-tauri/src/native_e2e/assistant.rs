@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::Path;
 
+// Split the strong emphasis across IPC messages and never send a final
+// result until the webview has observed the formatted text and interrupted.
+const PARTIAL: &[&str] = &["**OPUS-", "PARTIAL**"];
+
 struct Conversation {
     thread: String,
     resumed: bool,
@@ -125,7 +129,7 @@ impl Conversation {
             return match (question, self.next_page) {
                 ("OPUS-RECALL", None) => Some(&["OPUS-EMPTY"]),
                 ("OPUS-RECALL", Some(4)) => Some(&["OPUS-CONTINUED"]),
-                ("OPUS-WAIT", Some(4)) => Some(&["OPUS-PARTIAL"]),
+                ("OPUS-WAIT", Some(4)) => Some(PARTIAL),
                 _ => None,
             };
         }
@@ -264,7 +268,7 @@ pub fn assistant_fixture() {
                         }})
                     );
                 }
-                if deltas == ["OPUS-PARTIAL"] {
+                if deltas == PARTIAL {
                     pending = Some(turn);
                     continue;
                 }

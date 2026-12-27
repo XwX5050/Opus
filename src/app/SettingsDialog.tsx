@@ -15,7 +15,7 @@ import {
   type EditorPreferences,
   type ThemePreference,
 } from "../theme/preferences";
-import { assistants, providers, type Provider } from "../assistant/types";
+import { assistants, assistantTitle, providers, type Provider } from "../assistant/types";
 import { type DocumentPort } from "../document/DocumentPort";
 import {
   DEFAULT_TRANSLATION_SETTINGS,
@@ -85,7 +85,7 @@ const SETTINGS_SECTIONS = [
   { id: "appearance", label: "外观", description: "选择应用的颜色与显示方式", Icon: SunIcon },
   { id: "editor", label: "编辑器", description: "调整正文排版、字体与阅读宽度", Icon: PencilLineIcon },
   { id: "translation", label: "翻译", description: "配置翻译服务、模型与目标语言", Icon: TranslateIcon },
-  { id: "assistant", label: "侧边聊天", description: "选择用于侧边聊天的 Agent", Icon: AssistantIcon },
+  { id: "assistant", label: assistantTitle, description: "选择用于问答和改稿的 Agent", Icon: AssistantIcon },
   { id: "about", label: "关于", description: "查看应用版本并检查更新", Icon: InfoIcon },
 ] as const;
 
@@ -1286,8 +1286,8 @@ export default function SettingsDialog({
           <div className="settings-group">
             <div className="settings-row settings-row-stacked" data-settings-row>
               <span className="settings-field-label">
-                <span className="settings-row-title" id="settings-agent-title">后台 Agent</span>
-                <span className="settings-field-description">使用本机命令行工具的登录与配置。切换后，每个 Agent 保留各自的对话和模型偏好。</span>
+                <span className="settings-row-title" id="settings-agent-title">选择 Agent</span>
+                <span className="settings-field-description">{assistantTitle} 通过本机命令行工具回答问题、提供改稿建议。每个 Agent 的对话和模型偏好独立保存。</span>
               </span>
               <div className="agent-options" role="radiogroup" aria-labelledby="settings-agent-title">
                 {providers.map(provider => (
@@ -1304,7 +1304,7 @@ export default function SettingsDialog({
               </div>
             </div>
           </div>
-          <p className="settings-section-note">在聊天输入框下方切换模型。支持调整思考程度的模型会显示可选档位。</p>
+          <p className="settings-section-note">请先安装并登录所选工具。可在输入框下方切换模型，部分模型还支持调整思考程度。</p>
         </section>
       )}
 

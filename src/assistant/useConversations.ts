@@ -177,7 +177,7 @@ export function useConversations(
     const version = selectionVersion.current;
     const question = draft.text.trim();
     if (!question) return;
-    if (draft.skills.some(tag => tag.provider !== provider)) throw new PromptError("请重新选择当前助手的技能。");
+    if (draft.skills.some(tag => tag.provider !== provider)) throw new PromptError("请重新选择当前 Agent 的技能。");
     const skillIds = draft.skills.map(tag => tag.id);
     const leading = draft.text.length - draft.text.trimStart().length;
     const prior = current?.turns ?? [];
@@ -281,6 +281,7 @@ export function useConversations(
         if (runs.current.get(id)?.abort === abort) runs.current.delete(id);
       }
     })();
+    return turn.id;
   };
 
   return {

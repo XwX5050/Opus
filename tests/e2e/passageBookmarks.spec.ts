@@ -50,7 +50,7 @@ async function toggleBookmark(page: Page, target: Locator, label: string) {
   const action = menu.getByRole("menuitem", { name: /书签/ });
   await expect(action).toHaveCount(1);
   await expect(action).toHaveAccessibleName(label);
-  const selectionActions = menu.getByRole("menuitem", { name: /^(剪切|复制|询问 AI)/ });
+  const selectionActions = menu.getByRole("menuitem", { name: /^(剪切|复制|Ask Opus)/ });
   await expect(selectionActions).toHaveCount(label.includes("所选内容") ? 3 : 0);
   await expect(menu.getByRole("menuitem", { name: /重做|阅读|演示/ })).toHaveCount(0);
   await expect(menu).toHaveCSS("width", "164px");

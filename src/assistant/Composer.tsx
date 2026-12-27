@@ -8,7 +8,7 @@ import ModelPicker from "./ModelPicker";
 import SkillField from "./SkillField";
 import SkillMenu from "./SkillMenu";
 import { menuTrigger, replaceText, type SkillText } from "./skills";
-import type { Provider } from "./types";
+import { assistantInputLabel, assistantTitle, type Provider } from "./types";
 import type { ModelControls } from "./useModels";
 import type { Draft, Turn } from "./useConversations";
 import { useComposerMotion } from "./useComposerMotion";
@@ -229,8 +229,8 @@ export default function Composer({
             onEdit={setText} onCaret={moveCaret} />
         ) : (
           <textarea
-            ref={node => { field.current = node; }} aria-label="给助手发消息" value={draft.text} rows={1} maxLength={12000}
-            spellCheck={false} placeholder={compact ? "输入问题" : "输入问题，@ 引用笔记，/ 选择技能"}
+            ref={node => { field.current = node; }} aria-label={assistantInputLabel} value={draft.text} rows={1} maxLength={12000}
+            spellCheck={false} placeholder={compact ? assistantTitle : `${assistantTitle} · @ 引用笔记 · / 选择技能`}
             aria-controls={menuId} aria-activedescendant={menuId ? "assistant-candidate" : undefined}
             onChange={event => setText({ text: event.target.value, skills: [] }, event.target.selectionEnd)}
             onSelect={event => moveCaret(event.currentTarget.selectionEnd)}

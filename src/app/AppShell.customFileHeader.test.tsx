@@ -108,7 +108,7 @@ describe("AppShell custom file header", () => {
     ).toBeVisible();
     expect(settingsButton()).toBeVisible();
     expect(railButton("打开快速切换")).toBeVisible();
-    expect(railButton("AI 助手")).toBeVisible();
+    expect(railButton("Ask Opus")).toBeVisible();
     expect(within(activityRail()).queryByRole("button", { name: "文件" })).not.toBeInTheDocument();
     expect(within(activityRail()).queryByRole("button", { name: "搜索" })).not.toBeInTheDocument();
     expect(
@@ -157,8 +157,8 @@ describe("AppShell custom file header", () => {
     await user.click(await screen.findByRole("button", { name: "展开右侧栏" }));
 
     const actions = within(titlebar()).getByLabelText("右侧栏工具");
-    expect(within(actions).getByRole("button", { name: "AI 助手" })).toBeVisible();
-    expect(railButton("AI 助手")).toBeVisible();
+    expect(within(actions).getByRole("button", { name: "Ask Opus" })).toBeVisible();
+    expect(railButton("Ask Opus")).toBeVisible();
     expect(within(titlebar()).queryByRole("button", { name: "更多文档操作" })).toBeNull();
     await user.click(fileMenuToggle());
     const fileMenu = within(screen.getByRole("menu", { name: "文件" }));

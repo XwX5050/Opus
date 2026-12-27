@@ -52,7 +52,8 @@ Covered flows (real CodeMirror interactions, no reducer calls):
   choices in settings, nested model search, keyboard and pointer control of
   the snapping effort slider, lowercase labels, reduced motion, the Codex
   Fast button and active-only shortcut, default reset, focus, stale catalog rejection,
-  streaming, cancellation, usage across turns, consent to send the current
+  streaming Markdown, pausing and resuming scroll following, returning
+  to the answer start on completion, cancellation, usage across turns, consent to send the current
   selection, folder-scoped path indexing, caret-aware mentions, lazy reads, successive
   requests and page jumps, stale reads, long names, searchable previews, excerpts,
   oversize input, stale edit rejection, IME Enter, read-only behavior,
@@ -188,8 +189,9 @@ The launcher blocks real CLIs. The fixture needs no login or network.
    relative reference path. Three follow-ups deliver one new page each. The fixture
    joins them and verifies the exact source before proposing a replacement.
 2. The runner applies the change, undoes it, then continues the conversation
-   in a different tab. It interrupts a streaming reply and asks again on the
-   same thread. The same question in **新对话** must yield a different answer.
+   in a different tab. It waits for bold text split across two streaming
+   events, interrupts the reply and asks again on the same thread.
+   The same question in **新对话** must yield a different answer.
    It reselects the original chat in **最近对话** and discards both dirty
    fixture tabs. Node checks both native session links separately from
    `history.json`, which must omit the interrupted turn, raw source text,
@@ -281,7 +283,7 @@ Use two temporary folders and a nested Markdown note on each platform.
 
 ## Assistant acceptance on desktop
 
-The six CLI choices are always visible in 设置 → 侧边聊天. Neither launching
+The six CLI choices are always visible in 设置 → Ask Opus. Neither launching
 the app nor editing settings starts a CLI. Opening chat reads the selected
 CLI's model metadata. Verify the label, effort choices and keyboard navigation.
 Switch providers quickly while the previous request is pending. Only the
@@ -405,7 +407,7 @@ OPUS_TEST_ASSISTANT=codex cargo test --manifest-path src-tauri/Cargo.toml --lib 
 ```
 
 For manual acceptance, use synthetic notes and a test account with
-permission to send messages. Follow [the assistant guide](assistant.md).
+permission to send messages. Follow the [Ask Opus guide](assistant.md).
 
 1. Start **新对话**. Ask about an unsaved selection, switch tabs, then
    close the source. The answer should stay in the same conversation,
@@ -694,7 +696,7 @@ should keep its requirement and marker. Public builds must have no
       Recent rows have no file icons. The 44 px activity rail stays at the
       far left when the explorer is expanded, collapsed, or animating.
       Its two 32 px controls
-      are 打开快速切换 and AI 助手. Settings stay at the bottom right of
+      are 打开快速切换 and Ask Opus. Settings stay at the bottom right of
       the expanded sidebar. Run the [sidebar checks](#sidebar-acceptance-on-desktop).
       Check the launch/recent column at wide and narrow window sizes.
     - **顶部文件标签与资源管理器**: document tabs share the unified top bar,

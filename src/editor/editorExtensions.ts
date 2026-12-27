@@ -41,7 +41,7 @@ export interface EditorCommands {
 // Syntax colors resolve through the design-token cascade (see
 // theme/tokens.css), so a single style serves both themes — CodeMirror
 // injects these declarations, and `var()` follows `[data-theme]` on <html>.
-const editorHighlightStyle = HighlightStyle.define([
+export const editorHighlightStyle = HighlightStyle.define([
   { tag: tags.heading, color: "var(--text-primary)", fontWeight: "650" },
   { tag: tags.strong, fontWeight: "650" },
   { tag: tags.emphasis, fontStyle: "italic" },

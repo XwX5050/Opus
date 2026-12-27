@@ -19,7 +19,7 @@ import MarkdownEditor, {
   type MarkdownEditorHandle,
   type TableFocusRequest,
 } from "../editor/MarkdownEditor";
-import { ASSISTANT_MIN, defaultAssistant } from "../assistant/types";
+import { ASSISTANT_MIN, assistantTitle, defaultAssistant } from "../assistant/types";
 import OutlinePanel, { type OutlinePanelHandle } from "../editor/OutlinePanel";
 import { DocumentViewActions, RightSidebarActions } from "./RightSidebarActions";
 import { useDocumentOutline } from "./useDocumentOutline";
@@ -522,14 +522,13 @@ export default function AppShell({
       if (drag.frame !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(drag.frame);
       }
+      // Flush the final width before chat restores its scroll anchor. A
+      // return to the starting width needs a DOM write even without a commit.
+      if (!commit || drag.frame !== null) applyWidth(commit ? drag.lastWidth : drag.startWidth);
       options.dragRef.current = null;
       options.setResizing(false);
       if (commit && drag.lastWidth !== drag.startWidth) {
         options.commit(drag.lastWidth);
-      } else if (!commit) {
-        // A cancelled drag puts the committed width back: the live writes
-        // went straight to the DOM, so React never knew about them.
-        applyWidth(drag.startWidth);
       }
     };
     const onMove = (move: PointerEvent) => {
@@ -543,10 +542,12 @@ export default function AppShell({
         finish(true);
         return;
       }
-      drag.lastWidth = Math.max(options.minWidth ?? SIDEBAR_MIN_WIDTH, clampPanelResizeWidth(
+      const width = Math.max(options.minWidth ?? SIDEBAR_MIN_WIDTH, clampPanelResizeWidth(
         drag.startWidth + options.direction * (move.clientX - drag.startX),
         options.maxWidth,
       ));
+      if (width === drag.lastWidth) return;
+      drag.lastWidth = width;
       scheduleFlush();
     };
     const onUp = (up: PointerEvent) => {
@@ -1605,7 +1606,7 @@ export default function AppShell({
     items.push({ type: "separator" }, documentBookmarks.menuItem(range));
     if (selected && !translationProgress && !view.compositionStarted) {
       items.push({
-        id: "assistant", label: "询问 AI", shortcut: mod + "K", onSelect: ask,
+        id: "assistant", label: assistantTitle, shortcut: mod + "K", onSelect: ask,
       });
     }
     const x = event.clientX, y = event.clientY;
@@ -2297,8 +2298,8 @@ export default function AppShell({
             <button
               type="button"
               className="icon-button activity-rail-button"
-              aria-label="AI 助手"
-              title={detectPathPlatform() === "macos" ? "侧边聊天 (⌘K)" : "侧边聊天 (Ctrl+K)"}
+              aria-label={assistantTitle}
+              title={`${assistantTitle} (${detectPathPlatform() === "macos" ? "⌘K" : "Ctrl+K"})`}
               aria-keyshortcuts="Meta+K Control+K"
               aria-controls="app-outline"
               aria-pressed={showAssistant && outlineOpen}
@@ -2622,7 +2623,7 @@ export default function AppShell({
               <div
                 role="slider"
                 aria-orientation="vertical"
-                aria-label={showAssistant ? "调整助手宽度" : "调整大纲宽度"}
+                aria-label={showAssistant ? `调整 ${assistantTitle} 宽度` : "调整大纲宽度"}
                 aria-valuenow={panelDisplay.outlineWidth}
                 aria-valuemin={rightMin}
                 aria-valuemax={outlineResizeMaxWidth}
@@ -2645,7 +2646,7 @@ export default function AppShell({
               <aside
                 ref={outlineRef}
                 id="app-outline"
-                aria-label={showAssistant ? "助手侧栏" : "大纲侧栏"}
+                aria-label={showAssistant ? `${assistantTitle} 侧栏` : "大纲侧栏"}
                 aria-hidden={!outlineOpen ? true : undefined}
                 inert={!outlineOpen ? true : undefined}
                 className="outline-sidebar"
@@ -2654,9 +2655,10 @@ export default function AppShell({
                 }}
               >
                 {assistantAutofocus && (
-                  <Suspense fallback={showAssistant ? <div role="status" className="outline-message">正在打开助手…</div> : null}>
+                  <Suspense fallback={showAssistant ? <div role="status" className="outline-message">正在打开 {assistantTitle}…</div> : null}>
                     <AssistantPanel
                       visible={showAssistant && outlineOpen}
+                      resizing={outlineResizing}
                       focusRequest={assistantAutofocus.signal}
                       tableQuote={tableQuote}
                       port={port}

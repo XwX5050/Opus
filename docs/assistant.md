@@ -1,20 +1,20 @@
-# Document assistant
+# Ask Opus
 
 Click the robot speech bubble below **打开快速切换** on the left rail, or press
 **Cmd+K** on macOS or **Ctrl+K** on Windows/Linux. Chat fills the right
-pane. With a note open, the title bar also shows **AI 助手** and **大纲**
+pane. With a note open, the title bar also shows **Ask Opus** and **大纲**
 while the pane is visible. Switching between them preserves the chat.
 Click the left bubble again to close chat. Each panel has its own width.
-Select text and choose **询问 AI** in the document context menu. For a
+Select text and choose **Ask Opus** in the document context menu. For a
 rendered table selection the assistant receives only the selected cell text
 as a read-only excerpt. On the welcome screen chat has no active note, so
 note edits and automatic attachments are unavailable.
 
 ## Continue a conversation
 
-Each assistant keeps one active chat across all notes and the welcome
+Each agent keeps one active chat across all notes and the welcome
 screen. You can continue that chat after switching tabs, closing the
-last note, changing models or restarting Opus. If you switch assistants,
+last note, changing models or restarting Opus. If you switch agents,
 each one remembers its own conversation.
 
 - Choose **新对话** to begin a separate chat. This clears the draft in the
@@ -77,9 +77,10 @@ follow-ups. Opus never runs scripts, resolves companion files or adds tools.
 A changed or missing definition requires reselection. A saved question may
 contain skill names. Select the skills again to use them on another turn.
 
-## Choose an assistant
+## Choose an agent
 
-Choose a CLI in **设置 → 侧边聊天**. All six choices appear immediately.
+Open **设置 → Ask Opus** and choose a CLI under **选择 Agent**.
+All six choices appear immediately.
 Opus does not install software, inspect account state or check quotas.
 Install and sign in through the desired CLI first. The CLI controls its
 own account, default model, service address, credentials and billing.
@@ -192,10 +193,13 @@ directly. Check the provider for account quota.
 - [Claude Code](https://code.claude.com/docs/en/agent-sdk/typescript)
   reports message usage and a per-model `contextWindow`. Opus counts
   input, cache reads, cache creation and output once for the latest
-  main message.
+  main message. It matches the model ID first. If the CLI keys its report
+  by alias, Opus accepts a single matching `canonicalModel` entry.
 - [ACP](https://agentclientprotocol.com/protocol/v1/schema) adapters use
   the selected session's `usage_update` when available. Support depends
-  on the installed CLI and model.
+  on the installed CLI and model. Kimi Code can send the final snapshot
+  after the prompt result. Opus waits up to 250 ms for this notification
+  on successful Kimi turns and ignores any text after the result.
 
 ## Ask a question or review changes
 
@@ -243,6 +247,18 @@ scope and reselect any missing passage or references before sending.
 The button never sends a message on its own.
 
 ### Reply handling
+
+Ordinary replies render Markdown as text arrives. Scroll up to pause
+following the stream and scroll back down to resume. When the visible
+answer finishes successfully, the chat moves to its first line once.
+Short answers stay together with as much of the question as fits.
+Stopping a reply keeps the visible portion in place.
+
+Code blocks, blockquotes and standalone HTML comments use the same cards
+as the document. Comments remain literal text. A code example appears as
+it streams and gets syntax colors once its fence closes and it is visible.
+Large or unknown examples stay plain. Long lines scroll inside the code
+block. Copying the reply preserves the original Markdown.
 
 Wide tables in a reply scroll within the chat. Drag the table left or right
 to read more columns. Hold **Option** on macOS or **Alt** on Windows/Linux

@@ -1,4 +1,5 @@
 import { useState, type MouseEventHandler, type ReactNode } from "react";
+import { assistantTitle } from "../assistant/types";
 import { ToolHint } from "../workspace/FileTools";
 import {
   AssistantIcon, BookOpenIcon, ListTreeIcon, MoreHorizontalIcon, PencilLineIcon,
@@ -59,7 +60,7 @@ export function RightSidebarActions({
       <HeaderAction className="outline-title-button" label="大纲" pressed={!assistant} onClick={onOutline}>
         <ListTreeIcon />
       </HeaderAction>
-      <HeaderAction className="header-assistant-toggle" label="AI 助手" pressed={assistant} onClick={onAssistant}>
+      <HeaderAction className="header-assistant-toggle" label={assistantTitle} pressed={assistant} onClick={onAssistant}>
         <AssistantIcon />
       </HeaderAction>
     </div>

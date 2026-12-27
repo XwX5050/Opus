@@ -4,22 +4,45 @@
 .assistant-markdown h4 { font-weight: 600; font-size: 1.08em; }
 .assistant-markdown :is(ul, ol) { padding-left: 1.5em; }
 .assistant-markdown li + li { margin-top: var(--space-1); }
-.assistant-markdown blockquote { padding-left: var(--space-3); border-left: 2px solid var(--text-muted); color: var(--text-secondary); }
-.assistant-markdown pre, .assistant-markdown .cm-live-preview-inline-code {
+.assistant-code { position: relative; }
+.assistant-markdown pre { white-space: pre; }
+.assistant-markdown pre, .assistant-markdown .katex-display { overflow: auto; }
+.assistant-panel .assistant-block-card {
+  padding: var(--md-block-inset-y) var(--md-block-inset-x);
+}
+.assistant-panel .assistant-quote { color: var(--text-primary); }
+.assistant-panel .assistant-quote > * + * { margin-top: var(--space-2); }
+.assistant-panel .assistant-comment { color: var(--syntax-comment); }
+.assistant-panel .assistant-code code { font: inherit; }
+.assistant-panel .assistant-code-language + pre { margin-top: max(18px, 1.35em); }
+.assistant-panel .assistant-quote .assistant-code {
+  --md-block-inset-y: var(--space-3);
+  margin-inline: calc(var(--space-3) - var(--md-block-inset-x));
+  padding: var(--md-block-inset-y) var(--md-block-inset-x);
+  border-radius: var(--radius-large);
+  background: var(--surface-code);
+}
+
+/* The compact selection popover shares the renderer, but keeps flat blocks. */
+.selection-translation .assistant-quote {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--text-muted);
+  color: var(--text-secondary);
+}
+.selection-translation .assistant-markdown pre,
+.selection-translation .assistant-markdown .cm-live-preview-inline-code {
   background: var(--surface-code);
   border-radius: var(--radius-small);
   font-family: ui-monospace, monospace;
   font-size: .92em;
   padding: 1px var(--space-1);
 }
-.assistant-markdown pre {
+.selection-translation .assistant-code pre {
   background: var(--canvas);
   border: 1px solid var(--divider);
   padding: var(--space-3);
   border-radius: var(--radius-medium);
-  white-space: pre;
 }
-.assistant-markdown pre, .assistant-markdown .katex-display { overflow: auto; }
 .assistant-table .md-table { font-size: var(--font-ui-size); }
 .assistant-table[data-more-left] { --fade-left: var(--space-4); }
 .assistant-table[data-more-right] { --fade-right: var(--space-4); }
@@ -34,8 +57,7 @@
 .assistant-markdown hr { border: 0; border-top: 1px solid var(--divider); }
 .assistant-markdown .katex { font-size: 1.06em; }
 
-.assistant-code { position: relative; }
-.assistant-code-language {
+.selection-translation .assistant-code-language {
   position: absolute;
   top: var(--space-2);
   right: var(--space-3);
@@ -48,4 +70,4 @@
   user-select: none;
   pointer-events: none;
 }
-.assistant-code-language + pre { padding-top: 32px; }
+.selection-translation .assistant-code-language + pre { padding-top: 32px; }

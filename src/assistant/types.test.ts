@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import { assistantError, effortName } from "./types";
 
+it("points setup errors to the Ask Opus settings tab", () => {
+  for (const error of ["unavailable", "auth"]) {
+    expect(assistantError(error)).toContain("设置 → Ask Opus");
+  }
+});
+
 it("distinguishes an input limit from an incomplete response", () => {
   expect(assistantError("contextTooLong")).toMatch(/模型.*引用/);
   expect(assistantError("tooLarge")).toContain("回复");

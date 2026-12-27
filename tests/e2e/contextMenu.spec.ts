@@ -14,7 +14,7 @@ const labels = async (page: Page) => popup(page).getByRole("menuitem").evaluateA
   items.map(item => item.firstChild?.textContent),
 );
 const editing = ["撤销", "粘贴", "全选", "添加书签", "翻译文档"];
-const withSelection = ["撤销", "剪切", "复制", "粘贴", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"];
+const withSelection = ["撤销", "剪切", "复制", "粘贴", "全选", "添加书签（所选内容）", "Ask Opus", "翻译所选内容"];
 
 async function seed(page: Page, theme: "dark" | "light" = "light") {
   const spec: E2eFixtureSpec = {
@@ -119,5 +119,5 @@ test("blank space cannot inherit selection actions from the previous right-click
   await page.keyboard.press("Escape");
   await selectSentence(page);
   await rightClickLine(page);
-  expect(await labels(page)).toEqual(["复制", "全选", "添加书签（所选内容）", "询问 AI", "翻译所选内容"]);
+  expect(await labels(page)).toEqual(["复制", "全选", "添加书签（所选内容）", "Ask Opus", "翻译所选内容"]);
 });

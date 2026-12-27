@@ -1,14 +1,12 @@
 /*
  * Live-preview typography refinements.
  *
- * Code surfaces are shared by the document editor and the presentation slide
- * host. The presentation host deliberately does not take `.markdown-editor`
- * (that would import the editor's layout); both roots are listed in `:is()`
- * so one set of token-driven rules serves them. Selectors also raise their
- * specificity above the base Markdown rules without `!important` and without
- * relying on stylesheet order.
+ * Share typography across documents, slides and assistant replies without
+ * importing the editor's layout into the other hosts. Only documents and
+ * assistant replies use the raised card surface.
  */
 
+.assistant-panel .assistant-markdown,
 .markdown-editor,
 .presentation-slide-host {
   --md-code-font:
@@ -29,6 +27,7 @@
 /* Keep all vertical spacing on the measured lines. A single inset surface
  * separates consecutive blocks without adding margins to CodeMirror's
  * wrapper or clipping the selection, caret, or widgets inside it. */
+.assistant-panel .assistant-block-card,
 .markdown-editor .cm-block-card {
   --md-block-inset-x: clamp(var(--space-4), 3%, var(--space-5));
   --md-block-inset-y: var(--space-4);
@@ -39,6 +38,7 @@
   isolation: isolate;
 }
 
+.assistant-panel .assistant-block-card::before,
 .markdown-editor .cm-block-card::before {
   content: "";
   position: absolute;
@@ -93,6 +93,7 @@
 }
 
 @media (forced-colors: active), (prefers-contrast: more) {
+  .assistant-panel .assistant-block-card::before,
   .markdown-editor .cm-block-card::before {
     outline: 1px solid var(--text-muted);
   }
@@ -153,6 +154,7 @@
   border-radius: var(--md-code-radius);
 }
 
+.assistant-panel .assistant-code pre,
 :is(.markdown-editor, .presentation-slide-host)
   .cm-editor
   .cm-live-preview-code-block {
@@ -161,6 +163,7 @@
 }
 
 /* Keep the language in the reserved fence line, clear of the first statement. */
+.assistant-panel .assistant-code-language,
 :is(.markdown-editor, .presentation-slide-host)
   .cm-live-preview-code-lang-badge {
   position: absolute;
@@ -185,9 +188,10 @@
 
 /* ---------- Inline code ---------- */
 
-/* Inline code uses one token-driven surface for both hosts. The extra
+/* Inline code uses one token-driven surface for all hosts. The extra
  * `.cm-editor` step raises specificity above generic preview rules without
  * relying on stylesheet order. */
+.assistant-panel .assistant-markdown .cm-live-preview-inline-code,
 :is(.markdown-editor, .presentation-slide-host)
   .cm-editor
   .cm-live-preview-inline-code {
@@ -201,6 +205,7 @@
 }
 
 /* Highlights keep their own wash even around inline code. */
+.assistant-panel .assistant-markdown .cm-live-preview-highlight .cm-live-preview-inline-code,
 :is(.markdown-editor, .presentation-slide-host)
   .cm-editor
   .cm-live-preview-highlight

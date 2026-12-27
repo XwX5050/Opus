@@ -51,7 +51,7 @@ export default function SkillMenu({ port, provider, selected, query, cursor, onP
             aria-label={skill.name} title={[skill.name, skill.description].filter(Boolean).join("\n")}
             onMouseDown={event => event.preventDefault()} onClick={() => onPick(skill)}>
             <span><strong>{skill.name}</strong>{skill.description && <span>{skill.description}</span>}</span>
-            <small>{skill.global ? "全局" : "当前助手"}</small>
+            <small>{skill.global ? "全局" : "当前 Agent"}</small>
           </button>
         ))}
       </div>

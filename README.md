@@ -17,7 +17,7 @@ for menus and controls.
 - A [collapsible sidebar](#finding-and-organizing-notes) with a file tree,
   full-text search, and grouped bookmarks
 - Quick switching between open notes, recent files, and notes in your workspace
-- An optional [writing assistant](docs/assistant.md) that remembers each
+- [Ask Opus](docs/assistant.md), an optional writing assistant that remembers each
   conversation across notes and restarts, accepts Markdown references,
   and previews edits you can apply or undo in one step
 - Translation of selected passages or entire documents, with an option to
@@ -107,20 +107,20 @@ system color picker, or enter a six-digit hex color. Opus adjusts text and
 control contrast when you switch between light and dark modes. Choose
 **Restore default** to reset the accent without changing other preferences.
 
-## Using the assistant
+## Using Ask Opus
 
 Install and sign in to your preferred command-line tool, then select it in
-**Settings → Side chat**. Opus supports Codex, Claude Code, Antigravity,
+**Settings → Ask Opus**. Opus supports Codex, Claude Code, Antigravity,
 Kimi Code, Gemini CLI, and OpenCode.
 
 Click the speech bubble below the quick switcher on the left, or press
 **Cmd+K** on macOS or **Ctrl+K** on Windows and Linux. With the right sidebar
-open, use **AI assistant** and **Outline** in the title bar to switch
+open, use **Ask Opus** and **Outline** in the title bar to switch
 between the conversation and document headings.
 
 ### Continuing a conversation
 
-Each assistant keeps its own active conversation across tabs, the welcome
+Each agent keeps its own active conversation across tabs, the welcome
 screen, and app restarts. Ask about a passage in one note, open another,
 and ask how the two compare. Use **Recent chats** to return to an earlier
 conversation.
@@ -146,22 +146,23 @@ fixed reasoning budgets open the list directly.
 On supported Codex models, click the outlined lightning bolt inside the
 picker to enable Fast. A solid bolt then appears beside the model name.
 Click either bolt to turn it off. Fast may use more of your allowance.
-The setting resets when you switch models or assistants or restart Opus.
+The setting resets when you switch models or agents or restart Opus.
 
 Hover over or click the ring beside **Send** to check the selected model's
 reported context usage. A dashed ring means no percentage is available.
 
 ### References and edits
 
-Select a passage for a focused question. Open a folder and use **@** to
-reference Markdown files below it. Opus sends their relative paths first.
-The assistant can request individual files or pages over multiple rounds,
+Select a passage and choose **Ask Opus** from the context menu to ask
+about it. Open a folder and use **@** to reference Markdown files below
+it. Opus sends their relative paths first.
+The agent can request individual files or pages over multiple rounds,
 which may use additional quota. Click an attached name to preview the
 text locally or choose **Reference selection** to share only a passage.
 
 Ask for a rewrite or insertion directly. Opus previews proposed changes
 and waits for you to click **Apply changes**. You can undo each accepted
-edit in one step. See the [assistant guide](docs/assistant.md) for CLI
+edit in one step. See the [Ask Opus guide](docs/assistant.md) for CLI
 requirements, keyboard controls, and details about conversation history.
 
 ## Reading and presenting
@@ -189,7 +190,7 @@ mode, and whole-document translation stay intact.
 ### Outline
 
 Expand the right sidebar to show translation, presentation, outline, and
-chat tools in the title bar. Open **Outline** and hover over the three
+Ask Opus in the title bar. Open **Outline** and hover over the three
 dots or press Tab to reach its controls.
 
 - **Filter** keeps matching headings and their parent headings visible.

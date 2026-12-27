@@ -3,6 +3,7 @@ import { EditorState, StateEffect, StateField, Transaction } from "@codemirror/s
 import { defaultKeymap, history, historyKeymap, invertedEffects } from "@codemirror/commands";
 import { Decoration, EditorView, keymap, WidgetType } from "@codemirror/view";
 import { skillEnd, skillLabelClass, type SkillTag, type SkillText } from "./skills";
+import { assistantInputLabel } from "./types";
 
 class SkillChip extends WidgetType {
   constructor(readonly tag: SkillTag) { super(); }
@@ -100,7 +101,7 @@ export default function SkillField(props: Props) {
         selection: { anchor: caret },
         extensions: [
           chips.init(() => decorate(skills)),
-          EditorView.contentAttributes.of({ "aria-label": "给助手发消息", spellcheck: "false" }),
+          EditorView.contentAttributes.of({ "aria-label": assistantInputLabel, spellcheck: "false" }),
           EditorView.lineWrapping,
           EditorState.transactionFilter.of(tr => tr.newDoc.length > 12000 ? [] : tr),
           history(),

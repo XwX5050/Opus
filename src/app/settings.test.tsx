@@ -76,7 +76,7 @@ describe("settings: category navigation", () => {
     expect(protection).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowUp}");
-    expect(tab("侧边聊天")).toHaveFocus();
+    expect(tab("Ask Opus")).toHaveFocus();
     expect(dialog.getByRole("radio", { name: "Codex" })).toBeChecked();
     expect(hasKey).not.toHaveBeenCalled();
     expect(protection).not.toHaveBeenCalled();
@@ -101,7 +101,7 @@ describe("settings: category navigation", () => {
       "外观",
       "编辑器",
       "翻译",
-      "侧边聊天",
+      "Ask Opus",
       "关于",
     ]);
     expect(within(dialog).getAllByRole("tabpanel")).toHaveLength(1);
@@ -128,6 +128,11 @@ describe("settings: category navigation", () => {
     await user.click(within(tablist).getByRole("tab", { name: "翻译" }));
     expect(within(dialog).getByRole("tabpanel", { name: "翻译" })).toBeVisible();
     expect(within(dialog).getByLabelText("API 端点")).toBeInTheDocument();
+
+    await user.click(within(tablist).getByRole("tab", { name: "Ask Opus" }));
+    const askOpus = within(dialog).getByRole("tabpanel", { name: "Ask Opus" });
+    expect(within(askOpus).getByRole("radiogroup", { name: "选择 Agent" })).toBeVisible();
+    expect(within(askOpus).getAllByRole("radio")).toHaveLength(6);
 
     await user.click(within(tablist).getByRole("tab", { name: "关于" }));
     expect(within(dialog).getByRole("tabpanel", { name: "关于" })).toBeVisible();
@@ -165,7 +170,7 @@ describe("settings: category navigation", () => {
     const dialog = screen.getByRole("dialog", { name: "设置" });
     const tab = (name: string) => within(dialog).getByRole("tab", { name });
 
-    for (const name of ["外观", "编辑器", "翻译", "侧边聊天", "关于"]) {
+    for (const name of ["外观", "编辑器", "翻译", "Ask Opus", "关于"]) {
       await user.click(tab(name));
       expect(dialog).toHaveClass("settings-dialog");
       expect(dialog).not.toHaveClass("settings-dialog-compact");

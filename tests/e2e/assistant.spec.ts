@@ -7,8 +7,8 @@ const other = "/notes/日记.md";
 const heading = "# 潮汐笔记";
 const initial = heading + "\n\n涨潮时，海水淹没礁石。\n\n## 待补充\n\n内部备注";
 const editor = (page: Page) => page.locator(".markdown-editor .cm-content");
-const panel = (page: Page) => page.getByRole("complementary", { name: "助手侧栏" });
-const input = (page: Page) => page.getByRole("textbox", { name: "给助手发消息" });
+const panel = (page: Page) => page.getByRole("complementary", { name: "Ask Opus 侧栏" });
+const input = (page: Page) => page.getByRole("textbox", { name: "给 Ask Opus 发消息" });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const shortcut = (page: Page) => page.keyboard.press("ControlOrMeta+k");
 
@@ -100,7 +100,7 @@ async function send(page: Page, question: string) {
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
 }
 const railButton = (page: Page) => page.getByRole("navigation", { name: "活动栏" })
-  .getByRole("button", { name: "AI 助手", exact: true });
+  .getByRole("button", { name: "Ask Opus", exact: true });
 const rightAction = (page: Page, name: string) =>
   page.locator('.app-header .right-sidebar-actions[aria-label="右侧栏工具"]')
     .getByRole("button", { name, exact: true });
@@ -113,7 +113,7 @@ const modelPicker = (page: Page) => panel(page).getByRole("button", { name: /^�
 const meter = (page: Page) => panel(page).getByRole("button", { name: /^上下文用量/ });
 const enabledApply = (page: Page) => button(page, "应用修改").and(page.locator(":enabled"));
 async function narrowPanel(page: Page) {
-  const resize = page.getByRole("slider", { name: "调整助手宽度" });
+  const resize = page.getByRole("slider", { name: "调整 Ask Opus 宽度" });
   for (let i = 0; i < 5; i++) await resize.press("ArrowRight");
   await expect(panel(page)).toHaveCSS("width", "288px");
 }
@@ -127,7 +127,7 @@ const agents = ["Codex", "Claude Code", "Antigravity", "Kimi Code", "Gemini CLI"
 async function choose(page: Page, name: string) {
   await button(page, "设置").click();
   const dialog = page.getByRole("dialog", { name: "设置" });
-  await dialog.getByRole("tab", { name: "侧边聊天" }).click();
+  await dialog.getByRole("tab", { name: "Ask Opus" }).click();
   await expect(dialog.getByRole("radio")).toHaveCount(6);
   for (const entry of agents) {
     await expect(dialog.getByRole("radio", { name: entry, exact: true })).toBeVisible();
@@ -140,16 +140,19 @@ async function choose(page: Page, name: string) {
 test("keeps the left chat shortcut in sync with the outline and chat controls in the header", async ({ page }) => {
   await seed(page);
   await expect(railButton(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(railButton(page)).toHaveAttribute("title", /^Ask Opus \((?:⌘K|Ctrl\+K)\)$/);
   await button(page, "展开右侧栏").click();
-  await expect(page.locator(".outline-sidebar").getByRole("button", { name: "AI 助手" })).toHaveCount(0);
+  await expect(page.locator(".outline-sidebar").getByRole("button", { name: "Ask Opus" })).toHaveCount(0);
   await expect(rightAction(page, "大纲")).toHaveAttribute("aria-pressed", "true");
-  await expect(rightAction(page, "AI 助手")).toHaveAttribute("aria-pressed", "false");
+  await expect(rightAction(page, "Ask Opus")).toHaveAttribute("aria-pressed", "false");
   expect(await page.evaluate(() => window.modelCalls)).toEqual([]);
   await railButton(page).click();
   await expect(railButton(page)).toHaveAttribute("aria-pressed", "true");
-  await expect(rightAction(page, "AI 助手")).toHaveAttribute("aria-pressed", "true");
+  await expect(rightAction(page, "Ask Opus")).toHaveAttribute("aria-pressed", "true");
   await expect(rightAction(page, "大纲")).toHaveAttribute("aria-pressed", "false");
   await expect(input(page)).toBeFocused();
+  await expect(panel(page).getByRole("heading", { name: "Ask Opus", exact: true })).toBeVisible();
+  await expect(input(page)).toHaveAttribute("placeholder", "Ask Opus · @ 引用笔记 · / 选择技能");
   await expect(panel(page)).toHaveCSS("width", "368px");
   await expect(panel(page).getByRole("button", { name: "大纲", exact: true })).toHaveCount(0);
   await expect(panel(page).locator(".outline-document-actions,.outline-tree,.assistant-toggle")).toHaveCount(0);
@@ -158,7 +161,7 @@ test("keeps the left chat shortcut in sync with the outline and chat controls in
   await choose(page, "Antigravity");
   await expect(modelPicker(page)).toContainText("Gamma");
   await input(page).fill("还没发出去");
-  await page.getByRole("slider", { name: "调整助手宽度" }).press("ArrowLeft");
+  await page.getByRole("slider", { name: "调整 Ask Opus 宽度" }).press("ArrowLeft");
   await expect(panel(page)).toHaveCSS("width", "384px");
   await rightAction(page, "大纲").click();
   await expect(railButton(page)).toHaveAttribute("aria-pressed", "false");
@@ -229,7 +232,7 @@ test("opening chat slowly never takes focus back from a newer editor selection",
   try {
     await seed(page);
     await shortcut(page);
-    await expect(panel(page)).toContainText("正在打开助手");
+    await expect(panel(page)).toContainText("正在打开 Ask Opus");
     await editor(page).locator(".cm-line").filter({ hasText: "涨潮" }).click();
     await page.keyboard.press("Home");
     await page.keyboard.press("Shift+End");
@@ -245,6 +248,119 @@ test("opening chat slowly never takes focus back from a newer editor selection",
   } finally {
     release();
   }
+});
+
+test("resizes visible answers live and defers distant tables without losing the reading position", async ({ page }) => {
+  await seed(page);
+  await page.evaluate(() => window.__E2E_PORT__!.saveAssistantHistory([{
+    id: "many", provider: "codex", turns: Array.from({ length: 30 }, (_, i) => ({
+      question: "问题 " + i, modelName: "Alpha", status: "done", scope: "none",
+      answer: [
+        "阅读时需要保留当前的位置。".repeat(28),
+        "| 项目 | 值 |\n|---|---|\n| 内容 | 示例 |",
+        "```ts\nconst name = 'Opus';\nconsole.log(name);\n```",
+      ].join("\n\n"),
+    })),
+  }]));
+  await shortcut(page);
+  const feed = panel(page).locator(".assistant-feed");
+  const turns = feed.locator("article");
+  await expect(turns).toHaveCount(30);
+  await expect(turns.last().locator("pre span").first()).toBeVisible();
+  const slider = page.getByRole("slider", { name: "调整 Ask Opus 宽度" });
+  const start = async (dx: number) => {
+    const box = (await slider.boundingBox())!;
+    const x = box.x + box.width / 2;
+    await page.mouse.move(x, box.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, box.y + 120, { steps: 6 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  const gap = () => feed.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop));
+  await expect.poll(gap).toBeLessThan(2);
+  const table = feed.locator(".assistant-table").first();
+  // Count layouts via observed widths, without forcing a layout in a skipped subtree.
+  const sample = await table.evaluateHandle(el => {
+    const initial = el.clientWidth;
+    const widths = new Set([initial]);
+    const observer = new ResizeObserver(() => widths.add(el.clientWidth));
+    observer.observe(el);
+    return { widths, observer };
+  });
+  const before = (await turns.last().boundingBox())!.width;
+  await start(-120);
+  expect((await turns.last().boundingBox())!.width).toBeCloseTo(before + 120, 0);
+  expect(await sample.evaluate(s => s.widths.size)).toBe(1);
+  await page.mouse.up();
+  await expect.poll(gap).toBeLessThan(2);
+  await expect.poll(() => table.evaluate(el => el.clientWidth)).toBeCloseTo(before + 120, 0);
+  await sample.evaluate(s => s.observer.disconnect());
+  await sample.dispose();
+  const anchor = turns.nth(14);
+  await anchor.evaluate(el => el.scrollIntoView({ block: "start" }));
+  await start(96);
+  const y = (await anchor.boundingBox())!.y;
+  await page.mouse.up();
+  await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - y)).toBeLessThan(2);
+  await expect(slider).toHaveAttribute("aria-valuenow", "392");
+});
+
+test("restores the assistant width when released at the starting point before the next frame", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  const slider = page.getByRole("slider", { name: "调整 Ask Opus 宽度" });
+  const widths = await slider.evaluate(async handle => {
+    const panel = document.querySelector<HTMLElement>(".outline-sidebar")!;
+    const pointer = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new PointerEvent(type, { pointerId: 42, button: 0, buttons: 1, clientX, bubbles: true }));
+    const start = panel.offsetWidth;
+    pointer(handle, "pointerdown", 900);
+    pointer(window, "pointermove", 830);
+    await new Promise(requestAnimationFrame);
+    const live = panel.offsetWidth;
+    pointer(window, "pointermove", 900);
+    pointer(window, "pointerup", 900);
+    await new Promise(requestAnimationFrame);
+    return { start, live, end: panel.offsetWidth };
+  });
+  expect(widths.live).toBe(widths.start + 70);
+  expect(widths.end).toBe(widths.start);
+});
+
+test("shares document cards with chat for code, quotes and standalone comments", async ({ page }) => {
+  await seed(page);
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("\n\n> 引用\n\n<!-- 提示 -->\n\n```ts\nconst x = 42;\n```\n\n结束");
+  const documentCard = editor(page).locator(".cm-block-card-code").first();
+  await expect(documentCard).toBeVisible();
+  await shortcut(page);
+  await narrowPanel(page);
+  await send(page, "示例");
+  await finish(page, [
+    "> 引用", ">", "> ```js", "> const value = 1;", "> ```", "",
+    "<!-- 提示 -->", "", "```ts", "const x = " + "1".repeat(80) + ";", "```",
+  ].join("\n"));
+  const cards = panel(page).locator(".assistant-block-card");
+  await expect(cards).toHaveCount(3);
+  const surface = (el: Element) => {
+    const style = getComputedStyle(el, "::before");
+    return [style.backgroundColor, style.borderRadius, style.boxShadow, style.inset];
+  };
+  const reference = await documentCard.evaluate(surface);
+  for (const card of await cards.all()) expect(await card.evaluate(surface)).toEqual(reference);
+  await expect(cards.nth(1)).toHaveText("<!-- 提示 -->");
+  await expect(cards.first().locator(".assistant-code")).toHaveCSS("box-shadow", "none");
+  const code = cards.last();
+  const badge = (await code.locator(".assistant-code-language").boundingBox())!;
+  const pre = code.locator("pre");
+  expect(badge.y + badge.height).toBeLessThanOrEqual((await pre.boundingBox())!.y);
+  const keyword = documentCard.getByText("const", { exact: true });
+  await expect(keyword).toBeVisible();
+  await expect(pre.getByText("const", { exact: true })).toHaveCSS("color",
+    await keyword.evaluate(el => getComputedStyle(el).color));
+  expect(await pre.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await panel(page).locator(".assistant-feed").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("pans wide answer tables without squeezing Chinese labels or scrolling the chat", async ({ page }) => {
@@ -560,6 +676,101 @@ test("a reference follow-up retains the last sample until fresh counters arrive 
   await button(page, "停止生成").click();
   await page.evaluate(() => window.usageChat[2]({ usedTokens: 1, contextWindow: 1 }));
   await expect(ring).toHaveAccessibleName(/20.8%/);
+});
+
+test("renders Markdown before completion and returns to the start of only the new answer", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await send(page, "第一问");
+  await finish(page, "以前的回答。\n\n".repeat(35));
+  await expect(button(page, "复制")).toBeVisible();
+  await send(page, "分段说明");
+  const feed = panel(page).locator(".assistant-feed");
+  const turn = feed.locator(".assistant-turn").last();
+  const response = turn.locator(".assistant-markdown");
+  const first = "## 开头\n\n**先读这里**。\n\n```ts\nconst n = 3;";
+  await page.evaluate(chunk => window.streamChat[1](chunk), first);
+  await expect(response.getByRole("heading")).toHaveText("开头");
+  await expect(response.locator(".cm-live-preview-strong")).toHaveText("先读这里");
+  await expect(response.locator("pre")).toHaveText("const n = 3;");
+  const more = "\n```\n\n| 符号 | 值 |\n| --- | --- |\n| n | 3 |\n\n$x^2$";
+  await page.evaluate(chunk => window.streamChat[1](chunk), more);
+  await expect(response.getByRole("table")).toContainText("n3");
+  await expect(response.locator(".katex")).toBeVisible();
+  await expect(response.locator("pre span").first()).toHaveText("const");
+  await expect(turn.locator(".assistant-answer-actions")).toHaveCount(0);
+  const tail = "\n\n" + "中间段落。\n\n".repeat(45) + "最后一行";
+  await page.evaluate(chunk => window.streamChat[1](chunk), tail);
+  await expect(response.getByText("最后一行")).toBeInViewport();
+  await expect(response.getByRole("heading")).not.toBeInViewport();
+  await finish(page, first + more + tail, 1);
+  await expect(turn.getByRole("button", { name: "复制" })).toBeVisible();
+  const offset = () => response.evaluate(el => {
+    const feed = el.closest(".assistant-feed")!;
+    const top = feed.getBoundingClientRect().top + parseFloat(getComputedStyle(feed).paddingTop);
+    return Math.abs(el.getBoundingClientRect().top - top);
+  });
+  await expect.poll(offset).toBeLessThanOrEqual(1);
+  await expect(response.getByText("最后一行")).not.toBeInViewport();
+  await expect(input(page)).toBeFocused();
+  await input(page).fill("下一轮\n换行\n再换行");
+  await expect.poll(offset).toBeLessThanOrEqual(1);
+  await send(page, "简短回答");
+  await expect(waiting(page)).toBeInViewport();
+  await finish(page, "简短的结果", 2);
+  await expect(turn.getByText("简短的结果")).toBeInViewport();
+});
+
+test("keeps following a stream when a pending formula grows after typesetting", async ({ page }) => {
+  await seed(page);
+  let release!: () => void;
+  const loading = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/src/editor/katexRenderer.ts*", async route => {
+    await loading;
+    await route.continue();
+  });
+  const feed = panel(page).locator(".assistant-feed");
+  try {
+    await shortcut(page);
+    await send(page, "求平均分");
+    await page.evaluate(() => window.streamChat[0]("计算过程。\n\n".repeat(45) + "$$\\frac{86+91+78}{3}=85$$"));
+    await expect(feed.locator(".md-math-pending")).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(feed.locator(".katex")).toBeVisible();
+  await expect.poll(() => feed.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop)))
+    .toBeLessThan(2);
+  await page.evaluate(() => window.streamChat[0]("\n\n" + "继续计算。\n\n".repeat(18) + "最后的结果"));
+  await expect(feed.getByText("最后的结果")).toBeInViewport();
+});
+
+test("resumes live following after a manual scroll and leaves stopped replies in place", async ({ page }) => {
+  await seed(page);
+  await shortcut(page);
+  await send(page, "继续输出");
+  const feed = panel(page).locator(".assistant-feed");
+  const scroll = (top: number) => feed.evaluate(async (el, y) => {
+    el.scrollTop = y < 0 ? el.scrollHeight : y;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  }, top);
+  await page.evaluate(() => window.streamChat[0]("## 未完成\n\n" + "段落\n\n".repeat(50) + "中间"));
+  await expect(feed.getByText("中间", { exact: true })).toBeInViewport();
+  await scroll(80);
+  await scroll(-1);
+  await page.evaluate(() => window.streamChat[0]("\n\n" + "新增\n\n".repeat(20) + "跟随这里"));
+  await expect(feed.getByText("跟随这里")).toBeInViewport();
+  await scroll(90);
+  await page.evaluate(() => window.streamChat[0]("\n\n**已显示**"));
+  await expect(feed.locator(".cm-live-preview-strong")).toHaveText("已显示");
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(90);
+  await button(page, "停止生成").click();
+  await finish(page, "不应显示");
+  await expect(feed).toContainText("已停止");
+  await expect(feed).not.toContainText("不应显示");
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(90);
+  await expect(feed.locator(".cm-live-preview-strong")).toHaveText("已显示");
 });
 
 test("a quiet shimmer gives way to the first answer line without a model header or extra gap", async ({ page }) => {
@@ -1285,7 +1496,7 @@ test("opens on the context menu for a selection and forbids applying replies in 
   await page.keyboard.press("Home");
   await page.keyboard.press("Shift+End");
   await line.click({ button: "right" });
-  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
+  await page.getByRole("menuitem", { name: /Ask Opus/ }).click();
   await expect(input(page)).toBeFocused();
   await send(page, "给出更好的写法");
   await finish(page, "潮水漫过礁石。");
@@ -1311,7 +1522,7 @@ test("asks only about selected cell text without using a previous document selec
   await page.keyboard.press("ControlOrMeta+a");
   await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe("核对报告");
   await cell.click({ button: "right" });
-  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
+  await page.getByRole("menuitem", { name: /Ask Opus/ }).click();
   await expect(input(page)).toBeFocused();
   await expect(panel(page).getByRole("combobox", { name: "发送范围" })).toHaveValue("selection");
   await send(page, "解释选区");
@@ -1341,7 +1552,7 @@ test("never expands a selected passage to the full note while a question is bein
   await page.keyboard.press("Home");
   await page.keyboard.press("Shift+End");
   await line.click({ button: "right" });
-  await page.getByRole("menuitem", { name: /询问 AI/ }).click();
+  await page.getByRole("menuitem", { name: /Ask Opus/ }).click();
   await expect(input(page)).toHaveValue("分析这段话");
   await input(page).press("Enter");
   await expect(waiting(page)).toHaveText(/^[A-Z][a-z]+…$/);
@@ -1874,6 +2085,7 @@ test("collapses the idle composer to one row without losing a multiline draft", 
   await input(page).fill(text);
   await editor(page).click();
   await expect(host).toHaveAttribute("data-compact", "true");
+  await expect(input(page)).toHaveAttribute("placeholder", "Ask Opus");
   expect(await host.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
   expect((await host.boundingBox())!.height).toBeLessThanOrEqual(44);
   await expect(button(page, "发送")).toBeInViewport();
@@ -1920,7 +2132,12 @@ test("floats the focused prompt above one toolbar without a dark focus border", 
 test("animates the composer from the bottom and keeps the reader's scroll position", async ({ page }) => {
   await skillFixture(page);
   await send(page, "写一篇长文");
-  await finish(page, "正文段落。\n\n".repeat(50) + "最后一行");
+  await finish(page, "第一行\n\n" + "正文段落。\n\n".repeat(50) + "最后一行");
+  const feed = panel(page).locator(".assistant-feed");
+  await expect(panel(page).getByText("第一行", { exact: true })).toBeInViewport();
+  await expect(panel(page).getByText("最后一行")).not.toBeInViewport();
+  // Scrolling back to the bottom opts into following composer resizes.
+  await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(panel(page).getByText("最后一行")).toBeInViewport();
   const draft = "第一行\n第二行\n第三行\n第四行\n第五行";
   await input(page).fill(draft);
@@ -1949,7 +2166,6 @@ test("animates the composer from the bottom and keeps the reader's scroll positi
     expect(frames.every(({ bottom }) => Math.abs(bottom - frames[0].bottom) <= 1)).toBe(true);
     expect(Math.abs(gap)).toBeLessThanOrEqual(1);
   }
-  const feed = panel(page).locator(".assistant-feed");
   await feed.evaluate(el => { el.scrollTop = 100; });
   await expect(panel(page).getByText("最后一行")).not.toBeInViewport();
   await trace(false);
