@@ -1,5 +1,7 @@
 # Opus
 
+**English** · [简体中文](README.zh-CN.md)
+
 Opus is a lightweight Markdown editor for macOS, Windows, and Linux. Open
 and edit Markdown files in place, preview changes as you type, and switch
 to distraction-free reading. No import or cloud account is required.
