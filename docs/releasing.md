@@ -311,8 +311,10 @@ the release public:
    the updater artifacts (`Opus_aarch64.app.tar.gz`, `Opus_*_amd64.AppImage`,
    `Opus_*_x64-setup.exe`, each with its `.sig` signature) and merge their
    platform entries into `latest.json`.
-3. `publish-release` runs only after all three platform jobs succeeded, and
-   publishes the draft.
+3. `publish-release` runs after all three platform jobs succeed. It checks
+   the DMG, updater packages and signatures, then compares the version,
+   download URLs and signatures in `latest.json` with the draft assets.
+   A missing or mismatched entry leaves the release in draft.
 
 Until step 3 finishes, `/releases/latest` still resolves to the previous
 release, so the Releases page never shows an empty or half-uploaded release

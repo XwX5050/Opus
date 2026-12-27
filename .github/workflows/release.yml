@@ -254,6 +254,38 @@ jobs:
     needs: [release, release-linux, release-windows]
     runs-on: ubuntu-latest
     steps:
+      # Successful uploads alone do not guarantee that the merged updater
+      # manifest still contains the entries from every platform.
+      - name: Verify all three updater entries before publishing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          gh release view "$tag" --json assets > assets.json
+          gh release download "$tag" -p latest.json -p '*.sig'
+          require_asset() {
+            jq -e --arg name "$1" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' assets.json >/dev/null ||
+              { echo "::error::Missing or empty asset: $1"; exit 1; }
+          }
+          check_entry() {
+            local platform="$1" file="$2"
+            require_asset "$file"
+            require_asset "$file.sig"
+            jq -e --arg version "$version" --arg platform "$platform" \
+              --arg url "https://github.com/$GH_REPO/releases/download/$tag/$file" \
+              --arg signature "$(cat "$file.sig")" \
+              '.version == $version and ($signature | length) > 0 and
+               .platforms[$platform].url == $url and .platforms[$platform].signature == $signature' latest.json >/dev/null ||
+              { echo "::error::Invalid updater entry for $platform"; exit 1; }
+          }
+          require_asset latest.json
+          require_asset "Opus_${version}_aarch64.dmg"
+          check_entry darwin-aarch64 Opus_aarch64.app.tar.gz
+          check_entry linux-x86_64 "Opus_${version}_amd64.AppImage"
+          check_entry windows-x86_64 "Opus_${version}_x64-setup.exe"
       - name: Publish the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
