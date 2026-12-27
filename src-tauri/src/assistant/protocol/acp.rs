@@ -1,6 +1,7 @@
 //! ACP v1. A load may replay the entire session before its response. Only
-//! updates between the new prompt and its matching result can reach the UI.
+//! text between the new prompt and its matching result can reach the UI.
 use super::*;
+use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
@@ -290,6 +291,49 @@ where
         Ok(())
     }
 
+    // Kimi resolves session/prompt before looking up the final context.
+    // An earlier sample can still belong to a previous interrupted turn.
+    async fn trailing_kimi_usage(&mut self, state: &mut Session) -> Result<(), Failure> {
+        self.interrupt = None;
+        let mut data = Vec::new();
+        let wait = async {
+            while !self.is_cancelled() {
+                self.read_frame(&mut data, MAX_FRAME).await?;
+                let msg = self.decode(&data).await?;
+                data.clear();
+                let Some(update) = msg.as_ref().and_then(|msg| state.acp_update(msg)) else {
+                    continue;
+                };
+                if update["sessionUpdate"] == "usage_update" {
+                    if let Some(sample) = ContextUsage::acp(update) {
+                        return Ok(Some(sample));
+                    }
+                } else {
+                    state.acp_state_update(update);
+                }
+            }
+            Ok::<_, Failure>(None)
+        };
+        match tokio::time::timeout(Duration::from_millis(250), wait).await {
+            Ok(Ok(sample)) => self.usage(sample),
+            Ok(Err(_)) => {
+                // A broken trailing frame can retire the pipe, never the answer.
+                self.synchronized = data.is_empty();
+                Ok(())
+            }
+            Err(_) => {
+                // read_until may already have consumed part of an idle line.
+                // A complete line means a permission reply was interrupted.
+                if data.ends_with(b"\n") {
+                    self.synchronized = false;
+                } else {
+                    self.idle_frame = data;
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub(super) async fn acp(
         &mut self,
         state: &mut Session,
@@ -353,7 +397,11 @@ where
                 self.synchronized = !missing_session(&msg["error"]);
                 return match self.response(msg)?["stopReason"].as_str() {
                     Some("end_turn") => {
-                        checked(std::mem::take(&mut self.streamed)).map(Reply::Text)
+                        let answer = checked(std::mem::take(&mut self.streamed))?;
+                        if provider == Provider::Kimi {
+                            self.trailing_kimi_usage(state).await?;
+                        }
+                        Ok(Reply::Text(answer))
                     }
                     Some("cancelled") => Err(Failure::Cancelled),
                     Some("max_tokens" | "max_turn_requests") => Err(Failure::Truncated),

@@ -141,8 +141,16 @@ function acp({ id, method, params }) {
   const text = answer(params.prompt[0].text);
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session,
     update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
-  if (text === "partial") waiting = id;
-  else send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+  if (text === "partial") {
+    waiting = id;
+    return;
+  }
+  send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+  if (cli === "kimi" && params.prompt[0].text !== "exit") {
+    // Kimi resolves the prompt before it looks up the model and context.
+    setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session,
+      update: { sessionUpdate: "usage_update", used: id * 100, size: 262144 } } }), 10);
+  }
 }
 
 function claude(packet) {

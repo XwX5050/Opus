@@ -147,6 +147,28 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn kimi_context_arrives_after_the_result_on_each_live_turn() {
+    let cli = Fixture::new(Provider::Kimi);
+    for (run, used) in [("first", 300), ("second", 400)] {
+        let mut samples = Vec::new();
+        cli.request("chat", run, "recall", |event| {
+            if let AssistantEvent::Usage(usage) = event {
+                samples.push(serde_json::to_value(usage).unwrap());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            samples,
+            [json!({"usedTokens":used,"contextWindow":262144})],
+            "{run}"
+        );
+    }
+    assert_eq!(cli.requests(), 2);
+}
+
+#[tokio::test]
 async fn after_restart_each_provider_resumes_its_native_id_without_replaying_history() {
     let cases = Provider::ALL
         .into_iter()

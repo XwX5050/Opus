@@ -148,6 +148,32 @@ async fn claude_context_counts_cached_input_once_and_matches_the_latest_main_mes
 }
 
 #[tokio::test]
+async fn claude_context_prefers_exact_model_then_a_unique_canonical_match() {
+    let alias = json!({"canonicalModel":"sonnet","contextWindow":1000000,"inputTokens":900000});
+    let other = json!({"canonicalModel":"other","contextWindow":200000});
+    let exact = json!({"contextWindow":200000});
+    let empty = json!({"canonicalModel":"","contextWindow":200000});
+    for (model, rows, expected) in [
+        ("sonnet", json!({"a":alias,"b":other}), Some(1000000)),
+        ("sonnet", json!({"a":alias,"sonnet":exact}), Some(200000)),
+        ("sonnet", json!({"a":alias,"b":alias}), None),
+        ("sonnet", json!({"other":other}), None),
+        ("sonnet", json!({"":alias}), None),
+        ("", json!({"gateway":empty}), None),
+    ] {
+        let (result, _, _, samples) = exchange_with_usage(Provider::Claude, vec![
+            json!({"type":"assistant","message":{"model":model,"usage":{"input_tokens":98,"output_tokens":3}}}),
+            json!({"type":"result","subtype":"success","result":"ok","modelUsage":rows}),
+        ]).await;
+        assert_eq!(result.unwrap(), "ok");
+        let sample = samples.last().unwrap();
+        assert_eq!(sample["usedTokens"], 101);
+        let window = sample["contextWindow"].as_u64();
+        assert_eq!(window, expected, "{model}: {rows}");
+    }
+}
+
+#[tokio::test]
 async fn codex_only_projects_the_assistant_message_not_thoughts_or_tool_output() {
     let (result, calls, visible) = exchange(Provider::Codex, vec![
         json!({"id":1,"result":{"userAgent":"cli"}}),

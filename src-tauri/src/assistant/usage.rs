@@ -98,7 +98,15 @@ impl ClaudeUsage {
             ("result", _) => {
                 let models = msg["modelUsage"].as_object()?;
                 let row = match self.model.as_deref() {
-                    Some(model) => models.get(model)?,
+                    Some(model) if !model.is_empty() => models.get(model).or_else(|| {
+                        // A gateway can key usage by alias. Multiple aliases for
+                        // the same canonical model can have different windows.
+                        let mut matches = models
+                            .iter()
+                            .filter(|(id, row)| !id.is_empty() && row["canonicalModel"] == model);
+                        let (_, row) = matches.next()?;
+                        matches.next().is_none().then_some(row)
+                    })?,
                     None if models.len() == 1 => models.values().next()?,
                     _ => return None,
                 };

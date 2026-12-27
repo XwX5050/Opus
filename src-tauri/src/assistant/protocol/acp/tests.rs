@@ -1,5 +1,125 @@
-use super::super::tests::{acp_end, acp_init, acp_text, submit, ACP};
+use super::super::tests::{acp_end, acp_init, acp_text, frames, requests, submit, ACP};
 use super::*;
+
+fn usage(used: u64) -> Value {
+    json!({"method":"session/update","params":{"sessionId":"native","update":{
+        "sessionUpdate":"usage_update","used":used,"size":1000
+    }}})
+}
+
+#[tokio::test]
+async fn kimi_late_usage_is_scoped_to_the_main_session_and_cannot_extend_the_answer() {
+    let mut other = usage(1);
+    other["params"]["sessionId"] = json!("other");
+    let mut child = usage(2);
+    child["params"]["subagentId"] = json!("child");
+    let input = frames(vec![
+        acp_init(json!({})),
+        json!({"id":2,"result":{"sessionId":"native"}}),
+        // An earlier snapshot may still be in flight after an interrupt.
+        usage(7),
+        acp_text("answer"),
+        acp_end(3, "end_turn"),
+        other,
+        child,
+        usage(u64::MAX),
+        acp_text("late text"),
+        json!({"id":7,"method":"session/request_permission"}),
+        controls("native", options("a", "low", "Plan")),
+        usage(25),
+    ]);
+    let mut state = Session::live(None, None);
+    let mut sent = Vec::new();
+    let mut events = Vec::new();
+    let (_tx, mut cancel) = oneshot::channel();
+    let result = state
+        .chat(
+            Provider::Kimi,
+            Path::new("/empty"),
+            "prompt",
+            Choice::default(),
+            input.as_bytes(),
+            &mut sent,
+            |event| {
+                events.push(serde_json::to_value(event).unwrap());
+                Ok(())
+            },
+            &mut cancel,
+        )
+        .await;
+    assert_eq!(result.as_deref(), Ok("answer"));
+    assert_eq!(
+        events,
+        [
+            json!({"usedTokens":7,"contextWindow":1000}),
+            json!("answer"),
+            json!({"usedTokens":25,"contextWindow":1000})
+        ]
+    );
+    assert_eq!(
+        requests(&sent)[3]["result"]["outcome"]["outcome"],
+        "cancelled"
+    );
+    assert_eq!(state.acp_current("model"), Some("a"));
+}
+
+#[tokio::test]
+async fn kimi_missing_usage_preserves_an_unfinished_idle_frame_for_the_next_turn() {
+    let mut state = Session::live(None, None);
+    let (rx, mut peer) = tokio::io::duplex(4096);
+    let mut reader = tokio::io::BufReader::new(rx);
+    let mut sent = Vec::new();
+    let (_tx, mut cancel) = oneshot::channel();
+    let first = frames(vec![
+        acp_init(json!({})),
+        json!({"id":2,"result":{"sessionId":"native"}}),
+        acp_text("first"),
+        acp_end(3, "end_turn"),
+    ]);
+    let stale = frames(vec![usage(99)]);
+    let (prefix, rest) = stale.split_at(20);
+    peer.write_all(first.as_bytes()).await.unwrap();
+    peer.write_all(prefix.as_bytes()).await.unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        state.chat(
+            Provider::Kimi,
+            Path::new("/empty"),
+            "prompt",
+            Choice::default(),
+            &mut reader,
+            &mut sent,
+            |_| Ok(()),
+            &mut cancel,
+        ),
+    )
+    .await
+    .expect("optional usage must not stall the answer");
+    assert_eq!(result.as_deref(), Ok("first"));
+    assert_eq!(state.idle_frame.as_deref(), Some(prefix.as_bytes()));
+    peer.write_all(rest.as_bytes()).await.unwrap();
+    let request = state.chat(
+        Provider::Kimi,
+        Path::new("/empty"),
+        "next",
+        Choice::default(),
+        &mut reader,
+        &mut sent,
+        |event| {
+            assert!(matches!(event, AssistantEvent::Text(text) if text == "second"));
+            Ok(())
+        },
+        &mut cancel,
+    );
+    let reply = async {
+        peer.write_all(frames(vec![acp_text("second"), acp_end(4, "end_turn")]).as_bytes())
+            .await
+            .unwrap();
+        peer.shutdown().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(biased; request, reply);
+    assert_eq!(result.as_deref(), Ok("second"));
+}
 
 fn choice(model: &str, effort: &str) -> Choice {
     Choice {
