@@ -1,149 +1,212 @@
 # Opus
 
-Opus is a lightweight Markdown editor for macOS, Windows, and Linux, built for direct file editing, fast live preview, and distraction-free reading. It opens ordinary Markdown files in place—there is no library import, proprietary format, or cloud account.
+Opus is a lightweight Markdown editor for macOS, Windows, and Linux. Open
+and edit Markdown files in place, preview changes as you type, and switch
+to distraction-free reading. No import or cloud account is required.
 
 [Download the latest stable release](https://github.com/XwX5050/Opus/releases/latest) · [What changed in 1.0.3](CHANGELOG.md#103---2026-12-27)
+
+The app interface is in Simplified Chinese. This guide uses English names
+for menus and controls.
 
 ## Features
 
 - Horizontal document tabs with unsaved-change protection and session restore
-- A [collapsible sidebar](#finding-and-organizing-notes) with a file tree, full-text search and grouped bookmarks
-- Quick switching between open, recent and workspace notes
-- An optional [writing assistant](docs/assistant.md) with ongoing conversations across notes and restarts, Markdown references and undoable edit previews
-- Document translation with cancellable progress, optional live reading and a read-only translated view
-- Editing and read-only reading modes in one CodeMirror editor
-- Fullscreen focused reading and step-by-step presentations, with bilingual comparison, speaker notes and a separate audience window
+- A [collapsible sidebar](#finding-and-organizing-notes) with a file tree,
+  full-text search, and grouped bookmarks
+- Quick switching between open notes, recent files, and notes in your workspace
+- An optional [writing assistant](docs/assistant.md) that remembers each
+  conversation across notes and restarts, accepts Markdown references,
+  and previews edits you can apply or undo in one step
+- Translation of selected passages or entire documents, with an option to
+  read the translation as it arrives
+- Editing and reading modes in the same CodeMirror editor
+- Full-screen focused reading and step-by-step presentations with bilingual
+  comparison, speaker notes, and a separate audience window
 - Live Markdown rendering, `==highlight==`, syntax-highlighted code, images, and KaTeX formulas
-- Open-with and drag-and-drop from the system file manager, external-change detection, conflict handling, and crash-draft recovery
+- Support for **Open with** and drag and drop from the system file manager
+- Detection of external changes, conflict handling, and draft recovery after a crash
 - Light, dark, and system appearance with a customizable accent color
-- Lossless UTF-8 BOM and LF/CRLF preservation with atomic saves
+- Atomic saves that preserve the UTF-8 byte order mark and LF or CRLF line endings
 
 ## Finding and organizing notes
 
-Click **打开快速切换** at the top of the left rail, even with the sidebar
-collapsed. Type part of a filename or path. Each result shows the filename
-above its folder so you can distinguish notes with the same name. Click
-outside the dialog to dismiss it. Use ↑ and ↓ to select a result and
-Enter to activate it. Cmd+Enter on macOS or Ctrl+Enter on Windows/Linux
-opens a file in a new tab or switches to its existing tab.
+### Quick switcher
+
+Click the first button on the left rail to open the quick switcher, even
+when the sidebar is collapsed. Type part of a filename or path. Each result
+shows the filename above its folder so you can distinguish notes with the
+same name.
+
+- Use ↑ and ↓ to select a result, then press Enter to open it.
+- Press Cmd+Enter on macOS or Ctrl+Enter on Windows and Linux to open the
+  file in a new tab or switch to its existing tab.
+- Press → at the end of the search field to see actions for the selected
+  file, such as **Copy path**. Press Esc to leave the menu.
+- Click outside the dialog or press Esc to close it.
 
 With a folder open, type a new path such as `drafts/Ideas` and press
 Shift+Enter to create `drafts/Ideas.md` in the existing `drafts` folder.
-For an existing file, press → at the end of the input for actions such as
-**复制路径**. Press Esc to leave the menu or close the dialog.
 
-Use **展开侧栏** in the title bar to return to **文件列表**.
+### File tree
 
-- Hover over the five dots or press Tab to reach the toolbar. Create a note
-  or folder at the root, or right-click a subfolder to create one inside it.
-  **排序** sorts by name, modification time or creation time in either
-  direction. **自动显示当前文件** follows the active tab in the tree.
-  **全部折叠** closes all branches. Click the same button again, now
-  **全部展开**, to open all folders, including nested ones. You can
-  collapse them again while they load.
+Open the left sidebar from the title bar to return to the file list.
+Hover over the five dots above the tree or press Tab to reach the toolbar.
+
+- Create a note or folder at the root, or right-click a subfolder to
+  create one inside it.
+- Use **Sort** to order items by name, modification time, or creation time
+  in either direction.
+- Turn on **Reveal active file** to follow the current tab in the tree.
+- Click **Collapse all** to close every branch. The button changes to
+  **Expand all**, which opens all folders, including nested ones. You can
+  collapse the tree again while folders are still loading.
 - Hover over a folder to count its immediate notes and subfolders. Hold
   Cmd or Ctrl while hovering over a note to preview it, including unsaved
   edits in an open tab.
-- Choose **搜索** to search saved Markdown text in the open folder. Click
-  the bookmark button beside a query to save it. Right-click a file or
-  folder in the tree and choose **加入书签** to save a shortcut.
-- Right-click in a note and choose **添加书签** for the whole file.
-  With text selected, the same slot offers **添加书签（所选内容）**.
-  Save an untitled note first when prompted. Cancelling leaves no bookmark.
-- In **书签**, open a note, return to a saved passage, reveal a folder
-  or rerun a saved search. A passage shows its text, filename and line.
-  Clicking it locates the text in the current buffer, including unsaved
-  edits. If the passage is gone or ambiguous, Opus shows a warning.
-  Use the row menu to rename, reorder or group bookmarks. Each workspace
-  has its own bookmarks. Bookmarks for standalone files appear under
-  **独立文件** when a workspace is open.
+
+### Search and bookmarks
+
+Open **Search** in the left sidebar to search the saved Markdown text in
+the current folder. Click the bookmark icon beside a query to save it.
+
+- **Files and folders** — Right-click an item in the file tree and choose
+  **Add bookmark**.
+- **Whole notes** — Right-click in a note with no text selected and choose
+  **Add bookmark**. If the note is untitled, save it when prompted.
+  Cancelling leaves no bookmark.
+- **Passages** — Select text, right-click, and choose **Bookmark selection**.
+  Each bookmark shows the passage, filename, and line number. Click it to
+  find the passage in the current text, including unsaved edits. Opus warns
+  you if the text is missing or matches more than one location.
+
+Open **Bookmarks** to revisit a note or passage, reveal a folder, or rerun
+a search. Use the menu on each row to rename, reorder, or group bookmarks.
+Each workspace has its own bookmarks. When a workspace is open, bookmarks
+for files opened individually appear under **Standalone files**.
 
 Passage bookmarks store short samples of the selected text and its
 surroundings in the local session. They never insert markers into your
 Markdown. Bookmark the original note when a translation is visible.
 
-Hover beside **设置** at the bottom of the sidebar or press Tab to reach
-**切换文件夹**. Use it to open, switch or close folders.
-**管理文件夹… → 从列表移除** clears a folder's history entry in the switcher
-and on the welcome screen. The active folder stays open and remains visible
-in the switcher. Files on disk, tabs, recent files and bookmarks stay intact.
+### Switching folders
+
+Hover next to the settings gear at the bottom of the left sidebar or press
+Tab to reveal the folder switcher. Use it to open, switch, or close folders.
+Choose **Manage folders → Remove from list** to clear a folder from the
+history in both the switcher and the welcome screen. The active folder stays
+open and visible in the switcher. Files on disk, tabs, recent files, and
+bookmarks stay intact.
 
 ## Choosing an accent
 
-Open **设置 → 外观 → 主题色** to choose a preset, use the system color picker
-or enter a six-digit hex color. Opus adjusts text and control contrast as
-the light or dark appearance changes. **恢复默认** restores the neutral palette
-and keeps your other preferences.
+Open **Settings → Appearance → Accent color** to choose a preset, use the
+system color picker, or enter a six-digit hex color. Opus adjusts text and
+control contrast when you switch between light and dark modes. Choose
+**Restore default** to reset the accent without changing other preferences.
 
 ## Using the assistant
 
-Choose Codex, Claude Code, Antigravity, Kimi Code, Gemini CLI or OpenCode in
-**设置 → 侧边聊天**. Install and sign in through the desired CLI. Click the
-speech bubble below **打开快速切换** on the left or press **Cmd+K** or **Ctrl+K**.
-When the right sidebar is open, use **AI 助手** and **大纲** in the title
-bar to switch between the conversation and document headings.
+Install and sign in to your preferred command-line tool, then select it in
+**Settings → Side chat**. Opus supports Codex, Claude Code, Antigravity,
+Kimi Code, Gemini CLI, and OpenCode.
+
+Click the speech bubble below the quick switcher on the left, or press
+**Cmd+K** on macOS or **Ctrl+K** on Windows and Linux. With the right sidebar
+open, use **AI assistant** and **Outline** in the title bar to switch
+between the conversation and document headings.
+
+### Continuing a conversation
 
 Each assistant keeps its own active conversation across tabs, the welcome
-screen and app restarts. Ask about a passage in one note, open another
-and ask how the two compare. Check **发送范围** before each send. Use
-**最近对话** to return to an earlier chat.
+screen, and app restarts. Ask about a passage in one note, open another,
+and ask how the two compare. Use **Recent chats** to return to an earlier
+conversation.
+
+Before sending a message, choose whether to include the current document,
+the selected text, or no document text. The last option leaves the active
+note out of this message.
+Earlier context can still influence replies. Choose **New chat** to start
+fresh.
 
 Opus saves completed questions and answers locally. The CLI and its
 service may retain earlier notes, reference pages and skill text.
-**不附正文** omits the active note from the new message. Earlier context
-can still influence replies. Choose **新对话** to start fresh. Deleting
-a chat removes only Opus's local record. See [what is saved and how chat
-resumes](docs/assistant.md#data-boundaries).
+Deleting a chat removes only the local record in Opus.
+See [what Opus saves and how chats resume](docs/assistant.md#data-boundaries).
+
+### Models and context usage
 
 Opus reads the selected CLI's models when the chat opens. Use the button
 below the message field to adjust reasoning effort with the slider.
 Select the model name above the slider to switch models. Models with
 fixed reasoning budgets open the list directly.
+
 On supported Codex models, click the outlined lightning bolt inside the
 picker to enable Fast. A solid bolt then appears beside the model name.
-Click either bolt to turn it off. Fast may use more of your allowance. The setting
-resets when you switch models or assistants, or restart Opus.
-Hover over or click the ring beside **发送** to check the selected model's
+Click either bolt to turn it off. Fast may use more of your allowance.
+The setting resets when you switch models or assistants or restart Opus.
+
+Hover over or click the ring beside **Send** to check the selected model's
 reported context usage. A dashed ring means no percentage is available.
+
+### References and edits
 
 Select a passage for a focused question. Open a folder and use **@** to
 reference Markdown files below it. Opus sends their relative paths first.
 The assistant can request individual files or pages over multiple rounds,
 which may use additional quota. Click an attached name to preview the
-text locally or restrict access to a passage with **引用选区**.
+text locally or choose **Reference selection** to share only a passage.
+
 Ask for a rewrite or insertion directly. Opus previews proposed changes
-and waits for **应用修改**. Each accepted edit can be undone in one step.
-See the [assistant guide](docs/assistant.md) for
-scope, CLI requirements, keyboard controls and conversation lifetime.
+and waits for you to click **Apply changes**. You can undo each accepted
+edit in one step. See the [assistant guide](docs/assistant.md) for CLI
+requirements, keyboard controls, and details about conversation history.
 
 ## Reading and presenting
 
 The book button in the upper-right corner of the document switches to
 reading mode. Use the pencil to return to editing, or press Cmd+E or
 Ctrl+E. Both controls share the same spot even when the sidebar is hidden.
-Open **更多文档操作** next to the book or pencil to use **翻译文档** or
-**演示模式** even with the right sidebar closed. With no text selected,
-right-click in the editor to translate the whole document, cancel a
-translation or switch between the original and translated views.
+The three-dot menu next to the book or pencil provides access to
+**Translate document** and **Presentation mode** even with the right
+sidebar closed.
 
-Select text and right-click **翻译所选内容** to translate just that passage
-in a floating window. Use **复制译文** to copy the result. Press Esc or click
-outside to dismiss it and cancel any pending request. The original note,
-editing mode and whole-document translation stay intact.
+### Translation
 
-Open **展开右侧栏** for translation, presentation, outline and chat tools
-in the title bar. In **大纲**, hover over the three dots or use Tab to
-find **筛选**, **自动滚动至当前章节** and **全部折叠**. Filtering keeps the
-ancestors of matching headings. Press Esc in the filter to restore the
-previous tree. Turn following off to browse the outline independently.
+Right-click in the editor with no text selected to translate the whole
+document, cancel a translation, or switch between the original and the
+read-only translation. To start reading before the translation finishes,
+choose **Read as you translate** in the progress window.
 
-Click **演示模式** in the title bar or **更多文档操作** to start at the caret
-or current reading position. Shift-click either entry to present only
-the selected text. Use Cmd on macOS and Ctrl on Windows/Linux.
+To translate a passage, select the text, right-click, and choose
+**Translate selection**. The result opens in a floating window. Click
+**Copy translation** to copy it. Press Esc or click outside to dismiss
+the window and cancel any pending request. The original note, editing
+mode, and whole-document translation stay intact.
+
+### Outline
+
+Expand the right sidebar to show translation, presentation, outline, and
+chat tools in the title bar. Open **Outline** and hover over the three
+dots or press Tab to reach its controls.
+
+- **Filter** keeps matching headings and their parent headings visible.
+  Press Esc in the filter field to restore the previous tree.
+- **Follow current section** scrolls the outline as you read. Turn it off
+  to browse the outline independently.
+- **Collapse all** closes every branch of the outline.
+
+### Presentation controls
+
+Choose **Presentation mode** from the title bar or the three-dot menu
+to start at the caret or current reading position. Shift-click either
+entry to present only the selected text. Use Cmd on macOS and Ctrl on
+Windows and Linux.
 
 | Action | Shortcut |
 | --- | --- |
-| Open focused reading / start presenting | Cmd or Ctrl + Shift + E / Enter |
+| Open focused reading | Cmd+Shift+E or Ctrl+Shift+E |
+| Start presenting | Cmd+Shift+Enter or Ctrl+Shift+Enter |
 | Switch between reading and speaking at this paragraph | M |
 | Reveal or revisit a step | Space / Shift + Space, or arrow keys |
 | Jump to a chapter | G, Page Up / Page Down |
@@ -162,9 +225,9 @@ Use the up and down arrows to highlight individual lines of enlarged code.
 
 Add a standalone Markdown comment such as `<!-- notes: Ask for a prediction -->`
 to include a speaker cue. Edits in the notes panel last for the current
-presentation only. To present on an extended display, choose **演示选项 →
-打开观众窗口** and share only that window. Desktop mirroring also shows the
-presenter's controls and notes.
+presentation only. To present on an extended display, choose
+**Presentation options → Open audience window** and share only that
+window. Desktop mirroring also shows the presenter's controls and notes.
 
 ## Technology
 
@@ -201,7 +264,7 @@ Native dialogs, file-manager workflows, Chinese IME, and real filesystem events 
 
 ## Build the Native App
 
-macOS:
+### macOS
 
 ```sh
 npm run tauri build -- --bundles app
@@ -209,7 +272,7 @@ npm run tauri build -- --bundles app
 
 The bundle is written to `src-tauri/target/release/bundle/macos/Opus.app`. An unsigned or ad-hoc-signed build is suitable only for local testing. Developer ID signing, notarization, DMG creation, and verification are documented in [`docs/releasing.md`](docs/releasing.md).
 
-Windows:
+### Windows
 
 ```sh
 npm run tauri build -- --bundles nsis
@@ -217,7 +280,7 @@ npm run tauri build -- --bundles nsis
 
 The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
-Linux:
+### Linux
 
 ```sh
 npm run tauri build -- --bundles appimage   # or deb / rpm
@@ -227,10 +290,10 @@ Linux bundles are written under `src-tauri/target/release/bundle/`.
 
 ## Project Status
 
-Opus 1.0 is the first stable release for macOS (Apple Silicon), Windows x64
-and Linux x86_64. If you already have Opus installed, use **设置 → 关于 →
-检查更新**. Existing Markdown files require no migration. Offline writing
-and reading work without configuring an AI provider.
+Opus 1.0 is the first stable release for macOS (Apple Silicon), Windows x64,
+and Linux x86_64. To update an existing installation, choose
+**Settings → About → Check for updates**. Existing Markdown files require
+no migration. You can write and read offline without an AI provider.
 
 ## License
 
