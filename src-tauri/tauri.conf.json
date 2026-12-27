@@ -43,7 +43,7 @@
   "bundle": {
     "active": true,
     "copyright": "Copyright (c) 2026 XwX5050",
-    "license": "LicenseRef-MITNC-1.0",
+    "license": "MIT",
     "licenseFile": "../LICENSE",
     "resources": {
       "../LICENSE": "LICENSE"
