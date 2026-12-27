@@ -2,6 +2,27 @@
 
 All notable changes to Opus are documented in this file.
 
+## [1.0.4] - 2026-12-27
+
+### Changed
+
+- Open **Ask Opus** from the activity rail, title bar, selection menu or
+  Cmd/Ctrl+K. Choose your agent in **设置 → Ask Opus**. Existing conversations
+  and model preferences carry over.
+- Read Markdown as replies arrive. Completed code fences use the editor's
+  syntax colors, and quotes and comments share its card styles. Scroll up
+  to pause following an answer. When it finishes, reading starts at the top
+  of that answer.
+- Resize the chat sidebar more smoothly in long conversations with tables.
+  Offscreen replies keep their space while visible content reflows.
+
+### Fixed
+
+- Show context usage when Kimi Code reports it just after the answer ends.
+  Match Claude Code's window size when a gateway uses a unique model alias.
+- Keep the last line visible as code highlighting and formulas load.
+  Preserve quoted line breaks and remove stray quote markers.
+
 ## [1.0.3] - 2026-12-27
 
 ### Added

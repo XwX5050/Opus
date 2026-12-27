@@ -4,7 +4,7 @@
 
 Opus 是一款轻量的 Markdown 编辑器，支持 macOS、Windows 和 Linux。直接打开本地文件，就能边写边预览，也可以切换到专注阅读模式。无需导入笔记或注册云端账号。
 
-[下载最新稳定版](https://github.com/XwX5050/Opus/releases/latest) · [查看 1.0.3 更新内容](CHANGELOG.md#103---2026-12-27)
+[下载最新稳定版](https://github.com/XwX5050/Opus/releases/latest) · [查看 1.0.4 更新内容](CHANGELOG.md#104---2026-12-27)
 
 ## 主要功能
 
